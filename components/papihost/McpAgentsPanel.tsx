@@ -1,0 +1,503 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import {
+  Check,
+  Copy,
+  KeyRound,
+  Play,
+  Plus,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
+import type { HostItem, McpTokenItem } from './types';
+import { formatShortTime } from './types';
+
+interface McpAgentsPanelProps {
+  token: string;
+  hosts: HostItem[];
+  mcpTokens: McpTokenItem[];
+  envMcpActive: boolean;
+  onRefreshTokens: () => Promise<void>;
+}
+
+const MCP_METHODS = [
+  { id: 'initialize', label: 'initialize', params: '{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"papihost-inspector","version":"1.0.0"}}' },
+  { id: 'tools/list', label: 'tools/list', params: '{}' },
+  { id: 'resources/list', label: 'resources/list', params: '{}' },
+  { id: 'prompts/list', label: 'prompts/list', params: '{}' },
+  { id: 'tools/call', label: 'tools/call (papihost_list_hosts)', params: '{"name":"papihost_list_hosts","arguments":{}}' },
+  { id: 'tools/call:php_src', label: 'tools/call (papihost_get_php_src)', params: '{"name":"papihost_get_php_src","arguments":{}}' },
+  { id: 'tools/call:health', label: 'tools/call (papihost_host_health)', params: '{"name":"papihost_host_health","arguments":{}}' },
+  { id: 'tools/call:files', label: 'tools/call (papihost_list_files)', params: '{"name":"papihost_list_files","arguments":{"path":"","recursive":false}}' },
+] as const;
+
+export default function McpAgentsPanel({
+  token,
+  hosts,
+  mcpTokens,
+  envMcpActive,
+  onRefreshTokens,
+}: McpAgentsPanelProps) {
+  const [clientTab, setClientTab] = useState<'aistudio' | 'mcp-json' | 'gemini-cli' | 'curl'>(
+    'aistudio'
+  );
+  const [newTokenLabel, setNewTokenLabel] = useState('Google AI Studio Agent');
+  const [creatingToken, setCreatingToken] = useState(false);
+  const [newlyCreatedToken, setNewlyCreatedToken] = useState<string | null>(null);
+  const [tokenError, setTokenError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Live MCP Inspector state
+  const [selectedPreset, setSelectedPreset] = useState<string>('tools/list');
+  const [rpcMethod, setRpcMethod] = useState<string>('tools/list');
+  const [rpcParams, setRpcParams] = useState<string>('{}');
+  const [runningRpc, setRunningRpc] = useState(false);
+  const [rpcOutput, setRpcOutput] = useState<{
+    status: number;
+    durationMs: number;
+    body: string;
+  } | null>(null);
+
+  const origin =
+    typeof window !== 'undefined' && window.location.origin
+      ? window.location.origin
+      : 'https://your-papihost-url.run.app';
+  const mcpUrl = `${origin}/api/mcp`;
+  const displayToken = newlyCreatedToken || '<YOUR_PAPIHOST_MCP_TOKEN>';
+
+  const snippets = useMemo(() => {
+    const firstHostId = hosts[0]?.id || 'host_xxxxxxxxxxxx';
+
+    return {
+      aistudio: `// Connect from Google AI Studio Build or a Gemini TypeScript agent
+// Store PAPIHOST_MCP_URL and PAPIHOST_MCP_TOKEN in Secrets (never hardcode)
+
+const MCP_URL = process.env.PAPIHOST_MCP_URL || "${mcpUrl}";
+const MCP_TOKEN = process.env.PAPIHOST_MCP_TOKEN!;
+
+export async function callPapiHostTool(toolName: string, args: Record<string, unknown> = {}) {
+  const res = await fetch(MCP_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": \`Bearer \${MCP_TOKEN}\`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: Date.now(),
+      method: "tools/call",
+      params: { name: toolName, arguments: args },
+    }),
+  });
+  return res.json();
+}
+
+// Example: deploy updated PHP files atomically to shared hosting
+// await callPapiHostTool("papihost_deploy_bundle", {
+//   host_id: "${firstHostId}",
+//   label: "AI Studio release",
+//   files: [{ path: "index.php", content: "<?php echo 'Hello from AI Studio'; ?>" }]
+// });`,
+
+      'mcp-json': JSON.stringify(
+        {
+          mcpServers: {
+            papihost: {
+              url: mcpUrl,
+              transport: 'streamable-http',
+              headers: {
+                Authorization: `Bearer ${displayToken}`,
+              },
+            },
+          },
+        },
+        null,
+        2
+      ),
+
+      'gemini-cli': `// ~/.gemini/settings.json (Gemini CLI / Antigravity MCP config)
+${JSON.stringify(
+  {
+    mcpServers: {
+      papihost: {
+        httpUrl: mcpUrl,
+        headers: {
+          Authorization: `Bearer ${displayToken}`,
+        },
+      },
+    },
+  },
+  null,
+  2
+)}`,
+
+      curl: `curl -X POST "${mcpUrl}" \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${displayToken}" \\
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/list",
+    "params": {}
+  }'`,
+    };
+  }, [mcpUrl, displayToken, hosts]);
+
+  async function copyText(id: string, value: string) {
+    await navigator.clipboard.writeText(value);
+    setCopiedKey(id);
+    setTimeout(() => setCopiedKey(null), 1800);
+  }
+
+  async function handleCreateToken(e: React.FormEvent) {
+    e.preventDefault();
+    setTokenError(null);
+    setCreatingToken(true);
+    try {
+      const res = await fetch('/api/mcp-tokens', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ label: newTokenLabel }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setTokenError(data.error || 'Could not create MCP token.');
+        return;
+      }
+      setNewlyCreatedToken(data.token.token);
+      setNewTokenLabel('');
+      await onRefreshTokens();
+    } catch {
+      setTokenError('Network error while creating token.');
+    } finally {
+      setCreatingToken(false);
+    }
+  }
+
+  async function handleRevokeToken(id: string) {
+    await fetch(`/api/mcp-tokens?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    await onRefreshTokens();
+  }
+
+  function handlePresetChange(presetId: string) {
+    setSelectedPreset(presetId);
+    const found = MCP_METHODS.find((m) => m.id === presetId);
+    if (!found) return;
+    setRpcMethod(presetId.startsWith('tools/call') ? 'tools/call' : presetId);
+    setRpcParams(found.params);
+  }
+
+  async function handleExecuteRpc() {
+    setRunningRpc(true);
+    const started = performance.now();
+    try {
+      let parsedParams: Record<string, unknown> = {};
+      if (rpcParams.trim()) {
+        parsedParams = JSON.parse(rpcParams);
+      }
+
+      const res = await fetch('/api/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: Date.now(),
+          method: rpcMethod,
+          params: parsedParams,
+        }),
+      });
+      const durationMs = Math.round(performance.now() - started);
+      const text = await res.text();
+      let formatted = text;
+      try {
+        formatted = JSON.stringify(JSON.parse(text), null, 2);
+      } catch {
+        // Leave raw text
+      }
+      setRpcOutput({ status: res.status, durationMs, body: formatted });
+    } catch (err) {
+      setRpcOutput({
+        status: 0,
+        durationMs: Math.round(performance.now() - started),
+        body: err instanceof Error ? err.message : 'Failed to parse JSON or reach /api/mcp.',
+      });
+    } finally {
+      setRunningRpc(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="font-display text-xl font-bold text-slate-900">
+          MCP Server &amp; AI Agent Connections
+        </h1>
+        <p className="mt-1 text-sm text-slate-600">
+          Streamable HTTP Model Context Protocol server (<span className="font-mono text-xs">2025-03-26</span>) ready for Google AI Studio Build, Gemini CLI, Cursor, and Claude Desktop.
+        </p>
+      </div>
+
+      {/* Live Endpoint Bar */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-xs font-medium text-slate-500">Live MCP Endpoint (JSON-RPC 2.0)</div>
+          <div className="mt-1 font-mono text-sm text-slate-900 truncate">{mcpUrl}</div>
+          <div className="mt-1 text-xs text-slate-500">
+            13 tools · php-src &amp; host resources · 3 agent prompts · Bearer authentication required
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void copyText('url', mcpUrl)}
+          className="h-9 px-3.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start"
+        >
+          {copiedKey === 'url' ? (
+            <Check className="w-3.5 h-3.5 text-green-700" />
+          ) : (
+            <Copy className="w-3.5 h-3.5" />
+          )}
+          <span>{copiedKey === 'url' ? 'Copied URL' : 'Copy Endpoint URL'}</span>
+        </button>
+      </section>
+
+      {/* Token Management + Agent Integration Configs */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <section className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+          <div className="flex items-center gap-2 pb-3 border-b border-slate-200">
+            <KeyRound className="w-4 h-4 text-blue-600" />
+            <h2 className="font-display text-sm font-semibold text-slate-900">MCP Bearer Tokens</h2>
+          </div>
+
+          <form onSubmit={handleCreateToken} className="flex items-center gap-2">
+            <input
+              type="text"
+              required
+              value={newTokenLabel}
+              onChange={(e) => setNewTokenLabel(e.target.value)}
+              placeholder="Agent label (e.g. AI Studio Build)"
+              className="flex-1 h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+            />
+            <button
+              type="submit"
+              disabled={creatingToken}
+              className="h-9 px-3.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Issue Token</span>
+            </button>
+          </form>
+
+          {tokenError && (
+            <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {tokenError}
+            </div>
+          )}
+
+          {newlyCreatedToken && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg p-3.5 space-y-2">
+              <div className="text-xs font-semibold text-amber-900">
+                Copy this token now — it is stored as a SHA-256 hash and will not be shown again.
+              </div>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 font-mono text-xs bg-white border border-amber-200 rounded px-2.5 py-1.5 text-slate-900 break-all">
+                  {newlyCreatedToken}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void copyText('newtok', newlyCreatedToken)}
+                  className="h-8 px-2.5 bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-medium rounded-md whitespace-nowrap"
+                >
+                  {copiedKey === 'newtok' ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="divide-y divide-slate-100 text-xs">
+            {envMcpActive && (
+              <div className="py-2.5 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-medium text-slate-900">PAPIHOST_MCP_TOKEN (Environment)</div>
+                  <div className="text-slate-500">Configured via server secrets</div>
+                </div>
+                <span className="font-mono text-green-700">Active</span>
+              </div>
+            )}
+
+            {mcpTokens.length === 0 && !envMcpActive ? (
+              <div className="py-6 text-center text-slate-500">
+                No MCP tokens issued yet. Create one above or set{' '}
+                <span className="font-mono">PAPIHOST_MCP_TOKEN</span> in environment secrets.
+              </div>
+            ) : (
+              mcpTokens.map((t) => (
+                <div key={t.id} className="py-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-900 truncate">{t.label}</div>
+                    <div className="font-mono text-slate-500">
+                      {t.prefix} · Created {formatShortTime(t.createdAt)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleRevokeToken(t.id)}
+                    title="Revoke token"
+                    className="p-1.5 text-slate-400 hover:text-red-700 rounded"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+
+        <section className="xl:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg">
+              {(
+                [
+                  ['aistudio', 'Google AI Studio'],
+                  ['mcp-json', 'Cursor / Claude'],
+                  ['gemini-cli', 'Gemini CLI'],
+                  ['curl', 'cURL'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setClientTab(id)}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    clientTab === id
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void copyText(`snip-${clientTab}`, snippets[clientTab])}
+              className="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {copiedKey === `snip-${clientTab}` ? (
+                <Check className="w-3.5 h-3.5 text-green-700" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedKey === `snip-${clientTab}` ? 'Copied' : 'Copy Snippet'}</span>
+            </button>
+          </div>
+
+          <pre className="p-5 bg-slate-950 text-slate-100 font-mono text-xs leading-relaxed overflow-auto max-h-[380px]">
+            <code>{snippets[clientTab]}</code>
+          </pre>
+        </section>
+      </div>
+
+      {/* Interactive Live MCP Inspector */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Terminal className="w-4 h-4 text-blue-600" />
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-900">
+                Live MCP JSON-RPC Inspector
+              </h2>
+              <p className="text-xs text-slate-500">
+                Send real authenticated JSON-RPC 2.0 requests directly to <span className="font-mono">/api/mcp</span>.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={runningRpc}
+            onClick={() => void handleExecuteRpc()}
+            className="h-9 px-4 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start"
+          >
+            <Play className="w-3.5 h-3.5" />
+            <span>{runningRpc ? 'Executing...' : 'Execute JSON-RPC'}</span>
+          </button>
+        </div>
+
+        <div className="p-5 grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-5 space-y-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Request Preset
+              </label>
+              <select
+                value={selectedPreset}
+                onChange={(e) => handlePresetChange(e.target.value)}
+                className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+              >
+                {MCP_METHODS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                JSON-RPC Method
+              </label>
+              <input
+                type="text"
+                value={rpcMethod}
+                onChange={(e) => setRpcMethod(e.target.value)}
+                className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Params (JSON)
+              </label>
+              <textarea
+                value={rpcParams}
+                onChange={(e) => setRpcParams(e.target.value)}
+                rows={7}
+                spellCheck={false}
+                className="w-full p-3 font-mono text-xs bg-slate-50/50 border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 flex flex-col">
+            <div className="flex items-center justify-between mb-1.5 text-xs">
+              <span className="font-medium text-slate-700">Live Response</span>
+              {rpcOutput && (
+                <span className="font-mono tabular-nums text-slate-500">
+                  HTTP {rpcOutput.status} · {rpcOutput.durationMs} ms
+                </span>
+              )}
+            </div>
+            <pre className="flex-1 min-h-[260px] max-h-[420px] p-4 bg-slate-950 text-slate-100 font-mono text-xs leading-relaxed rounded-lg overflow-auto">
+              <code>
+                {rpcOutput
+                  ? rpcOutput.body
+                  : 'Click "Execute JSON-RPC" to invoke the live /api/mcp server.'}
+              </code>
+            </pre>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

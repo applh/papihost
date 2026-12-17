@@ -1,0 +1,626 @@
+import { listPublicHosts, recordActivity } from './hosts';
+import { callPhpAgent } from './phpClient';
+import { listPhpSrcFiles, readPhpSrcFile } from './phpSrc';
+
+export interface JsonRpcRequest {
+  jsonrpc: '2.0';
+  id?: string | number | null;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+export interface JsonRpcResponse {
+  jsonrpc: '2.0';
+  id: string | number | null;
+  result?: unknown;
+  error?: {
+    code: number;
+    message: string;
+    data?: unknown;
+  };
+}
+
+export const MCP_PROTOCOL_VERSION = '2025-03-26';
+
+export const MCP_TOOLS = [
+  {
+    name: 'papihost_list_hosts',
+    description:
+      'List all PHP shared hosting targets registered in PapiHost, including their IDs, endpoints, environments, and read-only guard state.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_host_health',
+    description:
+      'Inspect PHP runtime health on a target shared host: PHP version, extensions, disk free space, memory/upload limits, and opcache status.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: {
+          type: 'string',
+          description: 'Registered PapiHost host ID. Optional if only one host is configured.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_list_files',
+    description: 'List files and directories inside the configured site_root on a PHP shared host.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        path: { type: 'string', description: 'Relative directory path (empty for site root).' },
+        recursive: { type: 'boolean', description: 'List subdirectories recursively.' },
+        max_depth: { type: 'integer', minimum: 0, maximum: 5, description: 'Maximum recursion depth.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_read_file',
+    description: 'Read a file inside site_root on a PHP shared host (returns UTF-8 text or base64 for binary files).',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        path: { type: 'string', description: 'Relative path to the file.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_write_file',
+    description:
+      'Atomically create or update a file on a PHP shared host with automatic pre-write backup snapshot.',
+    inputSchema: {
+      type: 'object',
+      required: ['path', 'content'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        path: { type: 'string', description: 'Relative path inside site_root.' },
+        content: { type: 'string', description: 'File contents (UTF-8 or base64).' },
+        encoding: { type: 'string', enum: ['utf-8', 'base64'], description: 'Content encoding.' },
+        backup: { type: 'boolean', description: 'Create backup before overwriting (default true).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_delete_file',
+    description: 'Delete a file or directory inside site_root on a PHP shared host (backs up files first).',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        path: { type: 'string', description: 'Relative path to remove.' },
+        recursive: { type: 'boolean', description: 'Required to delete non-empty directories.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_search_files',
+    description: 'Search filenames and text files inside site_root on a PHP shared host.',
+    inputSchema: {
+      type: 'object',
+      required: ['query'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        query: { type: 'string', description: 'Case-insensitive substring to search for.' },
+        path: { type: 'string', description: 'Optional subdirectory scope.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_deploy_bundle',
+    description:
+      'Atomically deploy multiple files in a single signed request with unified backup snapshot and OPcache invalidation.',
+    inputSchema: {
+      type: 'object',
+      required: ['files'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        label: { type: 'string', description: 'Human-readable release label.' },
+        clear_opcache: { type: 'boolean', description: 'Reset PHP OPcache after deploy (default true).' },
+        files: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 200,
+          items: {
+            type: 'object',
+            required: ['path', 'content'],
+            properties: {
+              path: { type: 'string' },
+              content: { type: 'string' },
+              encoding: { type: 'string', enum: ['utf-8', 'base64'] },
+            },
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_list_backups',
+    description: 'List available backup snapshots created before file edits or bundle deployments.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_rollback_backup',
+    description: 'Restore files on a PHP shared host from a previous backup snapshot ID.',
+    inputSchema: {
+      type: 'object',
+      required: ['snapshot_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        snapshot_id: { type: 'string', description: 'Snapshot identifier returned by list_backups or deploy_bundle.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_query_database',
+    description:
+      'Inspect tables or run a parameterized PDO SQL query against the host SQLite or MySQL database.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        mode: {
+          type: 'string',
+          enum: ['tables', 'describe', 'query'],
+          description: 'Operation mode: list tables, describe a table, or run parameterized SQL.',
+        },
+        table: { type: 'string', description: 'Table name when mode is describe.' },
+        sql: { type: 'string', description: 'Parameterized SQL statement when mode is query.' },
+        params: {
+          type: 'array',
+          items: { type: ['string', 'number', 'boolean', 'null'] },
+          description: 'Positional bind parameters for the prepared statement.',
+        },
+        max_rows: { type: 'integer', minimum: 1, maximum: 500 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_tail_logs',
+    description: 'Read the most recent lines from the PHP error log or PapiHost agent audit log.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        source: { type: 'string', enum: ['php', 'audit'], description: 'Log source (default php).' },
+        lines: { type: 'integer', minimum: 1, maximum: 300, description: 'Number of trailing lines.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_get_php_src',
+    description:
+      'Retrieve the php-src shared hosting agent files bundled with PapiHost so an agent can inspect or generate deployment packages.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        file: {
+          type: 'string',
+          description: 'Optional relative path inside php-src (omit to list all php-src files).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+] as const;
+
+export const MCP_PROMPTS = [
+  {
+    name: 'deploy-php-site',
+    description: 'Safely inspect a shared host and deploy a multi-file PHP release with rollback verification.',
+    arguments: [
+      { name: 'host_id', description: 'Target PapiHost host ID', required: false },
+      { name: 'release_notes', description: 'Short summary of changes to deploy', required: true },
+    ],
+  },
+  {
+    name: 'audit-shared-hosting',
+    description: 'Check PHP version, extensions, disk usage, directory layout, and recent error logs on a host.',
+    arguments: [{ name: 'host_id', description: 'Target PapiHost host ID', required: false }],
+  },
+  {
+    name: 'diagnose-php-errors',
+    description: 'Tail PHP error logs, locate referenced scripts, and propose a targeted fix.',
+    arguments: [{ name: 'host_id', description: 'Target PapiHost host ID', required: false }],
+  },
+] as const;
+
+function resolveHostId(provided?: unknown): { hostId?: string; error?: string } {
+  if (typeof provided === 'string' && provided.trim().length > 0) {
+    return { hostId: provided.trim() };
+  }
+  const hosts = listPublicHosts();
+  if (hosts.length === 1) {
+    return { hostId: hosts[0].id };
+  }
+  if (hosts.length === 0) {
+    return {
+      error:
+        'No PHP shared hosting targets are configured in PapiHost yet. Register a host in the Hosts tab or set PAPIHOST_DEFAULT_HOST_URL.',
+    };
+  }
+  return {
+    error: `Multiple hosts are registered (${hosts.map((h) => h.id).join(', ')}). Specify host_id explicitly.`,
+  };
+}
+
+function toolResult(data: unknown, isError = false) {
+  return {
+    content: [
+      {
+        type: 'text',
+        text: typeof data === 'string' ? data : JSON.stringify(data, null, 2),
+      },
+    ],
+    isError,
+  };
+}
+
+async function executeTool(
+  name: string,
+  args: Record<string, unknown>,
+  actor: string
+): Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }> {
+  if (name === 'papihost_list_hosts') {
+    const hosts = listPublicHosts();
+    recordActivity({
+      actor,
+      action: 'mcp:papihost_list_hosts',
+      status: 'ok',
+      detail: `Returned ${hosts.length} host(s)`,
+    });
+    return toolResult({ count: hosts.length, hosts });
+  }
+
+  if (name === 'papihost_get_php_src') {
+    const file = typeof args.file === 'string' ? args.file.trim() : '';
+    if (file) {
+      try {
+        const found = readPhpSrcFile(file);
+        if (!found) return toolResult({ error: `File not found in php-src: ${file}` }, true);
+        return toolResult(found);
+      } catch (err) {
+        return toolResult({ error: err instanceof Error ? err.message : 'Invalid path.' }, true);
+      }
+    }
+    const all = listPhpSrcFiles().map((f) => ({
+      path: f.path,
+      size: f.size,
+      sha256: f.sha256,
+    }));
+    return toolResult({ count: all.length, files: all });
+  }
+
+  const resolved = resolveHostId(args.host_id);
+  if (!resolved.hostId) {
+    return toolResult({ error: resolved.error }, true);
+  }
+  const hostId = resolved.hostId;
+
+  const actionMap: Record<string, { action: string; payload: Record<string, unknown> }> = {
+    papihost_host_health: { action: 'health', payload: {} },
+    papihost_list_files: {
+      action: 'files.list',
+      payload: {
+        path: typeof args.path === 'string' ? args.path : '',
+        recursive: Boolean(args.recursive),
+        max_depth: typeof args.max_depth === 'number' ? args.max_depth : 2,
+      },
+    },
+    papihost_read_file: {
+      action: 'files.read',
+      payload: { path: typeof args.path === 'string' ? args.path : '' },
+    },
+    papihost_write_file: {
+      action: 'files.write',
+      payload: {
+        path: typeof args.path === 'string' ? args.path : '',
+        content: typeof args.content === 'string' ? args.content : '',
+        encoding: args.encoding === 'base64' ? 'base64' : 'utf-8',
+        backup: args.backup !== false,
+      },
+    },
+    papihost_delete_file: {
+      action: 'files.delete',
+      payload: {
+        path: typeof args.path === 'string' ? args.path : '',
+        recursive: Boolean(args.recursive),
+      },
+    },
+    papihost_search_files: {
+      action: 'files.search',
+      payload: {
+        query: typeof args.query === 'string' ? args.query : '',
+        path: typeof args.path === 'string' ? args.path : '',
+      },
+    },
+    papihost_deploy_bundle: {
+      action: 'deploy.bundle',
+      payload: {
+        label: typeof args.label === 'string' ? args.label : 'MCP Agent Deploy',
+        clear_opcache: args.clear_opcache !== false,
+        files: Array.isArray(args.files) ? args.files : [],
+      },
+    },
+    papihost_list_backups: { action: 'backups.list', payload: {} },
+    papihost_rollback_backup: {
+      action: 'backups.rollback',
+      payload: { snapshot_id: typeof args.snapshot_id === 'string' ? args.snapshot_id : '' },
+    },
+    papihost_tail_logs: {
+      action: 'logs.tail',
+      payload: {
+        source: args.source === 'audit' ? 'audit' : 'php',
+        lines: typeof args.lines === 'number' ? args.lines : 80,
+      },
+    },
+  };
+
+  if (name === 'papihost_query_database') {
+    const mode = typeof args.mode === 'string' ? args.mode : 'tables';
+    const action = mode === 'describe' ? 'db.describe' : mode === 'query' ? 'db.query' : 'db.tables';
+    const payload =
+      mode === 'describe'
+        ? { table: typeof args.table === 'string' ? args.table : '' }
+        : mode === 'query'
+          ? {
+              sql: typeof args.sql === 'string' ? args.sql : '',
+              params: Array.isArray(args.params) ? args.params : [],
+              max_rows: typeof args.max_rows === 'number' ? args.max_rows : 100,
+            }
+          : {};
+    const res = await callPhpAgent(hostId, action, payload, actor);
+    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+  }
+
+  const mapped = actionMap[name];
+  if (!mapped) {
+    return toolResult({ error: `Unknown MCP tool: ${name}` }, true);
+  }
+
+  const res = await callPhpAgent(hostId, mapped.action, mapped.payload, actor);
+  return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+}
+
+export async function handleMcpJsonRpc(
+  req: JsonRpcRequest,
+  actor: string
+): Promise<JsonRpcResponse | null> {
+  const id = req.id !== undefined ? req.id : null;
+
+  if (req.jsonrpc !== '2.0' || typeof req.method !== 'string') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request.' },
+    };
+  }
+
+  // Notifications have no id and require no response
+  if (req.method === 'notifications/initialized' || req.method.startsWith('notifications/')) {
+    return null;
+  }
+
+  const params = req.params && typeof req.params === 'object' ? req.params : {};
+
+  switch (req.method) {
+    case 'initialize':
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
+            prompts: { listChanged: false },
+          },
+          serverInfo: {
+            name: 'papihost-mcp',
+            version: '1.0.0',
+          },
+          instructions:
+            'Use papihost_list_hosts to discover registered PHP shared hosting servers, then inspect health, manage files, deploy atomic bundles, or query PDO databases.',
+        },
+      };
+
+    case 'ping':
+      return { jsonrpc: '2.0', id, result: {} };
+
+    case 'tools/list':
+      return { jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } };
+
+    case 'tools/call': {
+      const toolName = typeof params.name === 'string' ? params.name : '';
+      const toolArgs =
+        params.arguments && typeof params.arguments === 'object'
+          ? (params.arguments as Record<string, unknown>)
+          : {};
+      if (!toolName) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: 'Missing required tool name.' },
+        };
+      }
+      const result = await executeTool(toolName, toolArgs, actor);
+      return { jsonrpc: '2.0', id, result };
+    }
+
+    case 'resources/list': {
+      const phpFiles = listPhpSrcFiles();
+      const resources = [
+        {
+          uri: 'papihost://hosts',
+          name: 'Registered PHP Shared Hosts',
+          description: 'Current list of PHP shared hosting endpoints managed by PapiHost.',
+          mimeType: 'application/json',
+        },
+        ...phpFiles.map((f) => ({
+          uri: `papihost://php-src/${f.path}`,
+          name: `php-src/${f.path}`,
+          description: `Installable PHP agent source file (${f.size} bytes)`,
+          mimeType: f.path.endsWith('.md') ? 'text/markdown' : 'text/plain',
+        })),
+      ];
+      return { jsonrpc: '2.0', id, result: { resources } };
+    }
+
+    case 'resources/read': {
+      const uri = typeof params.uri === 'string' ? params.uri : '';
+      if (uri === 'papihost://hosts') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(listPublicHosts(), null, 2),
+              },
+            ],
+          },
+        };
+      }
+      if (uri.startsWith('papihost://php-src/')) {
+        const rel = uri.slice('papihost://php-src/'.length);
+        try {
+          const found = readPhpSrcFile(rel);
+          if (!found) {
+            return { jsonrpc: '2.0', id, error: { code: -32002, message: 'Resource not found.' } };
+          }
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              contents: [
+                {
+                  uri,
+                  mimeType: rel.endsWith('.md') ? 'text/markdown' : 'text/plain',
+                  text: found.content,
+                },
+              ],
+            },
+          };
+        } catch (err) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: {
+              code: -32602,
+              message: err instanceof Error ? err.message : 'Invalid resource URI.',
+            },
+          };
+        }
+      }
+      return { jsonrpc: '2.0', id, error: { code: -32002, message: `Unknown resource URI: ${uri}` } };
+    }
+
+    case 'prompts/list':
+      return { jsonrpc: '2.0', id, result: { prompts: MCP_PROMPTS } };
+
+    case 'prompts/get': {
+      const promptName = typeof params.name === 'string' ? params.name : '';
+      const promptArgs =
+        params.arguments && typeof params.arguments === 'object'
+          ? (params.arguments as Record<string, string>)
+          : {};
+      const hostHint = promptArgs.host_id ? ` on host "${promptArgs.host_id}"` : '';
+
+      if (promptName === 'deploy-php-site') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: 'Safe atomic deployment workflow for PHP shared hosting.',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Verify host health${hostHint} using papihost_host_health, confirm writable site_root, then deploy changes atomically via papihost_deploy_bundle with label "${promptArgs.release_notes || 'Agent release'}". Record the returned snapshot_id for rollback safety.`,
+                },
+              },
+            ],
+          },
+        };
+      }
+
+      if (promptName === 'audit-shared-hosting') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: 'Read-only shared hosting environment audit.',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Run papihost_host_health, papihost_list_files (depth 2), and papihost_tail_logs${hostHint}. Summarize PHP version, disk capacity, missing extensions, and any recent warnings.`,
+                },
+              },
+            ],
+          },
+        };
+      }
+
+      if (promptName === 'diagnose-php-errors') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: 'Error log inspection and code remediation workflow.',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Call papihost_tail_logs (lines: 100)${hostHint}, read each referenced PHP script with papihost_read_file, identify the root cause, and prepare a minimal patch via papihost_write_file.`,
+                },
+              },
+            ],
+          },
+        };
+      }
+
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: `Unknown prompt: ${promptName}` },
+      };
+    }
+
+    default:
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `Method not found: ${req.method}` },
+      };
+  }
+}

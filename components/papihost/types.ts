@@ -1,0 +1,119 @@
+export type NavSection =
+  | 'overview'
+  | 'hosts'
+  | 'files'
+  | 'database'
+  | 'php-src'
+  | 'mcp';
+
+export interface AuthStatusResponse {
+  ok: boolean;
+  authenticated: boolean;
+  mode: 'env' | 'claimed' | 'bootstrap_required';
+  envPasscodeActive: boolean;
+  envMcpTokenConfigured: boolean;
+  claimedAt?: string;
+}
+
+export interface HostItem {
+  id: string;
+  name: string;
+  endpointUrl: string;
+  environment: 'production' | 'staging' | 'development';
+  provider: string;
+  apiKeyPreview: string;
+  readOnly: boolean;
+  createdAt: string;
+  lastCheckedAt?: string;
+  lastStatus: 'online' | 'error' | 'unverified';
+  lastPhpVersion?: string;
+  lastError?: string;
+  source: 'stored' | 'env';
+}
+
+export interface ActivityItem {
+  id: string;
+  timestamp: string;
+  actor: string;
+  hostId?: string;
+  hostName?: string;
+  action: string;
+  status: 'ok' | 'error';
+  detail: string;
+}
+
+export interface PhpSrcFile {
+  path: string;
+  size: number;
+  sha256: string;
+  content: string;
+}
+
+export interface McpTokenItem {
+  id: string;
+  label: string;
+  prefix: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export interface HostHealthData {
+  agent?: string;
+  protocol_version?: string;
+  server_time_utc?: string;
+  php_version?: string;
+  sapi?: string;
+  os?: string;
+  hostname?: string;
+  read_only?: boolean;
+  allow_db_writes?: boolean;
+  site_root_writable?: boolean;
+  limits?: {
+    memory_limit?: string;
+    upload_max_filesize?: string;
+    post_max_size?: string;
+    max_execution_time?: number;
+    max_file_bytes?: number;
+  };
+  disk?: {
+    free_bytes?: number | null;
+    total_bytes?: number | null;
+  };
+  opcache_enabled?: boolean;
+  extensions_count?: number;
+  key_extensions?: string[];
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let val = bytes / 1024;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val.toFixed(val >= 10 ? 1 : 2)} ${units[idx]}`;
+}
+
+export function formatShortTime(iso?: string): string {
+  if (!iso) return 'Never';
+  try {
+    const d = new Date(iso);
+    return d.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+export function generateRandomHex(bytesLength: number): string {
+  const bytes = new Uint8Array(bytesLength);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}

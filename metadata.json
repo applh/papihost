@@ -1,0 +1,8 @@
+{
+  "name": "Remix PapiHost",
+  "description": "Manage PHP-based shared hosting securely via signed REST APIs, an installable php-src agent, and an MCP server for AI agents and Google AI Studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

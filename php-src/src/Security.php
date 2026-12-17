@@ -1,0 +1,353 @@
+<?php
+declare(strict_types=1);
+
+namespace PapiHost;
+
+final class Security
+{
+    /** @var array<string, mixed> */
+    private array $config;
+
+    /** @var string[] */
+    private const BLOCKED_SEGMENTS = [
+        'config.php',
+        'config.example.php',
+        '.env',
+        '.env.local',
+        '.env.production',
+        '.htpasswd',
+        'php.ini',
+        '.user.ini',
+        '.papihost-data',
+        '.papihost-backups',
+    ];
+
+    /**
+     * @param array<string, mixed> $config
+     */
+    public function __construct(array $config)
+    {
+        $this->config = $config;
+        $this->ensureDirectory((string) $config['data_dir']);
+        $this->ensureDirectory((string) $config['backup_dir']);
+        $this->ensureDirectory((string) $config['site_root']);
+    }
+
+    public function ensureDirectory(string $path): void
+    {
+        if (!is_dir($path)) {
+            mkdir($path, 0750, true);
+        }
+    }
+
+    /**
+     * Authenticates an incoming HTTP request using HMAC-SHA256, replay nonces,
+     * optional IP allowlist, and file-backed rate limiting.
+     *
+     * @return array{ok: bool, status: int, error?: string}
+     */
+    public function authenticateRequest(string $method, string $action, string $rawBody): array
+    {
+        $apiKey = (string) ($this->config['api_key'] ?? '');
+        $hmacSecret = (string) ($this->config['hmac_secret'] ?? '');
+
+        if (
+            $apiKey === '' ||
+            $hmacSecret === '' ||
+            str_starts_with($apiKey, 'REPLACE_WITH_') ||
+            str_starts_with($hmacSecret, 'REPLACE_WITH_')
+        ) {
+            return [
+                'ok' => false,
+                'status' => 503,
+                'error' => 'Agent credentials are not configured in config.php.',
+            ];
+        }
+
+        // Optional IP allowlist
+        $allowedIps = $this->config['allowed_ips'] ?? [];
+        if (is_array($allowedIps) && count($allowedIps) > 0) {
+            $remoteIp = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+            if (!in_array($remoteIp, $allowedIps, true)) {
+                return [
+                    'ok' => false,
+                    'status' => 403,
+                    'error' => 'Client IP is not on the allowlist.',
+                ];
+            }
+        }
+
+        $headerKey = $this->getHeader('X-PapiHost-Key');
+        $headerTimestamp = $this->getHeader('X-PapiHost-Timestamp');
+        $headerNonce = $this->getHeader('X-PapiHost-Nonce');
+        $headerSignature = $this->getHeader('X-PapiHost-Signature');
+
+        if ($headerKey === '' || $headerTimestamp === '' || $headerNonce === '' || $headerSignature === '') {
+            return [
+                'ok' => false,
+                'status' => 401,
+                'error' => 'Missing required PapiHost authentication headers.',
+            ];
+        }
+
+        if (!hash_equals($apiKey, $headerKey)) {
+            return [
+                'ok' => false,
+                'status' => 401,
+                'error' => 'Invalid API key.',
+            ];
+        }
+
+        if (!ctype_digit($headerTimestamp)) {
+            return [
+                'ok' => false,
+                'status' => 401,
+                'error' => 'Invalid timestamp header.',
+            ];
+        }
+
+        $tolerance = (int) ($this->config['timestamp_tolerance_sec'] ?? 300);
+        $now = time();
+        $reqTs = (int) $headerTimestamp;
+        if (abs($now - $reqTs) > $tolerance) {
+            return [
+                'ok' => false,
+                'status' => 401,
+                'error' => 'Request timestamp outside replay tolerance window.',
+            ];
+        }
+
+        if (!preg_match('/^[a-zA-Z0-9_-]{12,128}$/', $headerNonce)) {
+            return [
+                'ok' => false,
+                'status' => 401,
+                'error' => 'Invalid nonce format.',
+            ];
+        }
+
+        $bodyHash = hash('sha256', $rawBody);
+        $canonical = implode("\n", [
+            strtoupper($method),
+            $action,
+            $headerTimestamp,
+            $headerNonce,
+            $bodyHash,
+        ]);
+        $expectedSignature = hash_hmac('sha256', $canonical, $hmacSecret);
+
+        if (!hash_equals($expectedSignature, strtolower($headerSignature))) {
+            return [
+                'ok' => false,
+                'status' => 401,
+                'error' => 'Invalid HMAC signature.',
+            ];
+        }
+
+        if (!$this->consumeNonce($headerNonce, $now, $tolerance)) {
+            return [
+                'ok' => false,
+                'status' => 409,
+                'error' => 'Duplicate request nonce detected.',
+            ];
+        }
+
+        if (!$this->checkRateLimit($headerKey, $now)) {
+            return [
+                'ok' => false,
+                'status' => 429,
+                'error' => 'Rate limit exceeded.',
+            ];
+        }
+
+        return ['ok' => true, 'status' => 200];
+    }
+
+    /**
+     * Resolves a user-supplied relative path strictly within site_root.
+     *
+     * @throws \RuntimeException
+     */
+    public function resolveSafePath(string $relativePath, bool $mustExist = false): string
+    {
+        if (str_contains($relativePath, "\0")) {
+            throw new \RuntimeException('Invalid null byte in path.');
+        }
+
+        $normalized = str_replace('\\', '/', trim($relativePath));
+        $normalized = ltrim($normalized, '/');
+
+        $segments = array_values(array_filter(explode('/', $normalized), static fn(string $s): bool => $s !== '' && $s !== '.'));
+        foreach ($segments as $segment) {
+            if ($segment === '..') {
+                throw new \RuntimeException('Directory traversal is not permitted.');
+            }
+            if (in_array(strtolower($segment), self::BLOCKED_SEGMENTS, true)) {
+                throw new \RuntimeException('Access to protected system file is blocked.');
+            }
+        }
+
+        $realRoot = realpath((string) $this->config['site_root']);
+        if ($realRoot === false) {
+            throw new \RuntimeException('Configured site_root does not exist.');
+        }
+        $realRoot = rtrim($realRoot, DIRECTORY_SEPARATOR);
+
+        if (count($segments) === 0) {
+            return $realRoot;
+        }
+
+        $candidate = $realRoot . DIRECTORY_SEPARATOR . implode(DIRECTORY_SEPARATOR, $segments);
+
+        if ($mustExist) {
+            $resolved = realpath($candidate);
+            if ($resolved === false) {
+                throw new \RuntimeException('Path does not exist.');
+            }
+            if ($resolved !== $realRoot && !str_starts_with($resolved, $realRoot . DIRECTORY_SEPARATOR)) {
+                throw new \RuntimeException('Resolved path escapes site root.');
+            }
+            return $resolved;
+        }
+
+        // For paths that may not exist yet, verify the deepest existing ancestor stays inside site_root
+        $probe = $candidate;
+        while (!file_exists($probe)) {
+            $parent = dirname($probe);
+            if ($parent === $probe) {
+                break;
+            }
+            $probe = $parent;
+        }
+
+        $resolvedAncestor = realpath($probe);
+        if (
+            $resolvedAncestor === false ||
+            ($resolvedAncestor !== $realRoot && !str_starts_with($resolvedAncestor, $realRoot . DIRECTORY_SEPARATOR))
+        ) {
+            throw new \RuntimeException('Target path escapes site root.');
+        }
+
+        return $candidate;
+    }
+
+    public function isReadOnly(): bool
+    {
+        return (bool) ($this->config['read_only'] ?? false);
+    }
+
+    public function getSiteRoot(): string
+    {
+        $realRoot = realpath((string) $this->config['site_root']);
+        return $realRoot !== false ? rtrim($realRoot, DIRECTORY_SEPARATOR) : (string) $this->config['site_root'];
+    }
+
+    public function writeAuditLog(string $action, string $status, array $meta = []): void
+    {
+        $logFile = rtrim((string) $this->config['data_dir'], DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'audit.log';
+        $entry = json_encode([
+            'ts' => gmdate('c'),
+            'ip' => $_SERVER['REMOTE_ADDR'] ?? 'cli',
+            'action' => $action,
+            'status' => $status,
+            'meta' => $meta,
+        ], JSON_UNESCAPED_SLASHES);
+
+        if ($entry !== false) {
+            @file_put_contents($logFile, $entry . "\n", FILE_APPEND | LOCK_EX);
+        }
+    }
+
+    private function getHeader(string $name): string
+    {
+        $serverKey = 'HTTP_' . strtoupper(str_replace('-', '_', $name));
+        if (isset($_SERVER[$serverKey])) {
+            return trim((string) $_SERVER[$serverKey]);
+        }
+        if (function_exists('getallheaders')) {
+            $headers = getallheaders();
+            if (is_array($headers)) {
+                foreach ($headers as $k => $v) {
+                    if (strcasecmp((string) $k, $name) === 0) {
+                        return trim((string) $v);
+                    }
+                }
+            }
+        }
+        return '';
+    }
+
+    private function consumeNonce(string $nonce, int $now, int $tolerance): bool
+    {
+        $file = rtrim((string) $this->config['data_dir'], DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'nonces.json';
+        $fp = @fopen($file, 'c+');
+        if ($fp === false) {
+            return true;
+        }
+
+        flock($fp, LOCK_EX);
+        $raw = stream_get_contents($fp);
+        $nonces = is_string($raw) && $raw !== '' ? json_decode($raw, true) : [];
+        if (!is_array($nonces)) {
+            $nonces = [];
+        }
+
+        // Prune expired nonces
+        $cutoff = $now - ($tolerance * 2);
+        foreach ($nonces as $k => $ts) {
+            if ((int) $ts < $cutoff) {
+                unset($nonces[$k]);
+            }
+        }
+
+        if (isset($nonces[$nonce])) {
+            flock($fp, LOCK_UN);
+            fclose($fp);
+            return false;
+        }
+
+        $nonces[$nonce] = $now;
+        ftruncate($fp, 0);
+        rewind($fp);
+        fwrite($fp, (string) json_encode($nonces));
+        flock($fp, LOCK_UN);
+        fclose($fp);
+        return true;
+    }
+
+    private function checkRateLimit(string $key, int $now): bool
+    {
+        $limit = max(10, (int) ($this->config['rate_limit_per_min'] ?? 120));
+        $bucket = hash('sha256', $key) . '_' . intdiv($now, 60);
+        $file = rtrim((string) $this->config['data_dir'], DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'ratelimit.json';
+
+        $fp = @fopen($file, 'c+');
+        if ($fp === false) {
+            return true;
+        }
+
+        flock($fp, LOCK_EX);
+        $raw = stream_get_contents($fp);
+        $data = is_string($raw) && $raw !== '' ? json_decode($raw, true) : [];
+        if (!is_array($data)) {
+            $data = [];
+        }
+
+        $currentMinute = intdiv($now, 60);
+        foreach ($data as $k => $entry) {
+            if (!is_array($entry) || (int) ($entry['min'] ?? 0) < $currentMinute - 1) {
+                unset($data[$k]);
+            }
+        }
+
+        $count = (int) ($data[$bucket]['count'] ?? 0) + 1;
+        $data[$bucket] = ['min' => $currentMinute, 'count' => $count];
+
+        ftruncate($fp, 0);
+        rewind($fp);
+        fwrite($fp, (string) json_encode($data));
+        flock($fp, LOCK_UN);
+        fclose($fp);
+
+        return $count <= $limit;
+    }
+}

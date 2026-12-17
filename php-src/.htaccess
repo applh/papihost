@@ -1,0 +1,41 @@
+# PapiHost Shared Hosting Apache Hardening
+Options -Indexes -MultiViews
+ServerSignature Off
+
+# Pass Authorization and custom headers through CGI/FastCGI/PHP-FPM
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+</IfModule>
+
+<IfModule mod_setenvif.c>
+  SetEnvIfNoCase ^X-PapiHost-(.*)$ HTTP_X_PAPIHOST_$1=$1
+</IfModule>
+
+# Block direct HTTP access to configuration, source classes, backups, and runtime data
+<FilesMatch "^(config(\.example)?\.php|\.env.*|\.htaccess|\.htpasswd|README\.md)$">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+  RewriteRule ^(src|\.papihost-data|\.papihost-backups)(/|$) - [F,L,NC]
+
+  # Optional clean API URL routing: /api/health -> api.php?action=health
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule ^api/([a-zA-Z0-9._-]+)$ api.php?action=$1 [QSA,L]
+</IfModule>
+
+# Security headers
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set X-Frame-Options "DENY"
+  Header always set Referrer-Policy "no-referrer"
+  Header always set Cache-Control "no-store, max-age=0"
+</IfModule>

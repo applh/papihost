@@ -1,0 +1,163 @@
+<?php
+declare(strict_types=1);
+
+namespace PapiHost;
+
+use PDO;
+
+final class DatabaseManager
+{
+    /** @var array<string, mixed> */
+    private array $config;
+    private ?PDO $pdo = null;
+
+    /**
+     * @param array<string, mixed> $config
+     */
+    public function __construct(array $config)
+    {
+        $this->config = $config;
+    }
+
+    private function connect(): PDO
+    {
+        if ($this->pdo instanceof PDO) {
+            return $this->pdo;
+        }
+
+        $db = $this->config['db'] ?? [];
+        $dsn = (string) ($db['dsn'] ?? '');
+        if ($dsn === '') {
+            throw new \RuntimeException('Database DSN is not configured in config.php.');
+        }
+
+        $this->pdo = new PDO(
+            $dsn,
+            (string) ($db['username'] ?? ''),
+            (string) ($db['password'] ?? ''),
+            [
+                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                PDO::ATTR_EMULATE_PREPARES => false,
+            ]
+        );
+
+        return $this->pdo;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function listTables(): array
+    {
+        $pdo = $this->connect();
+        $driver = (string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+
+        if ($driver === 'sqlite') {
+            $stmt = $pdo->query("SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name");
+            $rows = $stmt !== false ? $stmt->fetchAll() : [];
+        } elseif ($driver === 'mysql') {
+            $stmt = $pdo->query('SHOW FULL TABLES');
+            $raw = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_NUM) : [];
+            $rows = array_map(static fn(array $r): array => [
+                'name' => (string) ($r[0] ?? ''),
+                'type' => strtolower((string) ($r[1] ?? 'table')),
+            ], $raw);
+        } else {
+            throw new \RuntimeException('Unsupported PDO driver: ' . $driver);
+        }
+
+        return [
+            'driver' => $driver,
+            'tables' => $rows,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function describeTable(string $table): array
+    {
+        if (!preg_match('/^[a-zA-Z0-9_]{1,64}$/', $table)) {
+            throw new \RuntimeException('Invalid table identifier.');
+        }
+
+        $pdo = $this->connect();
+        $driver = (string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+
+        if ($driver === 'sqlite') {
+            $stmt = $pdo->query('PRAGMA table_info("' . $table . '")');
+            $columns = $stmt !== false ? $stmt->fetchAll() : [];
+        } elseif ($driver === 'mysql') {
+            $stmt = $pdo->query('DESCRIBE `' . $table . '`');
+            $columns = $stmt !== false ? $stmt->fetchAll() : [];
+        } else {
+            throw new \RuntimeException('Unsupported PDO driver: ' . $driver);
+        }
+
+        return [
+            'driver' => $driver,
+            'table' => $table,
+            'columns' => $columns,
+        ];
+    }
+
+    /**
+     * Executes a parameterized PDO query. Enforces read-only queries unless allow_db_writes is true.
+     *
+     * @param array<int|string, mixed> $params
+     * @return array<string, mixed>
+     */
+    public function executeQuery(string $sql, array $params = [], int $maxRows = 100): array
+    {
+        $trimmed = ltrim($sql);
+        if ($trimmed === '') {
+            throw new \RuntimeException('SQL query cannot be empty.');
+        }
+
+        // Disallow stacked queries separated by semicolons
+        $withoutTrailing = rtrim($trimmed, " \t\n\r;");
+        if (str_contains($withoutTrailing, ';')) {
+            throw new \RuntimeException('Multiple SQL statements in a single request are not permitted.');
+        }
+
+        $allowWrites = (bool) ($this->config['allow_db_writes'] ?? false);
+        $isReadQuery = (bool) preg_match('/^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|PRAGMA|WITH)\b/i', $trimmed);
+
+        if (!$isReadQuery && !$allowWrites) {
+            throw new \RuntimeException('Database write operations are disabled in config.php (allow_db_writes = false).');
+        }
+
+        $pdo = $this->connect();
+        $stmt = $pdo->prepare($withoutTrailing);
+        $stmt->execute($params);
+
+        $maxRows = max(1, min(500, $maxRows));
+        if ($isReadQuery || $stmt->columnCount() > 0) {
+            $rows = [];
+            $count = 0;
+            $truncated = false;
+            while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+                if ($count >= $maxRows) {
+                    $truncated = true;
+                    break;
+                }
+                $rows[] = $row;
+                $count++;
+            }
+
+            return [
+                'type' => 'resultset',
+                'row_count' => count($rows),
+                'truncated' => $truncated,
+                'rows' => $rows,
+            ];
+        }
+
+        return [
+            'type' => 'mutation',
+            'affected_rows' => $stmt->rowCount(),
+            'last_insert_id' => $pdo->lastInsertId(),
+        ];
+    }
+}

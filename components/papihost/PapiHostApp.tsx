@@ -1,0 +1,415 @@
+'use client';
+
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Code2,
+  Database,
+  FolderCode,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Plug,
+  Server,
+  X,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import AuthGate from './AuthGate';
+import DatabaseLogsPanel from './DatabaseLogsPanel';
+import FilesDeployPanel from './FilesDeployPanel';
+import HostsPanel from './HostsPanel';
+import McpAgentsPanel from './McpAgentsPanel';
+import OverviewPanel from './OverviewPanel';
+import PhpSrcPanel from './PhpSrcPanel';
+import type {
+  ActivityItem,
+  AuthStatusResponse,
+  HostItem,
+  McpTokenItem,
+  NavSection,
+  PhpSrcFile,
+} from './types';
+
+const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'hosts', label: 'PHP Hosts', icon: Server },
+  { id: 'files', label: 'Files & Deploy', icon: FolderCode },
+  { id: 'database', label: 'Database & Logs', icon: Database },
+  { id: 'php-src', label: 'PHP Agent (php-src)', icon: Code2 },
+  { id: 'mcp', label: 'MCP & AI Agents', icon: Plug },
+];
+
+const SECTION_TITLES: Record<NavSection, string> = {
+  overview: 'Overview',
+  hosts: 'PHP Hosts',
+  files: 'Files & Deploy',
+  database: 'Database & Logs',
+  'php-src': 'PHP Agent (php-src)',
+  mcp: 'MCP & AI Agents',
+};
+
+export default function PapiHostApp() {
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<NavSection>('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [hosts, setHosts] = useState<HostItem[]>([]);
+  const [selectedHostId, setSelectedHostId] = useState<string>('');
+  const [activity, setActivity] = useState<ActivityItem[]>([]);
+  const [phpSrcFiles, setPhpSrcFiles] = useState<PhpSrcFile[]>([]);
+  const [phpSrcTotalBytes, setPhpSrcTotalBytes] = useState<number>(0);
+  const [mcpTokens, setMcpTokens] = useState<McpTokenItem[]>([]);
+  const [envMcpActive, setEnvMcpActive] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/status')
+      .then((res) => res.json())
+      .then((data: AuthStatusResponse) => {
+        if (active) setAuthStatus(data);
+      })
+      .catch(() => {
+        if (active) {
+          setAuthStatus({
+            ok: false,
+            authenticated: false,
+            mode: 'bootstrap_required',
+            envPasscodeActive: false,
+            envMcpTokenConfigured: false,
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const refreshHosts = useCallback(async () => {
+    if (!sessionToken) return;
+    const res = await fetch('/api/hosts', {
+      headers: { Authorization: `Bearer ${sessionToken}` },
+    });
+    if (res.status === 401) {
+      setSessionToken(null);
+      return;
+    }
+    const data = await res.json();
+    if (data.ok) {
+      const nextHosts = (data.hosts as HostItem[]) || [];
+      setHosts(nextHosts);
+      setActivity((data.activity as ActivityItem[]) || []);
+      setSelectedHostId((current) => {
+        if (current && nextHosts.some((h) => h.id === current)) return current;
+        return nextHosts[0]?.id || '';
+      });
+    }
+  }, [sessionToken]);
+
+  const refreshMcpTokens = useCallback(async () => {
+    if (!sessionToken) return;
+    const res = await fetch('/api/mcp-tokens', {
+      headers: { Authorization: `Bearer ${sessionToken}` },
+    });
+    const data = await res.json();
+    if (data.ok) {
+      setMcpTokens((data.tokens as McpTokenItem[]) || []);
+      setEnvMcpActive(Boolean(data.envTokenActive));
+    }
+  }, [sessionToken]);
+
+  useEffect(() => {
+    if (!sessionToken) return;
+    let cancelled = false;
+    const headers = { Authorization: `Bearer ${sessionToken}` };
+
+    Promise.all([
+      fetch('/api/hosts', { headers }).then((r) =>
+        r.status === 401 ? { unauthorized: true } : r.json()
+      ),
+      fetch('/api/php-src', { headers }).then((r) => r.json()),
+      fetch('/api/mcp-tokens', { headers }).then((r) => r.json()),
+    ])
+      .then(([hostsData, srcData, tokensData]) => {
+        if (cancelled) return;
+        if (hostsData?.unauthorized) {
+          setSessionToken(null);
+          return;
+        }
+        if (hostsData?.ok) {
+          const nextHosts = (hostsData.hosts as HostItem[]) || [];
+          setHosts(nextHosts);
+          setActivity((hostsData.activity as ActivityItem[]) || []);
+          setSelectedHostId((current) => {
+            if (current && nextHosts.some((h) => h.id === current)) return current;
+            return nextHosts[0]?.id || '';
+          });
+        }
+        if (srcData?.ok) {
+          setPhpSrcFiles((srcData.files as PhpSrcFile[]) || []);
+          setPhpSrcTotalBytes(Number(srcData.totalBytes || 0));
+        }
+        if (tokensData?.ok) {
+          setMcpTokens((tokensData.tokens as McpTokenItem[]) || []);
+          setEnvMcpActive(Boolean(tokensData.envTokenActive));
+        }
+      })
+      .catch(() => {
+        // Ignore transient startup network errors
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionToken]);
+
+  if (!authStatus) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <div className="text-sm text-slate-500">Initializing PapiHost control plane...</div>
+      </div>
+    );
+  }
+
+  if (!sessionToken) {
+    return (
+      <AuthGate
+        authStatus={authStatus}
+        onAuthenticated={(token) => {
+          setSessionToken(token);
+          setAuthStatus((prev) =>
+            prev ? { ...prev, authenticated: true, mode: prev.envPasscodeActive ? 'env' : 'claimed' } : prev
+          );
+        }}
+      />
+    );
+  }
+
+  const activeHost = hosts.find((h) => h.id === selectedHostId) || hosts[0] || null;
+
+  function handleSelectHostAndNavigate(hostId: string, section: NavSection) {
+    setSelectedHostId(hostId);
+    setActiveSection(section);
+    setMobileMenuOpen(false);
+  }
+
+  function handleNavigate(section: NavSection) {
+    setActiveSection(section);
+    setMobileMenuOpen(false);
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 border-r border-slate-200 bg-white">
+        <div className="h-14 px-6 border-b border-slate-200 flex items-center">
+          <button
+            type="button"
+            onClick={() => handleNavigate('overview')}
+            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          >
+            PapiHost
+          </button>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleNavigate(item.id)}
+                className={`w-full h-10 px-3 rounded-lg text-sm font-medium flex items-center gap-2.5 transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-blue-50 text-blue-700'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-blue-600' : 'text-slate-400'}`} />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-slate-200 space-y-2 text-xs text-slate-500">
+          <div className="flex items-center justify-between">
+            <span>MCP Endpoint</span>
+            <span className="font-mono text-slate-700">/api/mcp</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>Agent Source</span>
+            <span className="font-mono text-slate-700">/php-src</span>
+          </div>
+        </div>
+      </aside>
+
+      {/* Mobile Drawer */}
+      <AnimatePresence>
+        {mobileMenuOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            className="fixed inset-0 z-50 lg:hidden flex"
+          >
+            <div
+              className="fixed inset-0 bg-slate-900/40"
+              onClick={() => setMobileMenuOpen(false)}
+            />
+            <div className="relative w-64 max-w-[80vw] bg-white h-full flex flex-col border-r border-slate-200">
+              <div className="h-14 px-5 border-b border-slate-200 flex items-center justify-between">
+                <span className="font-display text-lg font-bold tracking-tight text-slate-900">
+                  PapiHost
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="p-1.5 text-slate-500 hover:text-slate-900"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <nav className="flex-1 p-3 space-y-1">
+                {NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeSection === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleNavigate(item.id)}
+                      className={`w-full h-11 px-3 rounded-lg text-sm font-medium flex items-center gap-2.5 ${
+                        active ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Main Content Shell */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="h-14 border-b border-slate-200 bg-white px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900"
+              aria-label="Open navigation"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2 text-sm min-w-0">
+              <span className="text-slate-400 hidden sm:inline">PapiHost</span>
+              <span className="text-slate-300 hidden sm:inline" aria-hidden="true">
+                /
+              </span>
+              <span className="font-medium text-slate-900 truncate">
+                {SECTION_TITLES[activeSection]}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {hosts.length > 0 && (
+              <select
+                aria-label="Active PHP host"
+                value={activeHost?.id || ''}
+                onChange={(e) => setSelectedHostId(e.target.value)}
+                className="h-9 max-w-[180px] sm:max-w-[220px] px-2.5 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-blue-600"
+              >
+                {hosts.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setSessionToken(null)}
+              className="h-9 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Lock</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-7">
+          <motion.div
+            key={activeSection}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+          >
+            {activeSection === 'overview' && (
+              <OverviewPanel
+                hosts={hosts}
+                activity={activity}
+                phpSrcCount={phpSrcFiles.length}
+                mcpTokenCount={mcpTokens.length}
+                envMcpActive={envMcpActive}
+                onNavigate={handleNavigate}
+                onSelectHostAndNavigate={handleSelectHostAndNavigate}
+              />
+            )}
+
+            {activeSection === 'hosts' && (
+              <HostsPanel
+                token={sessionToken}
+                hosts={hosts}
+                onRefresh={refreshHosts}
+                onSelectHostAndNavigate={handleSelectHostAndNavigate}
+              />
+            )}
+
+            {activeSection === 'files' && (
+              <FilesDeployPanel
+                token={sessionToken}
+                activeHost={activeHost}
+                onNavigate={handleNavigate}
+              />
+            )}
+
+            {activeSection === 'database' && (
+              <DatabaseLogsPanel
+                token={sessionToken}
+                activeHost={activeHost}
+                onNavigate={handleNavigate}
+              />
+            )}
+
+            {activeSection === 'php-src' && (
+              <PhpSrcPanel
+                token={sessionToken}
+                files={phpSrcFiles}
+                totalBytes={phpSrcTotalBytes}
+              />
+            )}
+
+            {activeSection === 'mcp' && (
+              <McpAgentsPanel
+                token={sessionToken}
+                hosts={hosts}
+                mcpTokens={mcpTokens}
+                envMcpActive={envMcpActive}
+                onRefreshTokens={refreshMcpTokens}
+              />
+            )}
+          </motion.div>
+        </main>
+      </div>
+    </div>
+  );
+}

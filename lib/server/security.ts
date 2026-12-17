@@ -1,0 +1,440 @@
+import crypto from 'crypto';
+import dns from 'dns/promises';
+import fs from 'fs';
+import net from 'net';
+import os from 'os';
+import path from 'path';
+import type { NextRequest } from 'next/server';
+
+export const DATA_DIR = path.join(os.tmpdir(), 'papihost-data');
+
+function ensureDataDir(): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  }
+}
+
+const globalStore = globalThis as typeof globalThis & {
+  __papihostSessionKey?: Buffer;
+  __papihostEncKey?: Buffer;
+};
+
+function getSessionKey(): Buffer {
+  if (process.env.PAPIHOST_ENCRYPTION_KEY && process.env.PAPIHOST_ENCRYPTION_KEY.length >= 16) {
+    return crypto
+      .createHash('sha256')
+      .update(`session:${process.env.PAPIHOST_ENCRYPTION_KEY}`)
+      .digest();
+  }
+  if (!globalStore.__papihostSessionKey) {
+    globalStore.__papihostSessionKey = crypto.randomBytes(32);
+  }
+  return globalStore.__papihostSessionKey;
+}
+
+function getEncryptionKey(): Buffer {
+  if (process.env.PAPIHOST_ENCRYPTION_KEY && process.env.PAPIHOST_ENCRYPTION_KEY.length >= 16) {
+    return crypto
+      .createHash('sha256')
+      .update(`enc:${process.env.PAPIHOST_ENCRYPTION_KEY}`)
+      .digest();
+  }
+  if (!globalStore.__papihostEncKey) {
+    globalStore.__papihostEncKey = crypto.randomBytes(32);
+  }
+  return globalStore.__papihostEncKey;
+}
+
+export function encryptSecret(plaintext: string): string {
+  const key = getEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+export function decryptSecret(ciphertext: string): string {
+  const parts = ciphertext.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed encrypted payload.');
+  }
+  const [ivB64, tagB64, dataB64] = parts;
+  const key = getEncryptionKey();
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    key,
+    Buffer.from(ivB64, 'base64url')
+  );
+  decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(dataB64, 'base64url')),
+    decipher.final(),
+  ]);
+  return decrypted.toString('utf8');
+}
+
+export function maskSecret(secret: string): string {
+  if (!secret || secret.length < 8) return '••••••••';
+  return `${secret.slice(0, 4)}••••${secret.slice(-4)}`;
+}
+
+// --- Admin Authentication (Env override + First-run Scrypt Bootstrap) ---
+
+interface StoredAuthFile {
+  adminHash?: string;
+  adminSalt?: string;
+  claimedAt?: string;
+  mcpTokens: StoredMcpToken[];
+}
+
+export interface StoredMcpToken {
+  id: string;
+  label: string;
+  prefix: string;
+  hash: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+function getAuthFilePath(): string {
+  ensureDataDir();
+  return path.join(DATA_DIR, 'auth.json');
+}
+
+function readAuthFile(): StoredAuthFile {
+  const filePath = getAuthFilePath();
+  if (!fs.existsSync(filePath)) {
+    return { mcpTokens: [] };
+  }
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<StoredAuthFile>;
+    return {
+      adminHash: typeof parsed.adminHash === 'string' ? parsed.adminHash : undefined,
+      adminSalt: typeof parsed.adminSalt === 'string' ? parsed.adminSalt : undefined,
+      claimedAt: typeof parsed.claimedAt === 'string' ? parsed.claimedAt : undefined,
+      mcpTokens: Array.isArray(parsed.mcpTokens) ? parsed.mcpTokens : [],
+    };
+  } catch {
+    return { mcpTokens: [] };
+  }
+}
+
+function writeAuthFile(data: StoredAuthFile): void {
+  ensureDataDir();
+  const filePath = getAuthFilePath();
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), { mode: 0o600 });
+}
+
+function hashPasscode(passcode: string, saltHex: string): string {
+  return crypto.scryptSync(passcode, saltHex, 64).toString('hex');
+}
+
+function timingSafeEqualsString(a: string, b: string): boolean {
+  const bufA = crypto.createHash('sha256').update(a).digest();
+  const bufB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function getAuthStatus(): {
+  mode: 'env' | 'claimed' | 'bootstrap_required';
+  envPasscodeActive: boolean;
+  envMcpTokenConfigured: boolean;
+  claimedAt?: string;
+} {
+  const envPass = (process.env.PAPIHOST_ADMIN_PASSCODE || '').trim();
+  const envMcp = (process.env.PAPIHOST_MCP_TOKEN || '').trim();
+  if (envPass.length > 0) {
+    return {
+      mode: 'env',
+      envPasscodeActive: true,
+      envMcpTokenConfigured: envMcp.length > 0,
+    };
+  }
+  const stored = readAuthFile();
+  if (stored.adminHash && stored.adminSalt) {
+    return {
+      mode: 'claimed',
+      envPasscodeActive: false,
+      envMcpTokenConfigured: envMcp.length > 0,
+      claimedAt: stored.claimedAt,
+    };
+  }
+  return {
+    mode: 'bootstrap_required',
+    envPasscodeActive: false,
+    envMcpTokenConfigured: envMcp.length > 0,
+  };
+}
+
+export function claimFirstRunAdmin(passcode: string): { ok: boolean; error?: string } {
+  const status = getAuthStatus();
+  if (status.mode !== 'bootstrap_required') {
+    return { ok: false, error: 'Admin credentials are already configured.' };
+  }
+  if (passcode.length < 8 || passcode.length > 128) {
+    return { ok: false, error: 'Passcode must be between 8 and 128 characters.' };
+  }
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = hashPasscode(passcode, salt);
+  const current = readAuthFile();
+  current.adminSalt = salt;
+  current.adminHash = hash;
+  current.claimedAt = new Date().toISOString();
+  writeAuthFile(current);
+  return { ok: true };
+}
+
+export function verifyAdminPasscode(passcode: string): boolean {
+  const envPass = (process.env.PAPIHOST_ADMIN_PASSCODE || '').trim();
+  if (envPass.length > 0) {
+    return timingSafeEqualsString(passcode, envPass);
+  }
+  const stored = readAuthFile();
+  if (!stored.adminHash || !stored.adminSalt) {
+    return false;
+  }
+  const derived = hashPasscode(passcode, stored.adminSalt);
+  return crypto.timingSafeEqual(
+    Buffer.from(derived, 'hex'),
+    Buffer.from(stored.adminHash, 'hex')
+  );
+}
+
+// --- Signed In-Memory Session Bearer Token ---
+
+export function issueSessionToken(): { token: string; expiresAt: string } {
+  const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
+  const nonce = crypto.randomBytes(12).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ sub: 'admin', exp, nonce })).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionKey())
+    .update(payload)
+    .digest('base64url');
+  return {
+    token: `ph_sess_${payload}.${sig}`,
+    expiresAt: new Date(exp * 1000).toISOString(),
+  };
+}
+
+export function verifySessionToken(token: string | null): boolean {
+  if (!token || !token.startsWith('ph_sess_')) return false;
+  const raw = token.slice('ph_sess_'.length);
+  const parts = raw.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const expected = crypto
+    .createHmac('sha256', getSessionKey())
+    .update(payload)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return false;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      sub?: string;
+      exp?: number;
+    };
+    if (parsed.sub !== 'admin' || typeof parsed.exp !== 'number') return false;
+    return parsed.exp > Math.floor(Date.now() / 1000);
+  } catch {
+    return false;
+  }
+}
+
+export function extractBearerToken(req: NextRequest): string | null {
+  const authHeader = req.headers.get('authorization');
+  if (!authHeader) return null;
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
+export function requireAdminSession(req: NextRequest): boolean {
+  const token = extractBearerToken(req);
+  return verifySessionToken(token);
+}
+
+// --- MCP Bearer Tokens ---
+
+export function listMcpTokens(): Array<{
+  id: string;
+  label: string;
+  prefix: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}> {
+  const stored = readAuthFile();
+  return stored.mcpTokens.map((t) => ({
+    id: t.id,
+    label: t.label,
+    prefix: t.prefix,
+    createdAt: t.createdAt,
+    lastUsedAt: t.lastUsedAt,
+  }));
+}
+
+export function createMcpToken(label: string): {
+  id: string;
+  label: string;
+  prefix: string;
+  token: string;
+  createdAt: string;
+} {
+  const rawSecret = `ph_mcp_${crypto.randomBytes(24).toString('base64url')}`;
+  const hash = crypto.createHash('sha256').update(rawSecret).digest('hex');
+  const id = `tok_${crypto.randomBytes(6).toString('hex')}`;
+  const prefix = `${rawSecret.slice(0, 13)}••••`;
+  const createdAt = new Date().toISOString();
+
+  const stored = readAuthFile();
+  stored.mcpTokens.unshift({
+    id,
+    label: label.trim().slice(0, 64) || 'AI Agent Token',
+    prefix,
+    hash,
+    createdAt,
+  });
+  stored.mcpTokens = stored.mcpTokens.slice(0, 25);
+  writeAuthFile(stored);
+
+  return { id, label: label.trim() || 'AI Agent Token', prefix, token: rawSecret, createdAt };
+}
+
+export function revokeMcpToken(id: string): boolean {
+  const stored = readAuthFile();
+  const before = stored.mcpTokens.length;
+  stored.mcpTokens = stored.mcpTokens.filter((t) => t.id !== id);
+  if (stored.mcpTokens.length === before) return false;
+  writeAuthFile(stored);
+  return true;
+}
+
+export function verifyMcpAccess(req: NextRequest): { ok: boolean; actor: string } {
+  const token = extractBearerToken(req);
+  if (!token) return { ok: false, actor: 'anonymous' };
+
+  // 1. Allow authenticated admin session token (for in-console MCP Playground)
+  if (verifySessionToken(token)) {
+    return { ok: true, actor: 'console-admin' };
+  }
+
+  // 2. Check static environment token PAPIHOST_MCP_TOKEN
+  const envMcp = (process.env.PAPIHOST_MCP_TOKEN || '').trim();
+  if (envMcp.length > 0 && timingSafeEqualsString(token, envMcp)) {
+    return { ok: true, actor: 'env-mcp-token' };
+  }
+
+  // 3. Check generated hashed MCP tokens
+  const stored = readAuthFile();
+  const incomingHash = crypto.createHash('sha256').update(token).digest();
+  for (const item of stored.mcpTokens) {
+    const itemBuf = Buffer.from(item.hash, 'hex');
+    if (itemBuf.length === incomingHash.length && crypto.timingSafeEqual(incomingHash, itemBuf)) {
+      item.lastUsedAt = new Date().toISOString();
+      writeAuthFile(stored);
+      return { ok: true, actor: `mcp:${item.label}` };
+    }
+  }
+
+  return { ok: false, actor: 'invalid' };
+}
+
+// --- SSRF Protection ---
+
+function isBlockedIpv4(ip: string): boolean {
+  const parts = ip.split('.').map((n) => Number.parseInt(n, 10));
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+  if (a === 192 && b === 168) return true; // RFC1918
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a >= 224) return true; // multicast / reserved
+  return false;
+}
+
+function isBlockedIpv6(ip: string): boolean {
+  const lower = ip.toLowerCase();
+  if (lower === '::1' || lower === '::') return true;
+  if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // unique local
+  if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) {
+    return true; // link-local
+  }
+  if (lower.startsWith('::ffff:')) {
+    const mapped = lower.slice('::ffff:'.length);
+    if (net.isIPv4(mapped)) return isBlockedIpv4(mapped);
+  }
+  return false;
+}
+
+export async function validateOutboundTargetUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('Target URL is malformed.');
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Only http:// and https:// endpoints are supported.');
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error('Embedded credentials in target URLs are not permitted.');
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal'
+  ) {
+    throw new Error('Loopback and internal hostnames are blocked for security.');
+  }
+
+  const ipType = net.isIP(host);
+  if (ipType === 4) {
+    if (isBlockedIpv4(host)) {
+      throw new Error('Private, loopback, or metadata IPv4 addresses are blocked.');
+    }
+    return parsed;
+  }
+  if (ipType === 6) {
+    if (isBlockedIpv6(host)) {
+      throw new Error('Private, loopback, or link-local IPv6 addresses are blocked.');
+    }
+    return parsed;
+  }
+
+  let addresses: Array<{ address: string; family: number }>;
+  try {
+    addresses = await dns.lookup(host, { all: true });
+  } catch {
+    throw new Error(`Could not resolve hostname "${host}".`);
+  }
+
+  if (!addresses.length) {
+    throw new Error(`Hostname "${host}" returned no DNS records.`);
+  }
+
+  for (const record of addresses) {
+    if (record.family === 4 && isBlockedIpv4(record.address)) {
+      throw new Error('Resolved target address is in a blocked private or loopback range.');
+    }
+    if (record.family === 6 && isBlockedIpv6(record.address)) {
+      throw new Error('Resolved target IPv6 address is in a blocked private or link-local range.');
+    }
+  }
+
+  return parsed;
+}

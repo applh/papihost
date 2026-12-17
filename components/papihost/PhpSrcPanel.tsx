@@ -1,0 +1,302 @@
+'use client';
+
+import React, { useState } from 'react';
+import { Check, Copy, Download, FileCode2, KeyRound, ShieldCheck } from 'lucide-react';
+import type { PhpSrcFile } from './types';
+import { formatBytes, generateRandomHex } from './types';
+
+interface PhpSrcPanelProps {
+  token: string;
+  files: PhpSrcFile[];
+  totalBytes: number;
+}
+
+export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelProps) {
+  const [selectedPath, setSelectedPath] = useState<string>(files[0]?.path || 'api.php');
+  const [copiedFile, setCopiedFile] = useState(false);
+
+  // Ready-to-upload config.php generator (client-side random credentials)
+  const [includeConfig, setIncludeConfig] = useState(true);
+  const [genApiKey, setGenApiKey] = useState(() => `pk_${generateRandomHex(12)}`);
+  const [genHmacSecret, setGenHmacSecret] = useState(() => generateRandomHex(32));
+  const [siteRootMode, setSiteRootMode] = useState<'self_site' | 'parent'>('self_site');
+  const [readOnly, setReadOnly] = useState(false);
+  const [allowDbWrites, setAllowDbWrites] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [copiedCreds, setCopiedCreds] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  const selectedFile = files.find((f) => f.path === selectedPath) || files[0] || null;
+
+  function regenerateCredentials() {
+    setGenApiKey(`pk_${generateRandomHex(12)}`);
+    setGenHmacSecret(generateRandomHex(32));
+  }
+
+  async function handleCopyFile() {
+    if (!selectedFile) return;
+    await navigator.clipboard.writeText(selectedFile.content);
+    setCopiedFile(true);
+    setTimeout(() => setCopiedFile(false), 1800);
+  }
+
+  async function handleCopyCreds() {
+    await navigator.clipboard.writeText(`API Key: ${genApiKey}\nHMAC Secret: ${genHmacSecret}`);
+    setCopiedCreds(true);
+    setTimeout(() => setCopiedCreds(false), 1800);
+  }
+
+  async function handleDownloadZip() {
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      const payload = includeConfig
+        ? {
+            apiKey: genApiKey,
+            hmacSecret: genHmacSecret,
+            siteRoot: siteRootMode,
+            readOnly,
+            allowDbWrites,
+          }
+        : undefined;
+
+      const res = await fetch('/api/php-src/download', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: payload ? JSON.stringify(payload) : '',
+      });
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setDownloadError(data.error || 'Failed to build ZIP bundle.');
+        return;
+      }
+
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'papihost-php-src.zip';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      setDownloadError('Network error while generating ZIP archive.');
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-xl font-bold text-slate-900">
+            PHP Shared Hosting Agent (<span className="font-mono">php-src</span>)
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Zero-dependency PHP 8.1+ source bundle ({files.length} files · {formatBytes(totalBytes)}) ready to upload via FTP, SFTP, or cPanel File Manager.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={downloading}
+          onClick={() => void handleDownloadZip()}
+          className="h-10 px-4 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-sm font-medium rounded-lg transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 self-start"
+        >
+          <Download className="w-4 h-4" />
+          <span>{downloading ? 'Building ZIP...' : 'Download php-src.zip'}</span>
+        </button>
+      </div>
+
+      {/* Deployment Config Generator */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
+          <div className="flex items-center gap-2">
+            <KeyRound className="w-4 h-4 text-blue-600" />
+            <h2 className="font-display text-sm font-semibold text-slate-900">
+              Pre-configured Installer Bundle Options
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={regenerateCredentials}
+              className="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-md whitespace-nowrap"
+            >
+              Regenerate Keys
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyCreds()}
+              className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {copiedCreds ? <Check className="w-3.5 h-3.5 text-green-700" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedCreds ? 'Copied' : 'Copy Credentials'}</span>
+            </button>
+          </div>
+        </div>
+
+        <label className="inline-flex items-center gap-2.5 text-sm text-slate-800 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={includeConfig}
+            onChange={(e) => setIncludeConfig(e.target.checked)}
+            className="w-4 h-4 rounded border-slate-300 text-blue-600"
+          />
+          <span>
+            Include a generated <span className="font-mono text-xs">config.php</span> inside the downloaded ZIP (never saved on this server)
+          </span>
+        </label>
+
+        {includeConfig && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">API Key</label>
+              <input
+                type="text"
+                value={genApiKey}
+                onChange={(e) => setGenApiKey(e.target.value)}
+                className="w-full h-9 px-3 font-mono text-xs bg-slate-50 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                HMAC-SHA256 Secret
+              </label>
+              <input
+                type="text"
+                value={genHmacSecret}
+                onChange={(e) => setGenHmacSecret(e.target.value)}
+                className="w-full h-9 px-3 font-mono text-xs bg-slate-50 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Managed Site Root (<span className="font-mono">site_root</span>)
+              </label>
+              <select
+                value={siteRootMode}
+                onChange={(e) => setSiteRootMode(e.target.value as 'self_site' | 'parent')}
+                className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg"
+              >
+                <option value="self_site">Isolated subdirectory (__DIR__ . &apos;/site&apos;)</option>
+                <option value="parent">Parent public_html directory (dirname(__DIR__))</option>
+              </select>
+            </div>
+            <div className="flex flex-wrap items-center gap-5 pt-4">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={readOnly}
+                  onChange={(e) => setReadOnly(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-blue-600"
+                />
+                <span>Start in read_only mode</span>
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowDbWrites}
+                  onChange={(e) => setAllowDbWrites(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-blue-600"
+                />
+                <span>Allow SQLite/MySQL write queries</span>
+              </label>
+            </div>
+          </div>
+        )}
+
+        {downloadError && (
+          <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2.5">
+            {downloadError}
+          </div>
+        )}
+      </section>
+
+      {/* Source Explorer */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <section className="lg:col-span-4 bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-900">Repository Folder: /php-src</span>
+            <span className="text-xs font-mono tabular-nums text-slate-500">{files.length} files</span>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {files.map((file) => (
+              <button
+                key={file.path}
+                type="button"
+                onClick={() => setSelectedPath(file.path)}
+                className={`w-full px-4 py-2.5 text-left flex items-center justify-between gap-2 text-xs transition-colors ${
+                  selectedFile?.path === file.path
+                    ? 'bg-blue-50 text-blue-900 font-medium'
+                    : 'text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <FileCode2 className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                  <span className="font-mono truncate">{file.path}</span>
+                </span>
+                <span className="font-mono tabular-nums text-slate-400 shrink-0">
+                  {formatBytes(file.size)}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="p-4 border-t border-slate-200 bg-slate-50/70 space-y-2 text-xs text-slate-600">
+            <div className="flex items-center gap-1.5 font-medium text-slate-800">
+              <ShieldCheck className="w-3.5 h-3.5 text-green-700" />
+              <span>Built-in PHP Hardening</span>
+            </div>
+            <p className="leading-relaxed">
+              Apache <span className="font-mono">.htaccess</span> blocks HTTP access to{' '}
+              <span className="font-mono">config.php</span>, <span className="font-mono">src/</span>,
+              and backup snapshots while enforcing HMAC-SHA256 + 5-minute nonce replay protection.
+            </p>
+          </div>
+        </section>
+
+        <section className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
+          {selectedFile ? (
+            <>
+              <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="font-mono text-xs font-medium text-slate-900">
+                    php-src/{selectedFile.path}
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-400 mt-0.5 truncate">
+                    SHA-256: {selectedFile.sha256.slice(0, 24)}… · {formatBytes(selectedFile.size)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyFile()}
+                  className="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  {copiedFile ? (
+                    <Check className="w-3.5 h-3.5 text-green-700" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedFile ? 'Copied' : 'Copy Source'}</span>
+                </button>
+              </div>
+              <pre className="p-5 bg-slate-950 text-slate-100 font-mono text-xs leading-relaxed overflow-auto max-h-[600px]">
+                <code>{selectedFile.content}</code>
+              </pre>
+            </>
+          ) : (
+            <div className="p-10 text-center text-xs text-slate-500">
+              No files found in <span className="font-mono">php-src/</span>.
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
