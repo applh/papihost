@@ -53,6 +53,7 @@ test('PHP entry points bootstrap from outside public/ and private dirs enforce d
   const cronPhp = readPhpSrcFile('bin/cron.php');
   const configHtaccess = readPhpSrcFile('config/.htaccess');
   const storageHtaccess = readPhpSrcFile('storage/.htaccess');
+  const publicHtaccess = readPhpSrcFile('public/.htaccess');
 
   assert.ok(apiPhp && apiPhp.content.includes("require_once dirname(__DIR__) . '/bootstrap.php';"));
   assert.ok(apiPhp.content.includes('(new PapiHost\\Application())->handleHttpRequest();'));
@@ -60,6 +61,10 @@ test('PHP entry points bootstrap from outside public/ and private dirs enforce d
   assert.ok(cronPhp && cronPhp.content.includes("PHP_SAPI !== 'cli'"));
   assert.ok(configHtaccess && configHtaccess.content.includes('Require all denied'));
   assert.ok(storageHtaccess && storageHtaccess.content.includes('Require all denied'));
+  assert.ok(publicHtaccess && publicHtaccess.content.includes('RewriteBase /'));
+  assert.equal(publicHtaccess.content.includes('ServerSignature'), false);
+  assert.equal(publicHtaccess.content.includes('MultiViews'), false);
+  assert.equal(publicHtaccess.content.includes('SetEnvIfNoCase ^X-PapiHost-'), false);
 });
 
 test('generateConfigPhpContent outputs private storage paths and handles all site_root modes', () => {
