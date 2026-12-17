@@ -214,7 +214,7 @@ export default function HostsPanel({
                 required
                 value={endpointUrl}
                 onChange={(e) => setEndpointUrl(e.target.value)}
-                placeholder="https://example.com/papihost/api.php"
+                placeholder="https://agent.example.com/api.php"
                 className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               />
             </div>
@@ -249,7 +249,7 @@ export default function HostsPanel({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                API Key (<span className="font-mono">config.php &rarr; api_key</span>)
+                API Key (<span className="font-mono">config/config.php &rarr; api_key</span>)
               </label>
               <input
                 type="text"
@@ -263,7 +263,7 @@ export default function HostsPanel({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                HMAC Secret (<span className="font-mono">config.php &rarr; hmac_secret</span>)
+                HMAC Secret (<span className="font-mono">config/config.php &rarr; hmac_secret</span>)
               </label>
               <input
                 type="password"

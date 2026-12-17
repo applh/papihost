@@ -2,17 +2,19 @@
 declare(strict_types=1);
 
 /**
- * PapiHost Shared Hosting Entry Point
+ * PapiHost Shared Hosting Entry Point (Document Root)
  *
  * Serves a minimal locked-down status confirmation page for direct browser visits.
  * All management operations require signed HMAC-SHA256 requests to /api.php.
  */
 
+require_once dirname(__DIR__) . '/bootstrap.php';
+
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: DENY');
 header('Referrer-Policy: no-referrer');
 
-$configured = is_file(__DIR__ . '/config.php');
+$configured = PapiHost\isConfigured();
 ?>
 <!doctype html>
 <html lang="en">
@@ -33,7 +35,7 @@ $configured = is_file(__DIR__ . '/config.php');
       padding: 24px;
     }
     .panel {
-      max-width: 460px;
+      max-width: 480px;
       width: 100%;
       background: #ffffff;
       border: 1px solid #e2e8f0;
@@ -58,6 +60,7 @@ $configured = is_file(__DIR__ . '/config.php');
       background: #f1f5f9;
       padding: 12px;
       border-radius: 6px;
+      line-height: 1.6;
     }
   </style>
 </head>
@@ -65,11 +68,12 @@ $configured = is_file(__DIR__ . '/config.php');
   <main class="panel">
     <h1>PapiHost Shared Hosting Agent</h1>
     <p>
-      This endpoint accepts authenticated HMAC-SHA256 API requests from your PapiHost control plane
-      and connected MCP agents.
+      This public document root accepts authenticated HMAC-SHA256 API requests from your PapiHost
+      control plane and connected MCP agents. Configuration, core classes, and runtime storage live
+      outside <code>public/</code>.
     </p>
     <div class="meta">
-      Status: <?php echo $configured ? 'Configured (API active at /api.php)' : 'Pending setup (create config.php)'; ?><br />
+      Status: <?php echo $configured ? 'Configured (API active at /api.php)' : 'Pending setup (create config/config.php)'; ?><br />
       Runtime: PHP <?php echo htmlspecialchars(PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION, ENT_QUOTES, 'UTF-8'); ?>
     </div>
   </main>

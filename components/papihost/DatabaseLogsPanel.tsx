@@ -268,7 +268,7 @@ export default function DatabaseLogsPanel({
               {tables.length === 0 ? (
                 <div className="p-6 text-center text-xs text-slate-500">
                   No tables reported. Configure <span className="font-mono">db.dsn</span> in{' '}
-                  <span className="font-mono">config.php</span>.
+                  <span className="font-mono">config/config.php</span>.
                 </div>
               ) : (
                 tables.map((t) => (

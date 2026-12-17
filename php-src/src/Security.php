@@ -60,7 +60,7 @@ final class Security
             return [
                 'ok' => false,
                 'status' => 503,
-                'error' => 'Agent credentials are not configured in config.php.',
+                'error' => 'Agent credentials are not configured in config/config.php.',
             ];
         }
 
@@ -181,7 +181,7 @@ final class Security
             if ($segment === '..') {
                 throw new \RuntimeException('Directory traversal is not permitted.');
             }
-            if (in_array(strtolower($segment), self::BLOCKED_SEGMENTS, true)) {
+            if ($this->isBlockedSegment($segment)) {
                 throw new \RuntimeException('Access to protected system file is blocked.');
             }
         }
@@ -206,6 +206,9 @@ final class Security
             if ($resolved !== $realRoot && !str_starts_with($resolved, $realRoot . DIRECTORY_SEPARATOR)) {
                 throw new \RuntimeException('Resolved path escapes site root.');
             }
+            if ($this->isProtectedInternalPath($resolved)) {
+                throw new \RuntimeException('Access to protected PapiHost internal path is blocked.');
+            }
             return $resolved;
         }
 
@@ -227,7 +230,70 @@ final class Security
             throw new \RuntimeException('Target path escapes site root.');
         }
 
+        if ($this->isProtectedInternalPath($candidate) || $this->isProtectedInternalPath($resolvedAncestor)) {
+            throw new \RuntimeException('Access to protected PapiHost internal path is blocked.');
+        }
+
         return $candidate;
+    }
+
+    public function isBlockedSegment(string $segment): bool
+    {
+        return in_array(strtolower($segment), self::BLOCKED_SEGMENTS, true);
+    }
+
+    /**
+     * Prevents managed-site operations from touching confidential PapiHost directories
+     * (config/, storage/, src/, bin/, bootstrap.php, data_dir, backup_dir) even when
+     * site_root points to a parent folder.
+     */
+    public function isProtectedInternalPath(string $absolutePath): bool
+    {
+        $normalized = $this->normalizeComparablePath($absolutePath);
+        foreach ($this->getProtectedInternalPaths() as $protected) {
+            if ($normalized === $protected || str_starts_with($normalized, $protected . '/')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getProtectedInternalPaths(): array
+    {
+        $candidates = [
+            (string) ($this->config['data_dir'] ?? ''),
+            (string) ($this->config['backup_dir'] ?? ''),
+        ];
+
+        if (defined('PAPIHOST_ROOT')) {
+            $root = (string) PAPIHOST_ROOT;
+            $candidates[] = $root . DIRECTORY_SEPARATOR . 'config';
+            $candidates[] = $root . DIRECTORY_SEPARATOR . 'storage';
+            $candidates[] = $root . DIRECTORY_SEPARATOR . 'src';
+            $candidates[] = $root . DIRECTORY_SEPARATOR . 'bin';
+            $candidates[] = $root . DIRECTORY_SEPARATOR . 'bootstrap.php';
+        }
+
+        $resolved = [];
+        foreach ($candidates as $path) {
+            if ($path === '') {
+                continue;
+            }
+            $real = realpath($path);
+            $resolved[] = $this->normalizeComparablePath($real !== false ? $real : $path);
+        }
+
+        return array_values(array_unique($resolved));
+    }
+
+    private function normalizeComparablePath(string $path): string
+    {
+        $real = realpath($path);
+        $target = $real !== false ? $real : $path;
+        return rtrim(str_replace('\\', '/', $target), '/');
     }
 
     public function isReadOnly(): bool

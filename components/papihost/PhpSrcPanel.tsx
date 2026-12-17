@@ -12,14 +12,18 @@ interface PhpSrcPanelProps {
 }
 
 export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelProps) {
-  const [selectedPath, setSelectedPath] = useState<string>(files[0]?.path || 'api.php');
+  const defaultPath =
+    files.find((f) => f.path === 'public/api.php')?.path || files[0]?.path || 'public/api.php';
+  const [selectedPath, setSelectedPath] = useState<string>(defaultPath);
   const [copiedFile, setCopiedFile] = useState(false);
 
-  // Ready-to-upload config.php generator (client-side random credentials)
+  // Ready-to-upload config/config.php generator (client-side random credentials)
   const [includeConfig, setIncludeConfig] = useState(true);
   const [genApiKey, setGenApiKey] = useState(() => `pk_${generateRandomHex(12)}`);
   const [genHmacSecret, setGenHmacSecret] = useState(() => generateRandomHex(32));
-  const [siteRootMode, setSiteRootMode] = useState<'self_site' | 'parent'>('self_site');
+  const [siteRootMode, setSiteRootMode] = useState<'self_site' | 'public_html' | 'parent'>(
+    'self_site'
+  );
   const [readOnly, setReadOnly] = useState(false);
   const [allowDbWrites, setAllowDbWrites] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -27,6 +31,12 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const selectedFile = files.find((f) => f.path === selectedPath) || files[0] || null;
+  const publicFiles = files.filter(
+    (f) => f.exposure === 'public' || f.path.startsWith('public/')
+  );
+  const privateFiles = files.filter(
+    (f) => f.exposure !== 'public' && !f.path.startsWith('public/')
+  );
 
   function regenerateCredentials() {
     setGenApiKey(`pk_${generateRandomHex(12)}`);
@@ -99,7 +109,8 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
             PHP Shared Hosting Agent (<span className="font-mono">php-src</span>)
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Zero-dependency PHP 8.1+ source bundle ({files.length} files · {formatBytes(totalBytes)}) ready to upload via FTP, SFTP, or cPanel File Manager.
+            Zero-dependency PHP 8.1+ source bundle ({files.length} files · {formatBytes(totalBytes)}) with{' '}
+            <span className="font-mono text-xs text-slate-800">public/</span> isolated as DocumentRoot.
           </p>
         </div>
         <button
@@ -149,15 +160,19 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
             className="w-4 h-4 rounded border-slate-300 text-blue-600"
           />
           <span>
-            Include a generated <span className="font-mono text-xs">config.php</span> inside the downloaded ZIP (never saved on this server)
+            Include a generated <span className="font-mono text-xs">config/config.php</span>{' '}
+            (outside <span className="font-mono text-xs">public/</span>) inside the downloaded ZIP
           </span>
         </label>
 
         {includeConfig && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">API Key</label>
+              <label htmlFor="php-src-api-key" className="block text-xs font-medium text-slate-700 mb-1">
+                API Key
+              </label>
               <input
+                id="php-src-api-key"
                 type="text"
                 value={genApiKey}
                 onChange={(e) => setGenApiKey(e.target.value)}
@@ -165,10 +180,11 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="php-src-hmac-secret" className="block text-xs font-medium text-slate-700 mb-1">
                 HMAC-SHA256 Secret
               </label>
               <input
+                id="php-src-hmac-secret"
                 type="text"
                 value={genHmacSecret}
                 onChange={(e) => setGenHmacSecret(e.target.value)}
@@ -176,16 +192,20 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="php-src-site-root" className="block text-xs font-medium text-slate-700 mb-1">
                 Managed Site Root (<span className="font-mono">site_root</span>)
               </label>
               <select
+                id="php-src-site-root"
                 value={siteRootMode}
-                onChange={(e) => setSiteRootMode(e.target.value as 'self_site' | 'parent')}
+                onChange={(e) =>
+                  setSiteRootMode(e.target.value as 'self_site' | 'public_html' | 'parent')
+                }
                 className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg"
               >
-                <option value="self_site">Isolated subdirectory (__DIR__ . &apos;/site&apos;)</option>
-                <option value="parent">Parent public_html directory (dirname(__DIR__))</option>
+                <option value="self_site">Isolated site directory ($baseDir . &apos;/site&apos;)</option>
+                <option value="public_html">Sibling public_html (dirname($baseDir) . &apos;/public_html&apos;)</option>
+                <option value="parent">Parent hosting directory (dirname($baseDir))</option>
               </select>
             </div>
             <div className="flex flex-wrap items-center gap-5 pt-4">
@@ -225,8 +245,50 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
             <span className="text-xs font-semibold text-slate-900">Repository Folder: /php-src</span>
             <span className="text-xs font-mono tabular-nums text-slate-500">{files.length} files</span>
           </div>
+
+          {/* Public DocumentRoot group */}
+          <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-blue-700">
+              Document Root (public/)
+            </span>
+            <span className="text-[11px] font-mono tabular-nums text-slate-500">
+              {publicFiles.length} web files
+            </span>
+          </div>
           <div className="divide-y divide-slate-100">
-            {files.map((file) => (
+            {publicFiles.map((file) => (
+              <button
+                key={file.path}
+                type="button"
+                onClick={() => setSelectedPath(file.path)}
+                className={`w-full px-4 py-2.5 text-left flex items-center justify-between gap-2 text-xs transition-colors ${
+                  selectedFile?.path === file.path
+                    ? 'bg-blue-50 text-blue-900 font-medium'
+                    : 'text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <FileCode2 className="w-3.5 h-3.5 shrink-0 text-blue-500" />
+                  <span className="font-mono truncate">{file.path}</span>
+                </span>
+                <span className="font-mono tabular-nums text-slate-400 shrink-0">
+                  {formatBytes(file.size)}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {/* Private / Confidential group */}
+          <div className="px-4 py-2 bg-slate-50 border-y border-slate-200 flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-700">
+              Private (Outside public/)
+            </span>
+            <span className="text-[11px] font-mono tabular-nums text-slate-500">
+              {privateFiles.length} files
+            </span>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {privateFiles.map((file) => (
               <button
                 key={file.path}
                 type="button"
@@ -251,12 +313,16 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
           <div className="p-4 border-t border-slate-200 bg-slate-50/70 space-y-2 text-xs text-slate-600">
             <div className="flex items-center gap-1.5 font-medium text-slate-800">
               <ShieldCheck className="w-3.5 h-3.5 text-green-700" />
-              <span>Built-in PHP Hardening</span>
+              <span>DocumentRoot Isolation</span>
             </div>
             <p className="leading-relaxed">
-              Apache <span className="font-mono">.htaccess</span> blocks HTTP access to{' '}
-              <span className="font-mono">config.php</span>, <span className="font-mono">src/</span>,
-              and backup snapshots while enforcing HMAC-SHA256 + 5-minute nonce replay protection.
+              Point your web server&apos;s DocumentRoot strictly to{' '}
+              <span className="font-mono">public/</span>. Confidential files (
+              <span className="font-mono">config/config.php</span>,{' '}
+              <span className="font-mono">src/</span>, <span className="font-mono">bin/</span>,{' '}
+              <span className="font-mono">bootstrap.php</span>, and{' '}
+              <span className="font-mono">storage/</span>) stay outside the web root with
+              defense-in-depth <span className="font-mono">.htaccess</span> deny rules.
             </p>
           </div>
         </section>
@@ -266,8 +332,21 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
             <>
               <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="font-mono text-xs font-medium text-slate-900">
-                    php-src/{selectedFile.path}
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs font-medium text-slate-900">
+                      php-src/{selectedFile.path}
+                    </span>
+                    <span
+                      className={`text-[11px] font-medium ${
+                        selectedFile.path.startsWith('public/')
+                          ? 'text-blue-700'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      {selectedFile.path.startsWith('public/')
+                        ? '· Public DocumentRoot'
+                        : '· Private (Outside public/)'}
+                    </span>
                   </div>
                   <div className="font-mono text-[11px] text-slate-400 mt-0.5 truncate">
                     SHA-256: {selectedFile.sha256.slice(0, 24)}… · {formatBytes(selectedFile.size)}

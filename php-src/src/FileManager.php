@@ -56,12 +56,12 @@ final class FileManager
             if ($entry === '.' || $entry === '..') {
                 continue;
             }
-            if (in_array(strtolower($entry), ['config.php', '.env', '.htpasswd', '.papihost-data', '.papihost-backups'], true)) {
+            if ($this->security->isBlockedSegment($entry)) {
                 continue;
             }
 
             $fullPath = $dir . DIRECTORY_SEPARATOR . $entry;
-            if (is_link($fullPath)) {
+            if (is_link($fullPath) || $this->security->isProtectedInternalPath($fullPath)) {
                 continue;
             }
 

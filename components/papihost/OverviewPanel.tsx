@@ -120,8 +120,9 @@ export default function OverviewPanel({
             </h2>
             <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
               Generate fresh HMAC credentials in the PHP Agent tab, download the ZIP bundle with
-              your pre-filled <span className="font-mono text-xs">config.php</span>, and upload it
-              to your PHP 8.1+ hosting folder.
+              your pre-filled <span className="font-mono text-xs">config/config.php</span>, and
+              point your server&apos;s DocumentRoot strictly to{' '}
+              <span className="font-mono text-xs">public/</span>.
             </p>
           </div>
           <button

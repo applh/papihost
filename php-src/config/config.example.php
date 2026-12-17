@@ -2,12 +2,15 @@
 declare(strict_types=1);
 
 /**
- * PapiHost PHP Shared Hosting Agent Configuration
+ * PapiHost PHP Shared Hosting Agent Configuration (Confidential — Outside Document Root)
  *
- * Copy this file to config.php on your target shared hosting server and set
+ * Copy this file to config/config.php on your target shared hosting server and set
  * strong random credentials generated from the PapiHost console.
- * Never commit config.php to public version control.
+ * Keep this directory outside your web server's public/ document root and never
+ * commit config/config.php to version control.
  */
+
+$baseDir = dirname(__DIR__);
 
 return [
     // Public identifier sent in X-PapiHost-Key
@@ -16,15 +19,18 @@ return [
     // 64-character hex secret used for HMAC-SHA256 request signatures
     'hmac_secret' => 'REPLACE_WITH_GENERATED_HMAC_SECRET',
 
-    // Root directory the agent is allowed to manage (defaults to parent or public site folder)
-    // Example for public_html/papihost-agent: dirname(__DIR__) manages public_html
-    'site_root' => __DIR__ . '/site',
+    // Root directory the agent is allowed to manage (confined via realpath)
+    // Examples:
+    //   $baseDir . '/site'                -> isolated managed site folder
+    //   dirname($baseDir) . '/public_html' -> sibling public_html directory
+    //   dirname($baseDir)                  -> parent hosting directory
+    'site_root' => $baseDir . '/site',
 
-    // Internal directory for nonces, rate-limit counters, and audit logs
-    'data_dir' => __DIR__ . '/.papihost-data',
+    // Confidential runtime directory for nonces, rate-limit counters, audit logs, and SQLite DB
+    'data_dir' => $baseDir . '/storage/data',
 
-    // Directory for automatic pre-write and pre-deploy backup snapshots
-    'backup_dir' => __DIR__ . '/.papihost-backups',
+    // Confidential directory for automatic pre-write and pre-deploy backup snapshots
+    'backup_dir' => $baseDir . '/storage/backups',
 
     // Set true to block all file writes, deletes, deployments, and rollbacks
     'read_only' => false,
@@ -46,9 +52,9 @@ return [
 
     // Optional PDO database connection (SQLite or MySQL/MariaDB)
     'db' => [
-        // Example SQLite: 'sqlite:' . __DIR__ . '/.papihost-data/app.sqlite'
+        // Example SQLite: 'sqlite:' . $baseDir . '/storage/data/app.sqlite'
         // Example MySQL:  'mysql:host=localhost;dbname=my_db;charset=utf8mb4'
-        'dsn' => 'sqlite:' . __DIR__ . '/.papihost-data/app.sqlite',
+        'dsn' => 'sqlite:' . $baseDir . '/storage/data/app.sqlite',
         'username' => '',
         'password' => '',
     ],
@@ -56,7 +62,7 @@ return [
     // Optional explicit PHP error log path (defaults to php.ini error_log if empty)
     'error_log_path' => '',
 
-    // Allowlisted scheduled PHP scripts invokable via cron.php or API
-    // Example: 'cache_cleanup' => __DIR__ . '/jobs/cleanup.php'
+    // Allowlisted scheduled PHP scripts invokable via bin/cron.php (CLI) or /api.php?action=cron.run
+    // Example: 'cache_cleanup' => $baseDir . '/jobs/cleanup.php'
     'cron_jobs' => [],
 ];

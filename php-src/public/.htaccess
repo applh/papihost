@@ -1,8 +1,9 @@
-# PapiHost Shared Hosting Apache Hardening
+# PapiHost Public Document Root Apache Configuration
+# Point your domain/subdomain DocumentRoot directly to this public/ directory.
 Options -Indexes -MultiViews
 ServerSignature Off
 
-# Pass Authorization and custom headers through CGI/FastCGI/PHP-FPM
+# Pass Authorization and custom PapiHost headers through CGI/FastCGI/PHP-FPM
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
@@ -12,8 +13,8 @@ ServerSignature Off
   SetEnvIfNoCase ^X-PapiHost-(.*)$ HTTP_X_PAPIHOST_$1=$1
 </IfModule>
 
-# Block direct HTTP access to configuration, source classes, backups, and runtime data
-<FilesMatch "^(config(\.example)?\.php|\.env.*|\.htaccess|\.htpasswd|README\.md)$">
+# Defense-in-depth: block dotfiles and accidental hidden uploads inside public/
+<FilesMatch "^\.">
   <IfModule mod_authz_core.c>
     Require all denied
   </IfModule>
@@ -24,8 +25,6 @@ ServerSignature Off
 </FilesMatch>
 
 <IfModule mod_rewrite.c>
-  RewriteRule ^(src|\.papihost-data|\.papihost-backups)(/|$) - [F,L,NC]
-
   # Optional clean API URL routing: /api/health -> api.php?action=health
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteCond %{REQUEST_FILENAME} !-d

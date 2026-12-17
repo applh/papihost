@@ -28,7 +28,7 @@ final class DatabaseManager
         $db = $this->config['db'] ?? [];
         $dsn = (string) ($db['dsn'] ?? '');
         if ($dsn === '') {
-            throw new \RuntimeException('Database DSN is not configured in config.php.');
+            throw new \RuntimeException('Database DSN is not configured in config/config.php.');
         }
 
         $this->pdo = new PDO(
@@ -125,7 +125,7 @@ final class DatabaseManager
         $isReadQuery = (bool) preg_match('/^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|PRAGMA|WITH)\b/i', $trimmed);
 
         if (!$isReadQuery && !$allowWrites) {
-            throw new \RuntimeException('Database write operations are disabled in config.php (allow_db_writes = false).');
+            throw new \RuntimeException('Database write operations are disabled in config/config.php (allow_db_writes = false).');
         }
 
         $pdo = $this->connect();

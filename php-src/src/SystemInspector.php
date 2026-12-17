@@ -143,7 +143,7 @@ final class SystemInspector
     }
 
     /**
-     * Runs an allowlisted PHP cron script defined in config.php.
+     * Runs an allowlisted PHP cron script defined in config/config.php.
      *
      * @return array<string, mixed>
      */
@@ -155,7 +155,7 @@ final class SystemInspector
 
         $jobs = $this->config['cron_jobs'] ?? [];
         if (!is_array($jobs) || !array_key_exists($jobId, $jobs)) {
-            throw new \RuntimeException('Cron job ID is not allowlisted in config.php.');
+            throw new \RuntimeException('Cron job ID is not allowlisted in config/config.php.');
         }
 
         $scriptPath = (string) $jobs[$jobId];

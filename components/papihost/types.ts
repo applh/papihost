@@ -47,6 +47,7 @@ export interface PhpSrcFile {
   size: number;
   sha256: string;
   content: string;
+  exposure?: 'public' | 'private';
 }
 
 export interface McpTokenItem {
