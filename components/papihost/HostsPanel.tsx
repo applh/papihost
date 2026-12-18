@@ -326,7 +326,7 @@ export default function HostsPanel({
             <p className="text-sm font-medium text-slate-800">No PHP hosts registered</p>
             <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
               Use the form above to add a remote shared hosting server, or set{' '}
-              <span className="font-mono">PAPIHOST_DEFAULT_HOST_URL</span> in your server secrets.
+              <span className="font-mono">PAPIHOST_CONFIG</span> in your server secrets.
             </p>
           </div>
         ) : (

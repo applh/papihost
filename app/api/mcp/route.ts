@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error: 'Unauthorized. Provide Authorization: Bearer <PAPIHOST_MCP_TOKEN>.',
+        error: 'Unauthorized. Provide Authorization: Bearer <MCP_TOKEN>.',
       },
       { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="papihost-mcp"' } }
     );
@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
         id: null,
         error: {
           code: -32001,
-          message: 'Unauthorized. Provide Authorization: Bearer <PAPIHOST_MCP_TOKEN>.',
+          message: 'Unauthorized. Provide Authorization: Bearer <MCP_TOKEN>.',
         },
       },
       { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="papihost-mcp"' } }

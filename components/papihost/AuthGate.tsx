@@ -137,9 +137,9 @@ export default function AuthGate({ authStatus, onAuthenticated }: AuthGateProps)
 
             <p className="text-sm text-slate-600 leading-relaxed mb-6">
               {isBootstrap
-                ? 'Set a one-time admin passcode for this instance. You can override it anytime via PAPIHOST_ADMIN_PASSCODE in environment secrets.'
+                ? 'Set a one-time admin passcode for this instance, or configure everything in one secret via PAPIHOST_CONFIG in Google AI Studio Secrets.'
                 : authStatus.envPasscodeActive
-                  ? 'Enter the admin passcode configured in PAPIHOST_ADMIN_PASSCODE.'
+                  ? 'Enter the admin passcode configured in PAPIHOST_CONFIG.'
                   : 'Enter your claimed admin passcode to unlock host controls and MCP tokens.'}
             </p>
 

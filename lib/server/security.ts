@@ -5,6 +5,7 @@ import net from 'net';
 import os from 'os';
 import path from 'path';
 import type { NextRequest } from 'next/server';
+import { resolvePapiHostEnv } from './envConfig';
 
 export const DATA_DIR = path.join(os.tmpdir(), 'papihost-data');
 
@@ -20,11 +21,9 @@ const globalStore = globalThis as typeof globalThis & {
 };
 
 function getSessionKey(): Buffer {
-  if (process.env.PAPIHOST_ENCRYPTION_KEY && process.env.PAPIHOST_ENCRYPTION_KEY.length >= 16) {
-    return crypto
-      .createHash('sha256')
-      .update(`session:${process.env.PAPIHOST_ENCRYPTION_KEY}`)
-      .digest();
+  const { encryptionSeed } = resolvePapiHostEnv();
+  if (encryptionSeed.length > 0) {
+    return crypto.createHash('sha256').update(`session:${encryptionSeed}`).digest();
   }
   if (!globalStore.__papihostSessionKey) {
     globalStore.__papihostSessionKey = crypto.randomBytes(32);
@@ -33,11 +32,9 @@ function getSessionKey(): Buffer {
 }
 
 function getEncryptionKey(): Buffer {
-  if (process.env.PAPIHOST_ENCRYPTION_KEY && process.env.PAPIHOST_ENCRYPTION_KEY.length >= 16) {
-    return crypto
-      .createHash('sha256')
-      .update(`enc:${process.env.PAPIHOST_ENCRYPTION_KEY}`)
-      .digest();
+  const { encryptionSeed } = resolvePapiHostEnv();
+  if (encryptionSeed.length > 0) {
+    return crypto.createHash('sha256').update(`enc:${encryptionSeed}`).digest();
   }
   if (!globalStore.__papihostEncKey) {
     globalStore.__papihostEncKey = crypto.randomBytes(32);
@@ -141,15 +138,31 @@ export function getAuthStatus(): {
   mode: 'env' | 'claimed' | 'bootstrap_required';
   envPasscodeActive: boolean;
   envMcpTokenConfigured: boolean;
+  compactConfigStatus: 'not_set' | 'valid' | 'invalid';
+  compactConfigFormat?: 'phcfg' | 'json' | 'base64';
+  compactConfigError?: string;
+  envHostsCount: number;
   claimedAt?: string;
 } {
-  const envPass = (process.env.PAPIHOST_ADMIN_PASSCODE || '').trim();
-  const envMcp = (process.env.PAPIHOST_MCP_TOKEN || '').trim();
+  const {
+    adminPasscode: envPass,
+    mcpToken: envMcp,
+    hosts: envHosts,
+    compactDiagnostic,
+  } = resolvePapiHostEnv();
+  const base = {
+    envMcpTokenConfigured: envMcp.length > 0,
+    compactConfigStatus: compactDiagnostic.status,
+    compactConfigFormat: compactDiagnostic.format,
+    compactConfigError: compactDiagnostic.error,
+    envHostsCount: envHosts.length,
+  };
+
   if (envPass.length > 0) {
     return {
       mode: 'env',
       envPasscodeActive: true,
-      envMcpTokenConfigured: envMcp.length > 0,
+      ...base,
     };
   }
   const stored = readAuthFile();
@@ -157,14 +170,14 @@ export function getAuthStatus(): {
     return {
       mode: 'claimed',
       envPasscodeActive: false,
-      envMcpTokenConfigured: envMcp.length > 0,
       claimedAt: stored.claimedAt,
+      ...base,
     };
   }
   return {
     mode: 'bootstrap_required',
     envPasscodeActive: false,
-    envMcpTokenConfigured: envMcp.length > 0,
+    ...base,
   };
 }
 
@@ -187,7 +200,7 @@ export function claimFirstRunAdmin(passcode: string): { ok: boolean; error?: str
 }
 
 export function verifyAdminPasscode(passcode: string): boolean {
-  const envPass = (process.env.PAPIHOST_ADMIN_PASSCODE || '').trim();
+  const { adminPasscode: envPass } = resolvePapiHostEnv();
   if (envPass.length > 0) {
     return timingSafeEqualsString(passcode, envPass);
   }
@@ -323,8 +336,8 @@ export function verifyMcpAccess(req: NextRequest): { ok: boolean; actor: string 
     return { ok: true, actor: 'console-admin' };
   }
 
-  // 2. Check static environment token PAPIHOST_MCP_TOKEN
-  const envMcp = (process.env.PAPIHOST_MCP_TOKEN || '').trim();
+  // 2. Check static environment token from PAPIHOST_CONFIG
+  const { mcpToken: envMcp } = resolvePapiHostEnv();
   if (envMcp.length > 0 && timingSafeEqualsString(token, envMcp)) {
     return { ok: true, actor: 'env-mcp-token' };
   }

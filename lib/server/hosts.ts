@@ -1,7 +1,26 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { resolvePapiHostEnv } from './envConfig';
 import { DATA_DIR, decryptSecret, encryptSecret, maskSecret } from './security';
+
+interface EnvHostHealthCache {
+  lastCheckedAt?: string;
+  lastStatus?: 'online' | 'error' | 'unverified';
+  lastPhpVersion?: string;
+  lastError?: string;
+}
+
+const envStatusStore = globalThis as typeof globalThis & {
+  __papihostEnvHostStatus?: Map<string, EnvHostHealthCache>;
+};
+
+function getEnvHostStatusMap(): Map<string, EnvHostHealthCache> {
+  if (!envStatusStore.__papihostEnvHostStatus) {
+    envStatusStore.__papihostEnvHostStatus = new Map();
+  }
+  return envStatusStore.__papihostEnvHostStatus;
+}
 
 export interface StoredHostRecord {
   id: string;
@@ -87,26 +106,29 @@ function writeStoredHosts(hosts: StoredHostRecord[]): void {
   fs.writeFileSync(getHostsFilePath(), JSON.stringify(hosts, null, 2), { mode: 0o600 });
 }
 
-function getEnvDefaultHost(): StoredHostRecord | null {
-  const url = (process.env.PAPIHOST_DEFAULT_HOST_URL || '').trim();
-  const apiKey = (process.env.PAPIHOST_DEFAULT_API_KEY || '').trim();
-  const hmacSecret = (process.env.PAPIHOST_DEFAULT_HMAC_SECRET || '').trim();
-  if (!url || !apiKey || !hmacSecret) return null;
-
-  return {
-    id: 'env-default',
-    name: (process.env.PAPIHOST_DEFAULT_HOST_NAME || 'Default Shared Host').trim(),
-    endpointUrl: url,
-    environment: 'production',
-    provider: 'Environment Configured',
-    apiKeyEnc: '',
-    hmacSecretEnc: '',
-    apiKeyPreview: maskSecret(apiKey),
-    readOnly: false,
-    createdAt: new Date().toISOString(),
-    lastStatus: 'unverified',
-    source: 'env',
-  };
+function getEnvConfiguredHosts(): StoredHostRecord[] {
+  const { hosts } = resolvePapiHostEnv();
+  const statusMap = getEnvHostStatusMap();
+  return hosts.map((h) => {
+    const cached = statusMap.get(h.id);
+    return {
+      id: h.id,
+      name: h.name,
+      endpointUrl: h.endpointUrl,
+      environment: h.environment,
+      provider: h.provider,
+      apiKeyEnc: '',
+      hmacSecretEnc: '',
+      apiKeyPreview: maskSecret(h.apiKey),
+      readOnly: h.readOnly,
+      createdAt: new Date().toISOString(),
+      lastCheckedAt: cached?.lastCheckedAt,
+      lastStatus: cached?.lastStatus || 'unverified',
+      lastPhpVersion: cached?.lastPhpVersion,
+      lastError: cached?.lastError,
+      source: 'env',
+    };
+  });
 }
 
 export function toPublicHost(record: StoredHostRecord): PublicHostRecord {
@@ -129,8 +151,7 @@ export function toPublicHost(record: StoredHostRecord): PublicHostRecord {
 
 export function listPublicHosts(): PublicHostRecord[] {
   const list: PublicHostRecord[] = [];
-  const envHost = getEnvDefaultHost();
-  if (envHost) {
+  for (const envHost of getEnvConfiguredHosts()) {
     list.push(toPublicHost(envHost));
   }
   for (const host of readStoredHosts()) {
@@ -140,18 +161,15 @@ export function listPublicHosts(): PublicHostRecord[] {
 }
 
 export function getHostCredentials(id: string): DecryptedHostCredentials | null {
-  if (id === 'env-default') {
-    const url = (process.env.PAPIHOST_DEFAULT_HOST_URL || '').trim();
-    const apiKey = (process.env.PAPIHOST_DEFAULT_API_KEY || '').trim();
-    const hmacSecret = (process.env.PAPIHOST_DEFAULT_HMAC_SECRET || '').trim();
-    if (!url || !apiKey || !hmacSecret) return null;
+  const envMatch = resolvePapiHostEnv().hosts.find((h) => h.id === id);
+  if (envMatch) {
     return {
-      id: 'env-default',
-      name: (process.env.PAPIHOST_DEFAULT_HOST_NAME || 'Default Shared Host').trim(),
-      endpointUrl: url,
-      apiKey,
-      hmacSecret,
-      readOnly: false,
+      id: envMatch.id,
+      name: envMatch.name,
+      endpointUrl: envMatch.endpointUrl,
+      apiKey: envMatch.apiKey,
+      hmacSecret: envMatch.hmacSecret,
+      readOnly: envMatch.readOnly,
     };
   }
 
@@ -169,7 +187,7 @@ export function getHostCredentials(id: string): DecryptedHostCredentials | null 
     };
   } catch {
     throw new Error(
-      'Stored host credentials could not be decrypted. Set PAPIHOST_ENCRYPTION_KEY in Secrets or re-save this host.'
+      'Stored host credentials could not be decrypted. Set PAPIHOST_CONFIG in Secrets or re-save this host.'
     );
   }
 }
@@ -212,7 +230,17 @@ export function updateHostStatus(
     readOnly?: boolean;
   }
 ): void {
-  if (id === 'env-default') return;
+  if (resolvePapiHostEnv().hosts.some((h) => h.id === id)) {
+    const statusMap = getEnvHostStatusMap();
+    const prev = statusMap.get(id);
+    statusMap.set(id, {
+      lastCheckedAt: new Date().toISOString(),
+      lastStatus: patch.lastStatus,
+      lastPhpVersion: patch.lastPhpVersion ?? prev?.lastPhpVersion,
+      lastError: patch.lastError,
+    });
+    return;
+  }
   const hosts = readStoredHosts();
   const idx = hosts.findIndex((h) => h.id === id);
   if (idx === -1) return;
@@ -228,7 +256,7 @@ export function updateHostStatus(
 }
 
 export function deleteHost(id: string): boolean {
-  if (id === 'env-default') return false;
+  if (resolvePapiHostEnv().hosts.some((h) => h.id === id)) return false;
   const hosts = readStoredHosts();
   const filtered = hosts.filter((h) => h.id !== id);
   if (filtered.length === hosts.length) return false;

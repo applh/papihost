@@ -12,6 +12,10 @@ export interface AuthStatusResponse {
   mode: 'env' | 'claimed' | 'bootstrap_required';
   envPasscodeActive: boolean;
   envMcpTokenConfigured: boolean;
+  compactConfigStatus?: 'not_set' | 'valid' | 'invalid';
+  compactConfigFormat?: 'phcfg' | 'json' | 'base64';
+  compactConfigError?: string;
+  envHostsCount?: number;
   claimedAt?: string;
 }
 
@@ -117,4 +121,15 @@ export function generateRandomHex(bytesLength: number): string {
   const bytes = new Uint8Array(bytesLength);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function encodeCompactConfigToken(payload: Record<string, unknown>): string {
+  const json = JSON.stringify(payload);
+  const bytes = new TextEncoder().encode(json);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const b64url = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `phcfg_${b64url}`;
 }

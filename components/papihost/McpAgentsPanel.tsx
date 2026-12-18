@@ -64,17 +64,17 @@ export default function McpAgentsPanel({
       ? window.location.origin
       : 'https://your-papihost-url.run.app';
   const mcpUrl = `${origin}/api/mcp`;
-  const displayToken = newlyCreatedToken || '<YOUR_PAPIHOST_MCP_TOKEN>';
+  const displayToken = newlyCreatedToken || '<YOUR_MCP_BEARER_TOKEN>';
 
   const snippets = useMemo(() => {
     const firstHostId = hosts[0]?.id || 'host_xxxxxxxxxxxx';
 
     return {
       aistudio: `// Connect from Google AI Studio Build or a Gemini TypeScript agent
-// Store PAPIHOST_MCP_URL and PAPIHOST_MCP_TOKEN in Secrets (never hardcode)
+// Keep your MCP bearer token stored securely in your external client app secrets
 
-const MCP_URL = process.env.PAPIHOST_MCP_URL || "${mcpUrl}";
-const MCP_TOKEN = process.env.PAPIHOST_MCP_TOKEN!;
+const MCP_URL = "${mcpUrl}";
+const MCP_TOKEN = "${displayToken}";
 
 export async function callPapiHostTool(toolName: string, args: Record<string, unknown> = {}) {
   const res = await fetch(MCP_URL, {
@@ -327,7 +327,9 @@ ${JSON.stringify(
             {envMcpActive && (
               <div className="py-2.5 flex items-center justify-between gap-2">
                 <div>
-                  <div className="font-medium text-slate-900">PAPIHOST_MCP_TOKEN (Environment)</div>
+                  <div className="font-medium text-slate-900">
+                    Environment MCP Token (<span className="font-mono">PAPIHOST_CONFIG</span>)
+                  </div>
                   <div className="text-slate-500">Configured via server secrets</div>
                 </div>
                 <span className="font-mono text-green-700">Active</span>
@@ -337,7 +339,7 @@ ${JSON.stringify(
             {mcpTokens.length === 0 && !envMcpActive ? (
               <div className="py-6 text-center text-slate-500">
                 No MCP tokens issued yet. Create one above or set{' '}
-                <span className="font-mono">PAPIHOST_MCP_TOKEN</span> in environment secrets.
+                <span className="font-mono">PAPIHOST_CONFIG</span> in environment secrets.
               </div>
             ) : (
               mcpTokens.map((t) => (

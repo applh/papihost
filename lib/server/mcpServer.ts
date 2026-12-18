@@ -260,7 +260,7 @@ function resolveHostId(provided?: unknown): { hostId?: string; error?: string } 
   if (hosts.length === 0) {
     return {
       error:
-        'No PHP shared hosting targets are configured in PapiHost yet. Register a host in the Hosts tab or set PAPIHOST_DEFAULT_HOST_URL.',
+        'No PHP shared hosting targets are configured in PapiHost yet. Register a host in the Hosts tab or include hosts in PAPIHOST_CONFIG.',
     };
   }
   return {

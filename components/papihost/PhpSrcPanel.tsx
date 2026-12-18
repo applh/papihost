@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { Check, Copy, Download, FileCode2, KeyRound, ShieldCheck } from 'lucide-react';
+import CompactConfigBuilder from './CompactConfigBuilder';
 import type { PhpSrcFile } from './types';
 import { formatBytes, generateRandomHex } from './types';
 
@@ -237,6 +238,13 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
           </div>
         )}
       </section>
+
+      {/* Single-Secret Google AI Studio Builder */}
+      <CompactConfigBuilder
+        apiKey={genApiKey}
+        hmacSecret={genHmacSecret}
+        readOnly={readOnly}
+      />
 
       {/* Source Explorer */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
