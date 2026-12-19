@@ -9,11 +9,17 @@ import {
   readPhpSrcFile,
 } from './phpSrc';
 
-test('public/ document root contains only required web entry files', () => {
+test('public/ document root contains only required web and SEO entry files', () => {
   const files = listPhpSrcFiles();
   const publicPaths = files.filter((f) => f.exposure === 'public').map((f) => f.path);
 
-  assert.deepEqual(publicPaths, ['public/.htaccess', 'public/api.php', 'public/index.php']);
+  assert.deepEqual(publicPaths, [
+    'public/.htaccess',
+    'public/api.php',
+    'public/index.php',
+    'public/robots.txt',
+    'public/sitemap.xml',
+  ]);
 });
 
 test('confidential and internal files are organized outside public/ and legacy root files are removed', () => {
@@ -28,10 +34,12 @@ test('confidential and internal files are organized outside public/ and legacy r
     'config/.htaccess',
     'config/config.example.php',
     'src/Application.php',
+    'src/ContactMailer.php',
     'src/DatabaseManager.php',
     'src/Deployer.php',
     'src/FileManager.php',
     'src/Security.php',
+    'src/SeoControl.php',
     'src/SystemInspector.php',
     'storage/.htaccess',
   ];
@@ -47,9 +55,13 @@ test('confidential and internal files are organized outside public/ and legacy r
   }
 });
 
-test('PHP entry points bootstrap from outside public/ and private dirs enforce defense-in-depth', () => {
+test('PHP entry points bootstrap from outside public/ and landing page implements applh.com SEO & ecosystem showcases', () => {
   const apiPhp = readPhpSrcFile('public/api.php');
   const indexPhp = readPhpSrcFile('public/index.php');
+  const robotsTxt = readPhpSrcFile('public/robots.txt');
+  const sitemapXml = readPhpSrcFile('public/sitemap.xml');
+  const contactMailer = readPhpSrcFile('src/ContactMailer.php');
+  const seoControl = readPhpSrcFile('src/SeoControl.php');
   const cronPhp = readPhpSrcFile('bin/cron.php');
   const configHtaccess = readPhpSrcFile('config/.htaccess');
   const storageHtaccess = readPhpSrcFile('storage/.htaccess');
@@ -58,16 +70,31 @@ test('PHP entry points bootstrap from outside public/ and private dirs enforce d
   assert.ok(apiPhp && apiPhp.content.includes("require_once dirname(__DIR__) . '/bootstrap.php';"));
   assert.ok(apiPhp.content.includes('(new PapiHost\\Application())->handleHttpRequest();'));
   assert.ok(indexPhp && indexPhp.content.includes("require_once dirname(__DIR__) . '/bootstrap.php';"));
+  assert.ok(indexPhp.content.includes('applh.com'));
+  assert.ok(indexPhp.content.includes('https://fraise.ai.studio'));
+  assert.ok(indexPhp.content.includes('https://formations.ai.studio'));
+  assert.ok(indexPhp.content.includes('application/ld+json'));
+  assert.ok(indexPhp.content.includes('rel="canonical"'));
+  assert.ok(indexPhp.content.includes('PapiHost\\SeoControl'));
+  assert.ok(robotsTxt && robotsTxt.content.includes('Disallow: /'));
+  assert.ok(sitemapXml && sitemapXml.content.includes('<urlset'));
+  assert.ok(seoControl && seoControl.content.includes('SEO_INDEXING_ENABLED'));
+  assert.ok(seoControl.content.includes('noindex, nofollow'));
+  assert.ok(contactMailer && contactMailer.content.includes("DEFAULT_EMAIL = 'contact@applh.com'"));
+  assert.ok(contactMailer.content.includes('CONTACT_FROM_EMAIL'));
+  assert.ok(contactMailer.content.includes('CONTACT_TO_EMAIL'));
   assert.ok(cronPhp && cronPhp.content.includes("PHP_SAPI !== 'cli'"));
   assert.ok(configHtaccess && configHtaccess.content.includes('Require all denied'));
   assert.ok(storageHtaccess && storageHtaccess.content.includes('Require all denied'));
   assert.ok(publicHtaccess && publicHtaccess.content.includes('RewriteBase /'));
+  assert.ok(publicHtaccess.content.includes('index.php?__seo=robots'));
+  assert.ok(publicHtaccess.content.includes('index.php?__seo=sitemap'));
   assert.equal(publicHtaccess.content.includes('ServerSignature'), false);
   assert.equal(publicHtaccess.content.includes('MultiViews'), false);
   assert.equal(publicHtaccess.content.includes('SetEnvIfNoCase ^X-PapiHost-'), false);
 });
 
-test('generateConfigPhpContent outputs private storage paths and handles all site_root modes', () => {
+test('generateConfigPhpContent outputs private storage paths, contact routing defaults, and all site_root modes', () => {
   const isolated = generateConfigPhpContent({
     apiKey: 'pk_test1234',
     hmacSecret: 'secret_abc1234567890',
@@ -81,13 +108,22 @@ test('generateConfigPhpContent outputs private storage paths and handles all sit
   assert.ok(isolated.includes("'data_dir' => $baseDir . '/storage/data',"));
   assert.ok(isolated.includes("'backup_dir' => $baseDir . '/storage/backups',"));
   assert.ok(isolated.includes("'read_only' => true,"));
+  assert.ok(isolated.includes("getenv('CONTACT_FROM_EMAIL')"));
+  assert.ok(isolated.includes("'contact@applh.com'"));
+  assert.ok(isolated.includes("'allow_bots' => false,"));
 
-  const siblingPublicHtml = generateConfigPhpContent({
+  const customContact = generateConfigPhpContent({
     apiKey: 'pk_test1234',
     hmacSecret: 'secret_abc1234567890',
     siteRoot: 'public_html',
+    contactFrom: 'noreply@applh.com',
+    contactTo: 'founders@applh.com',
+    seoIndexing: true,
   });
-  assert.ok(siblingPublicHtml.includes("'site_root' => dirname($baseDir) . '/public_html',"));
+  assert.ok(customContact.includes("'site_root' => dirname($baseDir) . '/public_html',"));
+  assert.ok(customContact.includes("'noreply@applh.com'"));
+  assert.ok(customContact.includes("'founders@applh.com'"));
+  assert.ok(customContact.includes("'allow_bots' => true,"));
 
   const parentDir = generateConfigPhpContent({
     apiKey: 'pk_test1234',
@@ -102,13 +138,18 @@ test('buildPhpSrcZip places generated config.php strictly inside config/ outside
     apiKey: 'pk_1234567890ab',
     hmacSecret: 'abcdef0123456789abcdef0123456789',
     siteRoot: 'public_html',
+    contactFrom: 'studio@applh.com',
+    contactTo: 'contact@applh.com',
   });
   const zipWithConfig = await JSZip.loadAsync(zipWithConfigBuf);
   const entryNames = Object.keys(zipWithConfig.files);
 
   assert.ok(entryNames.includes('papihost-php/public/api.php'));
   assert.ok(entryNames.includes('papihost-php/public/index.php'));
+  assert.ok(entryNames.includes('papihost-php/public/robots.txt'));
+  assert.ok(entryNames.includes('papihost-php/public/sitemap.xml'));
   assert.ok(entryNames.includes('papihost-php/public/.htaccess'));
+  assert.ok(entryNames.includes('papihost-php/src/ContactMailer.php'));
   assert.ok(entryNames.includes('papihost-php/config/config.php'));
   assert.ok(entryNames.includes('papihost-php/storage/data/'));
   assert.ok(entryNames.includes('papihost-php/storage/backups/'));
@@ -117,6 +158,7 @@ test('buildPhpSrcZip places generated config.php strictly inside config/ outside
 
   const generatedConfig = await zipWithConfig.file('papihost-php/config/config.php')?.async('string');
   assert.ok(generatedConfig && generatedConfig.includes('pk_1234567890ab'));
+  assert.ok(generatedConfig.includes('studio@applh.com'));
 
   const zipWithoutConfigBuf = await buildPhpSrcZip();
   const zipWithoutConfig = await JSZip.loadAsync(zipWithoutConfigBuf);

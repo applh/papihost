@@ -12,6 +12,9 @@ const DownloadConfigSchema = z
     siteRoot: z.enum(['self_site', 'public_html', 'parent']).optional().default('self_site'),
     readOnly: z.boolean().optional().default(false),
     allowDbWrites: z.boolean().optional().default(false),
+    contactFrom: z.string().email().max(254).optional(),
+    contactTo: z.string().email().max(254).optional(),
+    seoIndexing: z.boolean().optional().default(false),
   })
   .optional();
 

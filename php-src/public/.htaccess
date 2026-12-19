@@ -20,6 +20,10 @@
   # Pass Authorization header through CGI/FastCGI/PHP-FPM
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
+  # Dynamic SEO bot referencing endpoints (honors SEO_INDEXING_ENABLED / config.php)
+  RewriteRule ^robots\.txt$ index.php?__seo=robots [L]
+  RewriteRule ^sitemap\.xml$ index.php?__seo=sitemap [L]
+
   # Optional clean API URL routing: /api/health -> api.php?action=health
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteCond %{REQUEST_FILENAME} !-d
@@ -29,7 +33,14 @@
 # Security headers
 <IfModule mod_headers.c>
   Header always set X-Content-Type-Options "nosniff"
-  Header always set X-Frame-Options "DENY"
-  Header always set Referrer-Policy "no-referrer"
-  Header always set Cache-Control "no-store, max-age=0"
+  Header always set X-Frame-Options "SAMEORIGIN"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
 </IfModule>
+
+<Files "api.php">
+  <IfModule mod_headers.c>
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "no-referrer"
+    Header always set Cache-Control "no-store, max-age=0"
+  </IfModule>
+</Files>

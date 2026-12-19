@@ -19,6 +19,9 @@ export interface PhpConfigOptions {
   siteRoot?: 'self_site' | 'public_html' | 'parent' | string;
   readOnly?: boolean;
   allowDbWrites?: boolean;
+  contactFrom?: string;
+  contactTo?: string;
+  seoIndexing?: boolean;
 }
 
 const PHP_SRC_ROOT = path.resolve(process.cwd(), 'php-src');
@@ -99,6 +102,9 @@ export function generateConfigPhpContent(options: PhpConfigOptions): string {
           ? "$baseDir . '/site'"
           : `'${escapePhpSingleQuote(options.siteRoot)}'`;
 
+  const fallbackFrom = escapePhpSingleQuote((options.contactFrom || '').trim() || 'contact@applh.com');
+  const fallbackTo = escapePhpSingleQuote((options.contactTo || '').trim() || 'contact@applh.com');
+
   return `<?php
 declare(strict_types=1);
 
@@ -127,6 +133,13 @@ return [
     ],
     'error_log_path' => '',
     'cron_jobs' => [],
+    'contact' => [
+        'from' => getenv('CONTACT_FROM_EMAIL') ?: (getenv('MAIL_FROM') ?: '${fallbackFrom}'),
+        'to' => getenv('CONTACT_TO_EMAIL') ?: (getenv('MAIL_TO') ?: '${fallbackTo}'),
+    ],
+    'seo' => [
+        'allow_bots' => ${options.seoIndexing ? 'true' : 'false'},
+    ],
 ];
 `;
 }
@@ -137,6 +150,9 @@ export async function buildPhpSrcZip(options?: {
   siteRoot?: string;
   readOnly?: boolean;
   allowDbWrites?: boolean;
+  contactFrom?: string;
+  contactTo?: string;
+  seoIndexing?: boolean;
 }): Promise<Buffer> {
   const zip = new JSZip();
   const files = listPhpSrcFiles();
@@ -157,6 +173,9 @@ export async function buildPhpSrcZip(options?: {
       siteRoot: options.siteRoot,
       readOnly: options.readOnly,
       allowDbWrites: options.allowDbWrites,
+      contactFrom: options.contactFrom,
+      contactTo: options.contactTo,
+      seoIndexing: options.seoIndexing,
     });
     zip.file('papihost-php/config/config.php', configPhp);
   }

@@ -65,4 +65,15 @@ return [
     // Allowlisted scheduled PHP scripts invokable via bin/cron.php (CLI) or /api.php?action=cron.run
     // Example: 'cache_cleanup' => $baseDir . '/jobs/cleanup.php'
     'cron_jobs' => [],
+
+    // Contact form routing for applh.com (reads server env vars or defaults to contact@applh.com)
+    'contact' => [
+        'from' => getenv('CONTACT_FROM_EMAIL') ?: (getenv('MAIL_FROM') ?: 'contact@applh.com'),
+        'to' => getenv('CONTACT_TO_EMAIL') ?: (getenv('MAIL_TO') ?: 'contact@applh.com'),
+    ],
+
+    // SEO bot referencing switch (default false when SEO_INDEXING_ENABLED is unset or 0)
+    'seo' => [
+        'allow_bots' => false,
+    ],
 ];

@@ -11,12 +11,23 @@ import {
 import type { ActivityItem, HostItem, NavSection } from './types';
 import { formatShortTime } from './types';
 
+interface SeoSwitchStatus {
+  enabled: boolean;
+  source: string;
+  envKey: string | null;
+  envValue: string | null;
+  overrideActive: boolean;
+}
+
 interface OverviewPanelProps {
   hosts: HostItem[];
   activity: ActivityItem[];
   phpSrcCount: number;
   mcpTokenCount: number;
   envMcpActive: boolean;
+  seoStatus: SeoSwitchStatus | null;
+  seoUpdating: boolean;
+  onUpdateSeoSwitch: (enabled: boolean | null) => Promise<void>;
   onNavigate: (section: NavSection) => void;
   onSelectHostAndNavigate: (hostId: string, section: NavSection) => void;
 }
@@ -27,6 +38,9 @@ export default function OverviewPanel({
   phpSrcCount,
   mcpTokenCount,
   envMcpActive,
+  seoStatus,
+  seoUpdating,
+  onUpdateSeoSwitch,
   onNavigate,
   onSelectHostAndNavigate,
 }: OverviewPanelProps) {
@@ -107,6 +121,62 @@ export default function OverviewPanel({
           <div className="mt-1 text-xs text-slate-500">
             {envMcpActive ? 'Includes env token' : 'Managed in MCP tab'}
           </div>
+        </div>
+      </section>
+
+      {/* SEO Bot Referencing Switch */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1 max-w-2xl">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span className="font-semibold text-slate-900 text-sm">
+              SEO Bot Referencing (applh.com)
+            </span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={
+                seoStatus?.enabled ? 'text-green-700 font-medium' : 'text-slate-600 font-medium'
+              }
+            >
+              {seoStatus?.enabled ? 'Active (index, follow)' : 'Deactivated (noindex, nofollow)'}
+            </span>
+          </div>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Controls <span className="font-mono text-slate-800">robots.txt</span>,{' '}
+            <span className="font-mono text-slate-800">sitemap.xml</span>, meta robots, and JSON-LD.
+            By default, when <span className="font-mono text-slate-800">SEO_INDEXING_ENABLED</span>{' '}
+            is unset or <span className="font-mono text-slate-800">0</span>, search bot referencing
+            stays deactivated.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0">
+          {seoStatus?.overrideActive && (
+            <button
+              type="button"
+              disabled={seoUpdating}
+              onClick={() => void onUpdateSeoSwitch(null)}
+              className="h-9 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg transition-colors whitespace-nowrap"
+            >
+              Reset to Env Default
+            </button>
+          )}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(seoStatus?.enabled)}
+            aria-label="Activate SEO referencing to bots"
+            disabled={seoUpdating || !seoStatus}
+            onClick={() => void onUpdateSeoSwitch(!seoStatus?.enabled)}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+              seoStatus?.enabled ? 'bg-blue-600' : 'bg-slate-300'
+            }`}
+          >
+            <span
+              className={`inline-block h-4.5 w-4.5 rounded-full bg-white transition-transform ${
+                seoStatus?.enabled ? 'translate-x-5.5' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
         </div>
       </section>
 

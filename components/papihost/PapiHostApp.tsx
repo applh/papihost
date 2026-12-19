@@ -60,6 +60,14 @@ export default function PapiHostApp() {
   const [phpSrcTotalBytes, setPhpSrcTotalBytes] = useState<number>(0);
   const [mcpTokens, setMcpTokens] = useState<McpTokenItem[]>([]);
   const [envMcpActive, setEnvMcpActive] = useState<boolean>(false);
+  const [seoStatus, setSeoStatus] = useState<{
+    enabled: boolean;
+    source: string;
+    envKey: string | null;
+    envValue: string | null;
+    overrideActive: boolean;
+  } | null>(null);
+  const [seoUpdating, setSeoUpdating] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -128,8 +136,9 @@ export default function PapiHostApp() {
       ),
       fetch('/api/php-src', { headers }).then((r) => r.json()),
       fetch('/api/mcp-tokens', { headers }).then((r) => r.json()),
+      fetch('/api/seo', { headers }).then((r) => r.json()),
     ])
-      .then(([hostsData, srcData, tokensData]) => {
+      .then(([hostsData, srcData, tokensData, seoData]) => {
         if (cancelled) return;
         if (hostsData?.unauthorized) {
           setSessionToken(null);
@@ -152,6 +161,9 @@ export default function PapiHostApp() {
           setMcpTokens((tokensData.tokens as McpTokenItem[]) || []);
           setEnvMcpActive(Boolean(tokensData.envTokenActive));
         }
+        if (seoData?.ok && seoData.seo) {
+          setSeoStatus(seoData.seo);
+        }
       })
       .catch(() => {
         // Ignore transient startup network errors
@@ -161,6 +173,30 @@ export default function PapiHostApp() {
       cancelled = true;
     };
   }, [sessionToken]);
+
+  const handleUpdateSeoSwitch = useCallback(
+    async (enabled: boolean | null) => {
+      if (!sessionToken) return;
+      setSeoUpdating(true);
+      try {
+        const res = await fetch('/api/seo', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${sessionToken}`,
+          },
+          body: JSON.stringify({ enabled }),
+        });
+        const data = await res.json();
+        if (data?.ok && data.seo) {
+          setSeoStatus(data.seo);
+        }
+      } finally {
+        setSeoUpdating(false);
+      }
+    },
+    [sessionToken]
+  );
 
   if (!authStatus) {
     return (
@@ -360,6 +396,9 @@ export default function PapiHostApp() {
                 phpSrcCount={phpSrcFiles.length}
                 mcpTokenCount={mcpTokens.length}
                 envMcpActive={envMcpActive}
+                seoStatus={seoStatus}
+                seoUpdating={seoUpdating}
+                onUpdateSeoSwitch={handleUpdateSeoSwitch}
                 onNavigate={handleNavigate}
                 onSelectHostAndNavigate={handleSelectHostAndNavigate}
               />
