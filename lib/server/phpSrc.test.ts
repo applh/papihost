@@ -10,17 +10,13 @@ import {
   readPhpSrcFile,
 } from './phpSrc';
 
-test('public/ document root contains only required web and SEO entry files', () => {
+test('public/ document root contains ONLY minimal index.php and .htaccess front controller', () => {
   const files = listPhpSrcFiles();
   const publicPaths = files.filter((f) => f.exposure === 'public').map((f) => f.path);
 
   assert.deepEqual(publicPaths, [
     'public/.htaccess',
-    'public/api.php',
     'public/index.php',
-    'public/mcp.php',
-    'public/robots.txt',
-    'public/sitemap.xml',
   ]);
 });
 
@@ -40,6 +36,8 @@ test('confidential and internal files are organized outside public/ and legacy r
     'src/DatabaseManager.php',
     'src/Deployer.php',
     'src/FileManager.php',
+    'src/FrontController.php',
+    'src/LandingPage.php',
     'src/MailService.php',
     'src/McpServer.php',
     'src/MemberManager.php',
@@ -61,39 +59,53 @@ test('confidential and internal files are organized outside public/ and legacy r
   }
 });
 
-test('PHP entry points bootstrap from outside public/ and landing page implements applh.com SEO & ecosystem showcases', () => {
-  const apiPhp = readPhpSrcFile('public/api.php');
-  const mcpPhp = readPhpSrcFile('public/mcp.php');
-  const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
+test('public/index.php is minimal and FrontController + LandingPage handle all routes outside public/', () => {
   const indexPhp = readPhpSrcFile('public/index.php');
-  const robotsTxt = readPhpSrcFile('public/robots.txt');
-  const sitemapXml = readPhpSrcFile('public/sitemap.xml');
+  const publicHtaccess = readPhpSrcFile('public/.htaccess');
+  const frontController = readPhpSrcFile('src/FrontController.php');
+  const landingPage = readPhpSrcFile('src/LandingPage.php');
+  const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
   const contactMailer = readPhpSrcFile('src/ContactMailer.php');
   const seoControl = readPhpSrcFile('src/SeoControl.php');
   const cronPhp = readPhpSrcFile('bin/cron.php');
   const configHtaccess = readPhpSrcFile('config/.htaccess');
   const storageHtaccess = readPhpSrcFile('storage/.htaccess');
-  const publicHtaccess = readPhpSrcFile('public/.htaccess');
 
-  assert.ok(apiPhp && apiPhp.content.includes("require_once dirname(__DIR__) . '/bootstrap.php';"));
-  assert.ok(apiPhp.content.includes('(new PapiHost\\Application())->handleHttpRequest();'));
-  assert.ok(mcpPhp && mcpPhp.content.includes("require_once dirname(__DIR__) . '/bootstrap.php';"));
-  assert.ok(mcpPhp.content.includes('(new PapiHost\\McpServer())->handleHttpRequest();'));
+  // No colliding PHP or static files in public/
+  assert.equal(readPhpSrcFile('public/api.php'), null);
+  assert.equal(readPhpSrcFile('public/mcp.php'), null);
+  assert.equal(readPhpSrcFile('public/robots.txt'), null);
+  assert.equal(readPhpSrcFile('public/sitemap.xml'), null);
+
+  // public/index.php must stay minimal (bootstrap + FrontController only)
+  assert.ok(indexPhp);
+  assert.ok(indexPhp.content.includes("require_once dirname(__DIR__) . '/bootstrap.php';"));
+  assert.ok(indexPhp.content.includes('(new PapiHost\\FrontController())->handle();'));
+  assert.ok(indexPhp.content.split('\n').length <= 12, 'public/index.php should stay minimal');
+
+  // FrontController routes /mcp, /api.php, /api/<action>, /robots.txt, /sitemap.xml, and /
+  assert.ok(frontController);
+  assert.ok(frontController.content.includes('(new McpServer())->handleHttpRequest();'));
+  assert.ok(frontController.content.includes('(new Application())->handleHttpRequest('));
+  assert.ok(frontController.content.includes('(new SeoControl())->sendRobotsTxt();'));
+  assert.ok(frontController.content.includes('(new SeoControl())->sendSitemapXml();'));
+  assert.ok(frontController.content.includes('(new LandingPage())->render();'));
+
+  // LandingPage outside public/ contains applh.com SEO & ecosystem showcases
+  assert.ok(landingPage);
+  assert.ok(landingPage.content.includes('applh.com'));
+  assert.ok(landingPage.content.includes('https://fraise.ai.studio'));
+  assert.ok(landingPage.content.includes('https://formations.ai.studio'));
+  assert.ok(landingPage.content.includes('application/ld+json'));
+  assert.ok(landingPage.content.includes('rel="canonical"'));
+  assert.ok(landingPage.content.includes('new SeoControl()'));
+  assert.equal(landingPage.content.includes('mailto:'), false);
+  assert.equal(landingPage.content.includes('publicContactEmail'), false);
+
   assert.ok(mcpServerPhp && mcpServerPhp.content.includes('papihost-php-mcp'));
   assert.ok(mcpServerPhp.content.includes('authenticateMcpRequest()'));
   assert.ok(mcpServerPhp.content.includes('validateMcpOrigin()'));
   assert.ok(mcpServerPhp.content.includes('papihost_host_health'));
-  assert.ok(indexPhp && indexPhp.content.includes("require_once dirname(__DIR__) . '/bootstrap.php';"));
-  assert.ok(indexPhp.content.includes('applh.com'));
-  assert.ok(indexPhp.content.includes('https://fraise.ai.studio'));
-  assert.ok(indexPhp.content.includes('https://formations.ai.studio'));
-  assert.ok(indexPhp.content.includes('application/ld+json'));
-  assert.ok(indexPhp.content.includes('rel="canonical"'));
-  assert.ok(indexPhp.content.includes('PapiHost\\SeoControl'));
-  assert.equal(indexPhp.content.includes('mailto:'), false);
-  assert.equal(indexPhp.content.includes('publicContactEmail'), false);
-  assert.ok(robotsTxt && robotsTxt.content.includes('Disallow: /'));
-  assert.ok(sitemapXml && sitemapXml.content.includes('<urlset'));
   assert.ok(seoControl && seoControl.content.includes('SEO_INDEXING_ENABLED'));
   assert.ok(seoControl.content.includes('noindex, nofollow'));
   assert.ok(contactMailer && contactMailer.content.includes("DEFAULT_EMAIL = 'contact@applh.com'"));
@@ -102,10 +114,11 @@ test('PHP entry points bootstrap from outside public/ and landing page implement
   assert.ok(cronPhp && cronPhp.content.includes("PHP_SAPI !== 'cli'"));
   assert.ok(configHtaccess && configHtaccess.content.includes('Require all denied'));
   assert.ok(storageHtaccess && storageHtaccess.content.includes('Require all denied'));
+
+  // Minimal IONOS-safe public/.htaccess
   assert.ok(publicHtaccess && publicHtaccess.content.includes('RewriteBase /'));
-  assert.ok(publicHtaccess.content.includes('RewriteRule ^mcp$ mcp.php [QSA,L]'));
-  assert.ok(publicHtaccess.content.includes('index.php?__seo=robots'));
-  assert.ok(publicHtaccess.content.includes('index.php?__seo=sitemap'));
+  assert.ok(publicHtaccess.content.includes('HTTP_AUTHORIZATION'));
+  assert.ok(publicHtaccess.content.includes('RewriteRule ^ index.php [QSA,L]'));
   assert.equal(publicHtaccess.content.includes('ServerSignature'), false);
   assert.equal(publicHtaccess.content.includes('MultiViews'), false);
   assert.equal(publicHtaccess.content.includes('SetEnvIfNoCase ^X-PapiHost-'), false);
@@ -176,12 +189,14 @@ test('buildPhpSrcZip places generated config.php strictly inside config/ outside
   const zipWithConfig = await JSZip.loadAsync(zipWithConfigBuf);
   const entryNames = Object.keys(zipWithConfig.files);
 
-  assert.ok(entryNames.includes('papihost-php/public/api.php'));
-  assert.ok(entryNames.includes('papihost-php/public/mcp.php'));
   assert.ok(entryNames.includes('papihost-php/public/index.php'));
-  assert.ok(entryNames.includes('papihost-php/public/robots.txt'));
-  assert.ok(entryNames.includes('papihost-php/public/sitemap.xml'));
   assert.ok(entryNames.includes('papihost-php/public/.htaccess'));
+  assert.equal(entryNames.includes('papihost-php/public/api.php'), false);
+  assert.equal(entryNames.includes('papihost-php/public/mcp.php'), false);
+  assert.equal(entryNames.includes('papihost-php/public/robots.txt'), false);
+  assert.equal(entryNames.includes('papihost-php/public/sitemap.xml'), false);
+  assert.ok(entryNames.includes('papihost-php/src/FrontController.php'));
+  assert.ok(entryNames.includes('papihost-php/src/LandingPage.php'));
   assert.ok(entryNames.includes('papihost-php/src/ContactMailer.php'));
   assert.ok(entryNames.includes('papihost-php/src/MailService.php'));
   assert.ok(entryNames.includes('papihost-php/src/McpServer.php'));
@@ -212,8 +227,12 @@ test('buildAgentUpgradeFiles includes canonical runtime files with sha256 and ne
   const paths = new Set(files.map((f) => f.path));
 
   assert.ok(paths.has('bootstrap.php'));
-  assert.ok(paths.has('public/api.php'));
-  assert.ok(paths.has('public/mcp.php'));
+  assert.ok(paths.has('public/index.php'));
+  assert.ok(paths.has('public/.htaccess'));
+  assert.equal(paths.has('public/api.php'), false);
+  assert.equal(paths.has('public/mcp.php'), false);
+  assert.ok(paths.has('src/FrontController.php'));
+  assert.ok(paths.has('src/LandingPage.php'));
   assert.ok(paths.has('src/McpServer.php'));
   assert.ok(paths.has('src/Deployer.php'));
   assert.ok(paths.has('src/Application.php'));

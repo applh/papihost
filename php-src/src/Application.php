@@ -5,14 +5,16 @@ namespace PapiHost;
 
 /**
  * Central HTTP request kernel for the PapiHost PHP agent.
- * Keeps public/api.php minimal while handling authentication, routing, and JSON responses.
+ * Invoked via public/index.php -> FrontController for /api.php and /api/<action>.
  */
 final class Application
 {
-    public function handleHttpRequest(): never
+    public function handleHttpRequest(?string $overrideAction = null): never
     {
         header('Content-Type: application/json; charset=utf-8');
         header('X-Content-Type-Options: nosniff');
+        header('X-Frame-Options: DENY');
+        header('Referrer-Policy: no-referrer');
         header('Cache-Control: no-store, max-age=0');
 
         try {
@@ -23,7 +25,11 @@ final class Application
         }
 
         $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
-        $action = trim((string) ($_GET['action'] ?? 'health'));
+        $action = trim(
+            $overrideAction !== null && $overrideAction !== ''
+                ? $overrideAction
+                : (string) ($_GET['action'] ?? 'health')
+        );
         if (!preg_match('/^[a-zA-Z0-9._-]{1,64}$/', $action)) {
             $this->sendJson(400, ['ok' => false, 'error' => 'Invalid action identifier.']);
         }
@@ -64,7 +70,7 @@ final class Application
 
     /**
      * Executes any supported PapiHost action directly against local PHP services.
-     * Shared by both the HMAC REST controller (public/api.php) and the native MCP server (public/mcp.php).
+     * Shared by both the HMAC REST controller (/api.php, /api/<action>) and the native MCP server (/mcp).
      *
      * @param array<string, mixed> $body
      * @param array<string, mixed> $config

@@ -6,24 +6,26 @@ Lightweight, zero-dependency PHP 8.1+ management agent designed for standard sha
 
 ```text
 php-src/
-├── public/                    # <-- Set as web server DocumentRoot (ONLY public files)
-│   ├── .htaccess              # Apache header forwarding, security headers, /mcp & /api/<action> routing
-│   ├── api.php                # Minimal signed REST API front controller
-│   ├── mcp.php                # Native PHP Streamable HTTP MCP server front controller (/mcp)
-│   └── index.php              # Minimal locked-down status page
+├── public/                    # <-- Set as web server DocumentRoot (ONLY 2 public files)
+│   ├── .htaccess              # Minimal IONOS-safe dotfile deny, Authorization forwarding & index.php catch-all
+│   └── index.php              # Minimal 6-line front controller delegating to PapiHost\FrontController
 ├── config/                    # Confidential (outside public/)
 │   ├── .htaccess              # Defense-in-depth HTTP deny
 │   ├── config.example.php     # Configuration template
 │   └── config.php             # Live secrets & credentials (generated or copied on server)
 ├── src/                       # Core PSR-4 classes (outside public/)
-│   ├── Application.php        # Request kernel & shared action router
+│   ├── Application.php        # Signed REST API kernel & shared action router (/api.php, /api/<action>)
+│   ├── ContactMailer.php      # CSRF-protected contact form validator & mailer
 │   ├── DatabaseManager.php    # Parameterized PDO inspector & query runner
 │   ├── Deployer.php           # Atomic bundle deploy, full-project ZIP upgrades & rollback
 │   ├── FileManager.php        # Confined file CRUD, atomic writes & search
+│   ├── FrontController.php    # Single HTTP router dispatching /, /mcp, /api/*, /robots.txt, /sitemap.xml
+│   ├── LandingPage.php        # Public landing page renderer & contact form handler
 │   ├── MailService.php        # Outbound PHP mail() & optional SMTP relay with guardrails
 │   ├── McpServer.php          # Native PHP Streamable HTTP MCP server (2025-03-26 / 2025-06-18)
 │   ├── MemberManager.php      # SQLite-backed member registry & quota management
 │   ├── Security.php           # HMAC-SHA256 auth, MCP Bearer auth, nonce replay guard & path confinement
+│   ├── SeoControl.php         # Dynamic robots.txt, sitemap.xml, and meta robots toggle
 │   ├── SystemInspector.php    # Runtime telemetry, log tailing & allowlisted cron runner
 │   └── WorkspaceManager.php   # Isolated per-member SQLite DBs & ZIP archive VFS
 ├── bin/                       # CLI-only utilities (outside public/)
@@ -40,7 +42,7 @@ php-src/
 
 Any standard MCP client (Gemini CLI, Claude Desktop, Cursor, VS Code, MCP Inspector) can connect **directly** to your PHP shared host with zero Node.js middleman:
 
-- **Endpoint**: `https://your-domain.example/mcp` (or `https://your-domain.example/mcp.php` if `mod_rewrite` is disabled)
+- **Endpoint**: `https://your-domain.example/mcp` (or `https://your-domain.example/index.php?__route=mcp` if `mod_rewrite` is disabled)
 - **Transport**: Streamable HTTP (`2025-03-26` / `2025-06-18`)
 - **Authentication**: `Authorization: Bearer <MCP_TOKEN>` configured via `mcp.token` in `config/config.php` or the `PAPIHOST_MCP_TOKEN` server environment variable.
 
@@ -84,7 +86,7 @@ For remote authenticated execution over HTTPS, send a signed request to `/api.ph
 
 ## Security Architecture
 
-- **DocumentRoot Isolation**: Only `public/index.php`, `public/api.php`, `public/mcp.php`, SEO files, and `public/.htaccess` reside in `public/`. All confidential files (`config/config.php`, `storage/`, `src/`, `bin/`, `bootstrap.php`) live outside the document root, with defense-in-depth `.htaccess` deny rules in `config/` and `storage/`.
+- **DocumentRoot Isolation**: Only `public/index.php` (6 lines) and a minimal `public/.htaccess` reside in `public/`. All application code, routing (`FrontController`), landing page markup (`LandingPage`), config (`config/config.php`), CLI scripts (`bin/`), and runtime storage (`storage/`) live outside the document root, with defense-in-depth `.htaccess` deny rules in `config/` and `storage/`.
 - **Native MCP Bearer Auth & Origin Guard**: `/mcp` requires constant-time Bearer token validation (`mcp.token`, scoped `mcp.tokens`, or `PAPIHOST_MCP_TOKEN`), enforces rate limiting and audit logging, and blocks unauthorized cross-origin requests.
 - **HMAC-SHA256 Signed REST API**: Every `/api.php` call is signed over `METHOD`, `action`, `timestamp`, `nonce`, and `sha256(body)`.
 - **Replay Protection**: Rejects timestamps older than 5 minutes and deduplicates nonces in `storage/data/nonces.json`.

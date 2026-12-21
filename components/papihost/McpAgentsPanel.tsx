@@ -377,7 +377,7 @@ ${JSON.stringify(
           <div className="mt-1 font-mono text-sm text-slate-900 truncate">{mcpUrl}</div>
           <div className="mt-1 text-xs text-slate-500">
             {endpointMode === 'direct-php'
-              ? '39 native PHP tools (files, ZIP & URL releases, DB, emails, members, SQLite & ZIP workspaces) · Auth via config/config.php mcp.token or PAPIHOST_MCP_TOKEN env var · Fallback URL: /mcp.php'
+              ? '39 native PHP tools (files, ZIP & URL releases, DB, emails, members, SQLite & ZIP workspaces) · Auth via config/config.php mcp.token or PAPIHOST_MCP_TOKEN env var · No-rewrite fallback: /index.php?__route=mcp'
               : '36 tools across registered hosts · 6 agent prompts · Admin & member-scoped Bearer tokens'}
           </div>
         </div>

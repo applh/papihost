@@ -1,8 +1,6 @@
-# PapiHost Public Document Root Apache Configuration
+# PapiHost Public Document Root (Minimal Front Controller)
 # Shared-hosting safe (IONOS, OVH, cPanel, Plesk, Hostinger, SiteGround).
-# Point your domain/subdomain DocumentRoot directly to this public/ directory.
 
-# Defense-in-depth: block dotfiles and accidental hidden uploads inside public/
 <FilesMatch "^\.">
   <IfModule mod_authz_core.c>
     Require all denied
@@ -20,30 +18,8 @@
   # Pass Authorization header through CGI/FastCGI/PHP-FPM
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
-  # Dynamic SEO bot referencing endpoints (honors SEO_INDEXING_ENABLED / config.php)
-  RewriteRule ^robots\.txt$ index.php?__seo=robots [L]
-  RewriteRule ^sitemap\.xml$ index.php?__seo=sitemap [L]
-
-  # Direct PHP MCP Streamable HTTP endpoint: /mcp -> mcp.php
-  RewriteRule ^mcp$ mcp.php [QSA,L]
-
-  # Optional clean API URL routing: /api/health -> api.php?action=health
+  # Route all requests to index.php
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteCond %{REQUEST_FILENAME} !-d
-  RewriteRule ^api/([a-zA-Z0-9._-]+)$ api.php?action=$1 [QSA,L]
+  RewriteRule ^ index.php [QSA,L]
 </IfModule>
-
-# Security headers
-<IfModule mod_headers.c>
-  Header always set X-Content-Type-Options "nosniff"
-  Header always set X-Frame-Options "SAMEORIGIN"
-  Header always set Referrer-Policy "strict-origin-when-cross-origin"
-</IfModule>
-
-<FilesMatch "^(api|mcp)\.php$">
-  <IfModule mod_headers.c>
-    Header always set X-Frame-Options "DENY"
-    Header always set Referrer-Policy "no-referrer"
-    Header always set Cache-Control "no-store, max-age=0"
-  </IfModule>
-</FilesMatch>

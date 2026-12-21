@@ -88,7 +88,7 @@ final class SeoControl
             exit;
         }
 
-        echo "User-agent: *\nAllow: /\nDisallow: /api.php\nDisallow: /api/\n\nSitemap: https://applh.com/sitemap.xml\n";
+        echo "User-agent: *\nAllow: /\nDisallow: /api.php\nDisallow: /api/\nDisallow: /mcp\n\nSitemap: https://applh.com/sitemap.xml\n";
         exit;
     }
 

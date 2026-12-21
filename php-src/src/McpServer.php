@@ -8,7 +8,7 @@ namespace PapiHost;
  *
  * Allows any standard MCP client (Gemini CLI, Claude Desktop, Cursor, VS Code,
  * MCP Inspector, custom agents) to connect directly to this shared PHP host at
- * https://<your-domain>/mcp (or /mcp.php) using Authorization: Bearer <MCP_TOKEN>.
+ * https://<your-domain>/mcp (or /index.php?__route=mcp) using Authorization: Bearer <MCP_TOKEN>.
  *
  * Enforces 3 authorization tiers strictly on initialize, tools/list, and tools/call:
  *   - root_admin: Full host control + granting/revoking member admin roles & admin MCP tokens.
@@ -77,6 +77,8 @@ final class McpServer
     public function handleHttpRequest(): never
     {
         header('X-Content-Type-Options: nosniff');
+        header('X-Frame-Options: DENY');
+        header('Referrer-Policy: no-referrer');
         header('Cache-Control: no-store, max-age=0');
 
         try {

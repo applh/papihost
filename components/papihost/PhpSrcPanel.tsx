@@ -14,7 +14,7 @@ interface PhpSrcPanelProps {
 
 export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelProps) {
   const defaultPath =
-    files.find((f) => f.path === 'public/api.php')?.path || files[0]?.path || 'public/api.php';
+    files.find((f) => f.path === 'public/index.php')?.path || files[0]?.path || 'public/index.php';
   const [selectedPath, setSelectedPath] = useState<string>(defaultPath);
   const [copiedFile, setCopiedFile] = useState(false);
 

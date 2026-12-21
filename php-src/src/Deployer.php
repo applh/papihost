@@ -28,11 +28,8 @@ final class Deployer
     private const ALLOWED_AGENT_EXACT_PATHS = [
         'bootstrap.php',
         'README.md',
-        'public/api.php',
         'public/index.php',
         'public/.htaccess',
-        'public/robots.txt',
-        'public/sitemap.xml',
         'config/config.example.php',
         'config/.htaccess',
         'storage/.htaccess',
@@ -892,12 +889,12 @@ final class Deployer
             ];
         }
 
-        // Write public/api.php last so the entry controller stays consistent
+        // Write public/index.php last so the front controller stays consistent
         usort($validated, static function (array $a, array $b): int {
-            if ($a['rel'] === 'public/api.php') {
+            if ($a['rel'] === 'public/index.php') {
                 return 1;
             }
-            if ($b['rel'] === 'public/api.php') {
+            if ($b['rel'] === 'public/index.php') {
                 return -1;
             }
             return strcmp((string) $a['rel'], (string) $b['rel']);
