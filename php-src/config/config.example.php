@@ -104,6 +104,21 @@ return [
         'allow_db_writes' => true,
     ],
 
+    // Full-project ZIP release upgrade limits and remote URL host allowlist
+    'deploy' => [
+        'max_zip_bytes' => 50 * 1024 * 1024,
+        'max_uncompressed_bytes' => 150 * 1024 * 1024,
+        'max_single_file_bytes' => 20 * 1024 * 1024,
+        'max_zip_files' => 3000,
+        'allowed_zip_hosts' => [
+            'github.com',
+            'codeload.github.com',
+            'objects.githubusercontent.com',
+            'release-assets.githubusercontent.com',
+            'gitlab.com',
+        ],
+    ],
+
     // SEO bot referencing switch (default false when SEO_INDEXING_ENABLED is unset or 0)
     'seo' => [
         'allow_bots' => false,

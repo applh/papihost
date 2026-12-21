@@ -107,7 +107,7 @@ export default function OverviewPanel({
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="text-xs font-medium text-slate-500">MCP Tools Exposed</div>
           <div className="mt-2 font-mono tabular-nums text-2xl font-semibold text-slate-900">
-            31
+            36
           </div>
           <div className="mt-1 text-xs text-slate-500">
             JSON-RPC 2.0 at /api/mcp

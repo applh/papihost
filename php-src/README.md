@@ -17,7 +17,7 @@ php-src/
 ├── src/                       # Core PSR-4 classes (outside public/)
 │   ├── Application.php        # Request kernel & action router
 │   ├── DatabaseManager.php    # Parameterized PDO inspector & query runner
-│   ├── Deployer.php           # Atomic multi-file deployment & rollback
+│   ├── Deployer.php           # Atomic bundle deploy, full-project ZIP upgrades & rollback
 │   ├── FileManager.php        # Confined file CRUD, atomic writes & search
 │   ├── MailService.php        # Outbound PHP mail() & optional SMTP relay with guardrails
 │   ├── MemberManager.php      # SQLite-backed member registry & quota management
@@ -37,7 +37,7 @@ php-src/
 ## Requirements
 
 - PHP 8.1 or newer
-- Standard extensions: `json`, `openssl`, `pdo_sqlite` (or `pdo_mysql`), and `zip` (`ZipArchive` for member ZIP virtual filesystems)
+- Standard extensions: `json`, `openssl`, `pdo_sqlite` (or `pdo_mysql`), and `zip` (`ZipArchive` for full-project ZIP upgrades and member virtual filesystems)
 - Apache (`public/.htaccess` included) or Nginx/LiteSpeed
 
 ## Quick Installation
@@ -65,5 +65,5 @@ For remote authenticated execution over HTTPS, send a signed request to `/api.ph
 - **HMAC-SHA256 Signed Requests**: Every API call is signed over `METHOD`, `action`, `timestamp`, `nonce`, and `sha256(body)`.
 - **Replay Protection**: Rejects timestamps older than 5 minutes and deduplicates nonces in `storage/data/nonces.json`.
 - **Strict Path Confinement**: Resolves canonical paths via `realpath()`, blocks directory traversal and sensitive filenames (`config.php`, `.env`, `.htpasswd`), and prevents access to PapiHost's own private directories even if `site_root` is a parent folder.
-- **Automatic Backups**: File edits and multi-file bundle deployments snapshot existing files into `storage/backups/` for one-click rollback.
+- **Automatic Backups**: File edits, multi-file bundles, and full-project ZIP upgrades snapshot existing files into `storage/backups/` for one-click rollback (including cleaning up newly created files on ZIP upgrade rollback).
 - **Read-Only & DB Write Guards**: Optional `read_only` and `allow_db_writes` flags protect production hosts.

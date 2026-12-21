@@ -37,6 +37,11 @@ const MCP_METHODS = [
   { id: 'tools/call', label: 'tools/call (papihost_list_hosts)', params: '{"name":"papihost_list_hosts","arguments":{}}' },
   { id: 'tools/call:php_src', label: 'tools/call (papihost_get_php_src)', params: '{"name":"papihost_get_php_src","arguments":{}}' },
   { id: 'tools/call:health', label: 'tools/call (papihost_host_health)', params: '{"name":"papihost_host_health","arguments":{}}' },
+  { id: 'tools/call:zip_upgrade', label: 'tools/call (papihost_upgrade_project_zip · dry_run)', params: '{"name":"papihost_upgrade_project_zip","arguments":{"version":"v2.0.0","mode":"replace","strip_root":true,"preserve_paths":["uploads",".well-known"],"maintenance_mode":true,"dry_run":true,"zip_base64":"<BASE64_ZIP>"}}' },
+  { id: 'tools/call:zip_url', label: 'tools/call (papihost_upgrade_project_from_url · dry_run)', params: '{"name":"papihost_upgrade_project_from_url","arguments":{"url":"https://github.com/owner/repo/archive/refs/tags/v2.0.0.zip","version":"v2.0.0","mode":"replace","strip_root":true,"maintenance_mode":true,"dry_run":true}}' },
+  { id: 'tools/call:zip_stage', label: 'tools/call (papihost_stage_zip_chunk)', params: '{"name":"papihost_stage_zip_chunk","arguments":{"chunk_index":0,"total_chunks":1,"chunk_base64":"<BASE64_CHUNK>"}}' },
+  { id: 'tools/call:releases', label: 'tools/call (papihost_list_releases)', params: '{"name":"papihost_list_releases","arguments":{"limit":20}}' },
+  { id: 'tools/call:agent_upgrade', label: 'tools/call (papihost_upgrade_agent · dry_run)', params: '{"name":"papihost_upgrade_agent","arguments":{"dry_run":true}}' },
   { id: 'tools/call:email_logs', label: 'tools/call (papihost_list_email_logs)', params: '{"name":"papihost_list_email_logs","arguments":{"limit":20}}' },
   { id: 'tools/call:send_email', label: 'tools/call (papihost_send_email)', params: '{"name":"papihost_send_email","arguments":{"to":"member@example.com","subject":"Hello from PapiHost MCP","text":"Sent via signed PHP host agent."}}' },
   { id: 'tools/call:members_list', label: 'tools/call (papihost_list_members)', params: '{"name":"papihost_list_members","arguments":{}}' },
@@ -305,7 +310,7 @@ ${JSON.stringify(
           <div className="text-xs font-medium text-slate-500">Live MCP Endpoint (JSON-RPC 2.0)</div>
           <div className="mt-1 font-mono text-sm text-slate-900 truncate">{mcpUrl}</div>
           <div className="mt-1 text-xs text-slate-500">
-            31 tools (hosts, files, deploy, DB, emails, members, SQLite &amp; ZIP workspaces) · 5 agent prompts · Admin &amp; member-scoped Bearer tokens
+            36 tools (hosts, files, ZIP &amp; URL releases, agent self-upgrade, DB, emails, members, SQLite &amp; ZIP workspaces) · 6 agent prompts · Admin &amp; member-scoped Bearer tokens
           </div>
         </div>
         <button

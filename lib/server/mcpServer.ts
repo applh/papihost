@@ -1,6 +1,6 @@
 import { listPublicHosts, recordActivity } from './hosts';
 import { callPhpAgent } from './phpClient';
-import { listPhpSrcFiles, readPhpSrcFile } from './phpSrc';
+import { buildAgentUpgradeFiles, listPhpSrcFiles, readPhpSrcFile } from './phpSrc';
 import type { McpTokenScope } from './security';
 
 export interface JsonRpcRequest {
@@ -146,6 +146,180 @@ export const MCP_TOOLS = [
             },
           },
         },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_stage_zip_chunk',
+    description:
+      'Stage a base64 chunk of a large release ZIP archive (up to 50 MB across up to 200 chunks) outside public/ before running papihost_upgrade_project_zip.',
+    inputSchema: {
+      type: 'object',
+      required: ['chunk_index', 'total_chunks', 'chunk_base64'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        upload_id: {
+          type: 'string',
+          description: 'Upload ID returned by chunk 0 (omit on chunk_index 0 to create a new staged upload).',
+        },
+        chunk_index: { type: 'integer', minimum: 0, description: 'Zero-based sequential chunk index.' },
+        total_chunks: { type: 'integer', minimum: 1, maximum: 200, description: 'Total number of chunks.' },
+        chunk_base64: { type: 'string', description: 'Base64-encoded bytes for this chunk.' },
+        sha256: {
+          type: 'string',
+          description: 'Optional expected SHA-256 hex digest verified once the final chunk completes.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_upgrade_project_zip',
+    description:
+      'Upload a ZIP archive (inline zip_base64 or staged upload_id) to upgrade the entire project codebase in site_root to a new version. Supports full replacement (pruning obsolete files) or merge mode, automatic single-root-folder stripping, preserved paths, dry-run diff preview, automatic full rollback snapshot, and OPcache reset.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        zip_base64: {
+          type: 'string',
+          description: 'Base64-encoded release ZIP archive (provide either zip_base64 or upload_id).',
+        },
+        upload_id: {
+          type: 'string',
+          description: 'Completed upload_id staged via papihost_stage_zip_chunk (alternative to zip_base64).',
+        },
+        version: { type: 'string', description: 'Optional release version tag (e.g. v2.0.0).' },
+        label: { type: 'string', description: 'Human-readable release description.' },
+        mode: {
+          type: 'string',
+          enum: ['replace', 'merge'],
+          description:
+            'replace (default): full upgrade that removes obsolete files outside preserve_paths; merge: extract/overwrite files without deleting existing files.',
+        },
+        strip_root: {
+          type: 'boolean',
+          description: 'Strip a single common top-level wrapper folder inside the ZIP (default true).',
+        },
+        preserve_paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Relative paths or folders inside site_root to keep untouched (e.g. ["uploads", ".well-known"]).',
+        },
+        dry_run: {
+          type: 'boolean',
+          description: 'Preview files to create, update, delete, and preserve without writing to disk (default false).',
+        },
+        maintenance_mode: {
+          type: 'boolean',
+          description: 'Write a temporary .maintenance flag in site_root while replacing files (default false).',
+        },
+        health_check_url: {
+          type: 'string',
+          description: 'Optional public HTTPS URL to smoke-test after upgrading.',
+        },
+        health_check_expected_status: {
+          type: 'integer',
+          minimum: 200,
+          maximum: 399,
+          description: 'Expected HTTP status code for health_check_url (default 200).',
+        },
+        auto_rollback: {
+          type: 'boolean',
+          description: 'Automatically roll back to the pre-upgrade snapshot if health_check_url fails (default true).',
+        },
+        clear_opcache: { type: 'boolean', description: 'Reset PHP OPcache after upgrade (default true).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_upgrade_project_from_url',
+    description:
+      'Download a release ZIP directly from an allowlisted HTTPS URL (e.g. GitHub Releases or GitLab) on the PHP host and upgrade the entire project in site_root with optional SHA-256 verification, dry-run diff, maintenance mode, and smoke-check auto-rollback.',
+    inputSchema: {
+      type: 'object',
+      required: ['url'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        url: {
+          type: 'string',
+          description: 'HTTPS release ZIP archive URL hosted on an allowlisted domain (e.g. github.com, gitlab.com).',
+        },
+        sha256: {
+          type: 'string',
+          description: 'Optional 64-character hex SHA-256 digest to verify the downloaded ZIP archive.',
+        },
+        version: { type: 'string', description: 'Optional release version tag (e.g. v2.1.0).' },
+        label: { type: 'string', description: 'Human-readable release description.' },
+        mode: {
+          type: 'string',
+          enum: ['replace', 'merge'],
+          description: 'replace (default) removes obsolete files outside preserve_paths; merge keeps unrelated files.',
+        },
+        strip_root: {
+          type: 'boolean',
+          description: 'Strip a single common top-level wrapper folder inside the ZIP (default true).',
+        },
+        preserve_paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Relative paths inside site_root to keep untouched (e.g. ["uploads", ".well-known"]).',
+        },
+        dry_run: {
+          type: 'boolean',
+          description: 'Download, verify, and preview diff without modifying disk (returns upload_id for commit).',
+        },
+        maintenance_mode: {
+          type: 'boolean',
+          description: 'Write a temporary .maintenance flag during file replacement (default false).',
+        },
+        health_check_url: {
+          type: 'string',
+          description: 'Optional public HTTPS URL to smoke-test after upgrading.',
+        },
+        health_check_expected_status: {
+          type: 'integer',
+          minimum: 200,
+          maximum: 399,
+          description: 'Expected HTTP status code for health_check_url (default 200).',
+        },
+        auto_rollback: {
+          type: 'boolean',
+          description: 'Automatically roll back to the pre-upgrade snapshot if health_check_url fails (default true).',
+        },
+        clear_opcache: { type: 'boolean', description: 'Reset PHP OPcache after upgrade (default true).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_list_releases',
+    description:
+      'List recent full-project ZIP upgrades, PHP agent upgrades, and rollbacks on a host along with the active deployed release.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Maximum entries to return (default 30).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_upgrade_agent',
+    description:
+      'Push the latest bundled php-src agent code from PapiHost to a registered shared host while strictly preserving config/config.php and storage/. Supports dry_run diffing and creates a rollback snapshot.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        dry_run: {
+          type: 'boolean',
+          description: 'Compare SHA-256 hashes against the remote PHP agent without modifying files (default false).',
+        },
+        clear_opcache: { type: 'boolean', description: 'Reset PHP OPcache after upgrading agent files (default true).' },
       },
       additionalProperties: false,
     },
@@ -604,6 +778,16 @@ export const MCP_PROMPTS = [
       { name: 'member_id', description: 'Member ID to inspect', required: true },
     ],
   },
+  {
+    name: 'upgrade-project-from-zip',
+    description:
+      'Safely upgrade an entire PHP project in site_root to a new version from a release ZIP archive with dry-run diffing and rollback safety.',
+    arguments: [
+      { name: 'host_id', description: 'Target PapiHost host ID', required: false },
+      { name: 'version', description: 'Target release version (e.g. v2.0.0)', required: true },
+      { name: 'preserve_paths', description: 'Comma-separated paths to preserve (e.g. uploads,media)', required: false },
+    ],
+  },
 ] as const;
 
 function resolveHostId(
@@ -983,6 +1167,72 @@ async function executeTool(
         files: Array.isArray(args.files) ? args.files : [],
       },
     },
+    papihost_stage_zip_chunk: {
+      action: 'deploy.zip.stage',
+      payload: {
+        upload_id: typeof args.upload_id === 'string' ? args.upload_id : '',
+        chunk_index: typeof args.chunk_index === 'number' ? args.chunk_index : -1,
+        total_chunks: typeof args.total_chunks === 'number' ? args.total_chunks : 0,
+        chunk_base64: typeof args.chunk_base64 === 'string' ? args.chunk_base64 : '',
+        sha256: typeof args.sha256 === 'string' ? args.sha256 : '',
+      },
+    },
+    papihost_upgrade_project_zip: {
+      action: 'deploy.zip',
+      payload: {
+        zip_base64: typeof args.zip_base64 === 'string' ? args.zip_base64 : '',
+        upload_id: typeof args.upload_id === 'string' ? args.upload_id : '',
+        version: typeof args.version === 'string' ? args.version : '',
+        label: typeof args.label === 'string' ? args.label : '',
+        mode: args.mode === 'merge' ? 'merge' : 'replace',
+        strip_root: args.strip_root !== false,
+        preserve_paths: Array.isArray(args.preserve_paths) ? args.preserve_paths : [],
+        dry_run: Boolean(args.dry_run),
+        maintenance_mode: Boolean(args.maintenance_mode),
+        health_check_url: typeof args.health_check_url === 'string' ? args.health_check_url : '',
+        health_check_expected_status:
+          typeof args.health_check_expected_status === 'number'
+            ? args.health_check_expected_status
+            : 200,
+        auto_rollback: args.auto_rollback !== false,
+        clear_opcache: args.clear_opcache !== false,
+      },
+    },
+    papihost_upgrade_project_from_url: {
+      action: 'deploy.zip.url',
+      payload: {
+        url: typeof args.url === 'string' ? args.url : '',
+        sha256: typeof args.sha256 === 'string' ? args.sha256 : '',
+        version: typeof args.version === 'string' ? args.version : '',
+        label: typeof args.label === 'string' ? args.label : '',
+        mode: args.mode === 'merge' ? 'merge' : 'replace',
+        strip_root: args.strip_root !== false,
+        preserve_paths: Array.isArray(args.preserve_paths) ? args.preserve_paths : [],
+        dry_run: Boolean(args.dry_run),
+        maintenance_mode: Boolean(args.maintenance_mode),
+        health_check_url: typeof args.health_check_url === 'string' ? args.health_check_url : '',
+        health_check_expected_status:
+          typeof args.health_check_expected_status === 'number'
+            ? args.health_check_expected_status
+            : 200,
+        auto_rollback: args.auto_rollback !== false,
+        clear_opcache: args.clear_opcache !== false,
+      },
+    },
+    papihost_list_releases: {
+      action: 'deploy.releases',
+      payload: {
+        limit: typeof args.limit === 'number' ? args.limit : 30,
+      },
+    },
+    papihost_upgrade_agent: {
+      action: 'agent.upgrade',
+      payload: {
+        files: buildAgentUpgradeFiles(),
+        dry_run: Boolean(args.dry_run),
+        clear_opcache: args.clear_opcache !== false,
+      },
+    },
     papihost_list_backups: { action: 'backups.list', payload: {} },
     papihost_rollback_backup: {
       action: 'backups.rollback',
@@ -1284,6 +1534,27 @@ export async function handleMcpJsonRpc(
                 content: {
                   type: 'text',
                   text: `Call papihost_workspace_status, papihost_workspace_db_list, and papihost_workspace_vfs_list for member "${targetMember}"${hostHint}. Summarize storage quota utilization, named SQLite databases, and virtual files stored in workspace.zip.`,
+                },
+              },
+            ],
+          },
+        };
+      }
+
+      if (promptName === 'upgrade-project-from-zip' && scope.kind === 'admin') {
+        const version = promptArgs.version || 'vNext';
+        const preserve = promptArgs.preserve_paths || 'uploads';
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: 'Full-project ZIP version upgrade with dry-run preview and rollback safety.',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Verify host health${hostHint} via papihost_host_health (confirm zip extension is loaded and host is writable). Stage large archives in chunks via papihost_stage_zip_chunk or pass zip_base64 directly to papihost_upgrade_project_zip with dry_run: true, mode: "replace", version: "${version}", and preserve_paths: ["${preserve}"]. Review the diff (to_create, to_update, to_delete, skipped_protected), then run papihost_upgrade_project_zip with dry_run: false. Save the returned snapshot_id so you can run papihost_rollback_backup immediately if post-upgrade checks fail.`,
                 },
               },
             ],

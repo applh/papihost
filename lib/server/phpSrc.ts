@@ -91,6 +91,31 @@ export function readPhpSrcFile(relPath: string): PhpSrcFileInfo | null {
   };
 }
 
+/**
+ * Returns the canonical php-src runtime files eligible for remote PHP agent self-upgrade.
+ * Explicitly excludes config/config.php and any runtime data under storage/.
+ */
+export function buildAgentUpgradeFiles(): Array<{
+  path: string;
+  content: string;
+  encoding: 'utf-8';
+  sha256: string;
+}> {
+  return listPhpSrcFiles()
+    .filter((file) => {
+      const p = file.path;
+      if (p === 'config/config.php') return false;
+      if (p.startsWith('storage/') && p !== 'storage/.htaccess') return false;
+      return true;
+    })
+    .map((file) => ({
+      path: file.path,
+      content: file.content,
+      encoding: 'utf-8' as const,
+      sha256: file.sha256,
+    }));
+}
+
 function escapePhpSingleQuote(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
@@ -171,6 +196,19 @@ return [
         'max_single_file_bytes' => 5 * 1024 * 1024,
         'max_import_zip_bytes' => 20 * 1024 * 1024,
         'allow_db_writes' => true,
+    ],
+    'deploy' => [
+        'max_zip_bytes' => 50 * 1024 * 1024,
+        'max_uncompressed_bytes' => 150 * 1024 * 1024,
+        'max_single_file_bytes' => 20 * 1024 * 1024,
+        'max_zip_files' => 3000,
+        'allowed_zip_hosts' => [
+            'github.com',
+            'codeload.github.com',
+            'objects.githubusercontent.com',
+            'release-assets.githubusercontent.com',
+            'gitlab.com',
+        ],
     ],
     'seo' => [
         'allow_bots' => ${options.seoIndexing ? 'true' : 'false'},

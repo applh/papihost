@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import {
   Activity,
+  ArrowUpCircle,
   FolderCode,
   Lock,
   Plus,
@@ -13,6 +14,29 @@ import {
 } from 'lucide-react';
 import type { HostHealthData, HostItem, NavSection } from './types';
 import { formatBytes, formatShortTime, generateRandomHex } from './types';
+
+interface AgentUpgradeResult {
+  hostId: string;
+  hostName: string;
+  ok: boolean;
+  dryRun: boolean;
+  error?: string;
+  data?: {
+    up_to_date?: boolean;
+    snapshot_id?: string;
+    updated_count?: number;
+    created_count?: number;
+    to_update_count?: number;
+    to_create_count?: number;
+    unchanged_count?: number;
+    updated_files?: string[];
+    created_files?: string[];
+    to_update?: string[];
+    to_create?: string[];
+    opcache_cleared?: boolean;
+    config_preserved?: boolean;
+  };
+}
 
 interface HostsPanelProps {
   token: string;
@@ -39,6 +63,8 @@ export default function HostsPanel({
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [testingHostId, setTestingHostId] = useState<string | null>(null);
+  const [upgradingHostId, setUpgradingHostId] = useState<string | null>(null);
+  const [agentUpgradeResult, setAgentUpgradeResult] = useState<AgentUpgradeResult | null>(null);
   const [healthResult, setHealthResult] = useState<{
     hostId: string;
     hostName: string;
@@ -128,6 +154,40 @@ export default function HostsPanel({
     }
   }
 
+  async function handleUpgradeAgent(host: HostItem, dryRun: boolean) {
+    setUpgradingHostId(host.id);
+    try {
+      const res = await fetch(`/api/hosts/${encodeURIComponent(host.id)}/upgrade-agent`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ dry_run: dryRun, clear_opcache: true }),
+      });
+      const data = await res.json();
+      setAgentUpgradeResult({
+        hostId: host.id,
+        hostName: host.name,
+        ok: Boolean(data.ok),
+        dryRun,
+        error: data.error,
+        data: data.data as AgentUpgradeResult['data'],
+      });
+      await onRefresh();
+    } catch {
+      setAgentUpgradeResult({
+        hostId: host.id,
+        hostName: host.name,
+        ok: false,
+        dryRun,
+        error: 'Network error while contacting PHP agent upgrade endpoint.',
+      });
+    } finally {
+      setUpgradingHostId(null);
+    }
+  }
+
   async function handleToggleReadOnly(host: HostItem) {
     if (host.source === 'env') return;
     await fetch(`/api/hosts/${encodeURIComponent(host.id)}`, {
@@ -149,6 +209,9 @@ export default function HostsPanel({
     });
     if (healthResult?.hostId === host.id) {
       setHealthResult(null);
+    }
+    if (agentUpgradeResult?.hostId === host.id) {
+      setAgentUpgradeResult(null);
     }
     await onRefresh();
   }
@@ -396,6 +459,20 @@ export default function HostsPanel({
                         </button>
                         <button
                           type="button"
+                          disabled={host.readOnly || upgradingHostId === host.id}
+                          title={
+                            host.readOnly
+                              ? 'Disable read-only guard to upgrade the PHP agent'
+                              : 'Compare and upgrade php-src runtime files on this host'
+                          }
+                          onClick={() => void handleUpgradeAgent(host, true)}
+                          className="h-8 px-3 bg-white hover:bg-slate-50 disabled:opacity-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5"
+                        >
+                          <ArrowUpCircle className="w-3.5 h-3.5" />
+                          <span>{upgradingHostId === host.id ? 'Checking...' : 'Upgrade Agent'}</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => onSelectHostAndNavigate(host.id, 'files')}
                           className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5"
                         >
@@ -435,6 +512,133 @@ export default function HostsPanel({
           </div>
         )}
       </section>
+
+      {/* Self-Upgrade PHP Agent Diagnostic Output */}
+      {agentUpgradeResult && (
+        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-900">
+                PHP Agent Self-Upgrade — {agentUpgradeResult.hostName}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {agentUpgradeResult.dryRun
+                  ? 'Dry-run SHA-256 diff against bundled php-src runtime (config/config.php and storage/ are always preserved).'
+                  : 'Remote php-src runtime upgrade result.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {agentUpgradeResult.ok &&
+                agentUpgradeResult.dryRun &&
+                !agentUpgradeResult.data?.up_to_date && (() => {
+                  const targetHost = hosts.find((h) => h.id === agentUpgradeResult.hostId);
+                  if (!targetHost || targetHost.readOnly) return null;
+                  return (
+                    <button
+                      type="button"
+                      disabled={upgradingHostId === targetHost.id}
+                      onClick={() => void handleUpgradeAgent(targetHost, false)}
+                      className="h-8 px-3.5 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <ArrowUpCircle className="w-3.5 h-3.5" />
+                      <span>
+                        {upgradingHostId === targetHost.id
+                          ? 'Upgrading...'
+                          : 'Apply Agent Upgrade'}
+                      </span>
+                    </button>
+                  );
+                })()}
+              <button
+                type="button"
+                onClick={() => setAgentUpgradeResult(null)}
+                className="h-8 px-2.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+
+          {!agentUpgradeResult.ok ? (
+            <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
+              {agentUpgradeResult.error || 'Agent upgrade failed.'}
+            </p>
+          ) : agentUpgradeResult.data?.up_to_date ? (
+            <p className="text-xs text-green-800 bg-green-50 border border-green-200 rounded-lg px-4 py-3">
+              Remote PHP agent is already up to date ({agentUpgradeResult.data.unchanged_count ?? 0} runtime files match canonical SHA-256 digests).
+            </p>
+          ) : (
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <div className="text-[11px] text-slate-500">
+                    {agentUpgradeResult.dryRun ? 'To Update' : 'Updated'}
+                  </div>
+                  <div className="mt-1 font-mono text-base font-semibold text-blue-700 tabular-nums">
+                    {agentUpgradeResult.dryRun
+                      ? agentUpgradeResult.data?.to_update_count ?? 0
+                      : agentUpgradeResult.data?.updated_count ?? 0}
+                  </div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <div className="text-[11px] text-slate-500">
+                    {agentUpgradeResult.dryRun ? 'To Create' : 'Created'}
+                  </div>
+                  <div className="mt-1 font-mono text-base font-semibold text-green-700 tabular-nums">
+                    {agentUpgradeResult.dryRun
+                      ? agentUpgradeResult.data?.to_create_count ?? 0
+                      : agentUpgradeResult.data?.created_count ?? 0}
+                  </div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <div className="text-[11px] text-slate-500">Unchanged</div>
+                  <div className="mt-1 font-mono text-base font-semibold text-slate-700 tabular-nums">
+                    {agentUpgradeResult.data?.unchanged_count ?? 0}
+                  </div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <div className="text-[11px] text-slate-500">Rollback Snapshot</div>
+                  <div className="mt-1 font-mono text-xs font-medium text-slate-900 truncate">
+                    {agentUpgradeResult.data?.snapshot_id || 'Dry run'}
+                  </div>
+                </div>
+              </div>
+
+              {((agentUpgradeResult.dryRun
+                ? agentUpgradeResult.data?.to_update
+                : agentUpgradeResult.data?.updated_files) ||
+                []).length > 0 && (
+                <div className="font-mono text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <div className="font-sans text-xs font-medium text-slate-800 mb-1">
+                    {agentUpgradeResult.dryRun ? 'Files to update:' : 'Updated files:'}
+                  </div>
+                  {(
+                    (agentUpgradeResult.dryRun
+                      ? agentUpgradeResult.data?.to_update
+                      : agentUpgradeResult.data?.updated_files) || []
+                  ).join(', ')}
+                </div>
+              )}
+
+              {((agentUpgradeResult.dryRun
+                ? agentUpgradeResult.data?.to_create
+                : agentUpgradeResult.data?.created_files) ||
+                []).length > 0 && (
+                <div className="font-mono text-[11px] text-green-800 bg-green-50 border border-green-200 rounded-lg p-3">
+                  <div className="font-sans text-xs font-medium text-green-900 mb-1">
+                    {agentUpgradeResult.dryRun ? 'New runtime files:' : 'Created runtime files:'}
+                  </div>
+                  {(
+                    (agentUpgradeResult.dryRun
+                      ? agentUpgradeResult.data?.to_create
+                      : agentUpgradeResult.data?.created_files) || []
+                  ).join(', ')}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Live Health Probe Diagnostic Output */}
       {healthResult && (

@@ -16,6 +16,11 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'files.mkdir',
   'files.search',
   'deploy.bundle',
+  'deploy.zip.stage',
+  'deploy.zip',
+  'deploy.zip.url',
+  'deploy.releases',
+  'agent.upgrade',
   'backups.list',
   'backups.rollback',
   'db.tables',
@@ -50,6 +55,10 @@ const WRITE_ACTIONS = new Set([
   'files.delete',
   'files.mkdir',
   'deploy.bundle',
+  'deploy.zip.stage',
+  'deploy.zip',
+  'deploy.zip.url',
+  'agent.upgrade',
   'backups.rollback',
   'cron.run',
   'members.create',
@@ -130,7 +139,14 @@ export async function callPhpAgentByCredentials(
 
   const startedAt = Date.now();
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const isLongRunning =
+    action === 'deploy.zip' ||
+    action === 'deploy.zip.stage' ||
+    action === 'deploy.zip.url' ||
+    action === 'agent.upgrade' ||
+    action === 'backups.rollback';
+  const timeoutMs = isLongRunning ? 60000 : 15000;
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(targetUrl, {
@@ -190,7 +206,7 @@ export async function callPhpAgentByCredentials(
     const latencyMs = Date.now() - startedAt;
     const message =
       err instanceof Error && err.name === 'AbortError'
-        ? 'Request timed out after 15 seconds.'
+        ? `Request timed out after ${Math.round(timeoutMs / 1000)} seconds.`
         : err instanceof Error
           ? err.message
           : 'Unknown connection error.';

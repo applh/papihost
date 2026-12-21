@@ -128,6 +128,16 @@ final class Application
                 (bool) ($body['clear_opcache'] ?? true)
             ),
 
+            'deploy.zip.stage' => $deployer->stageZipChunk($body),
+
+            'deploy.zip' => $deployer->deployZip($body),
+
+            'deploy.zip.url' => $deployer->deployZipFromUrl($body),
+
+            'deploy.releases' => $deployer->listReleases((int) ($body['limit'] ?? $_GET['limit'] ?? 30)),
+
+            'agent.upgrade' => $deployer->upgradeAgent($body),
+
             'backups.list' => ['backups' => $deployer->listBackups()],
 
             'backups.rollback' => $deployer->rollback((string) ($body['snapshot_id'] ?? '')),

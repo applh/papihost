@@ -22,9 +22,9 @@ const MEMBER_SCOPE_WITH_EMAIL: McpTokenScope = {
   allowEmail: true,
 };
 
-test('admin scope lists all 31 MCP tools, 5 prompts, and host/php-src resources', async () => {
-  assert.equal(MCP_TOOLS.length, 31);
-  assert.equal(MCP_PROMPTS.length, 5);
+test('admin scope lists all 36 MCP tools, 6 prompts, and host/php-src resources', async () => {
+  assert.equal(MCP_TOOLS.length, 36);
+  assert.equal(MCP_PROMPTS.length, 6);
 
   const toolsRes = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 1, method: 'tools/list' },
@@ -33,10 +33,15 @@ test('admin scope lists all 31 MCP tools, 5 prompts, and host/php-src resources'
   );
   assert.ok(toolsRes && !toolsRes.error);
   const tools = (toolsRes.result as { tools: Array<{ name: string }> }).tools;
-  assert.equal(tools.length, 31);
+  assert.equal(tools.length, 36);
 
   const toolNames = new Set(tools.map((t) => t.name));
   for (const required of [
+    'papihost_stage_zip_chunk',
+    'papihost_upgrade_project_zip',
+    'papihost_upgrade_project_from_url',
+    'papihost_list_releases',
+    'papihost_upgrade_agent',
     'papihost_send_email',
     'papihost_list_email_logs',
     'papihost_list_members',
@@ -66,7 +71,8 @@ test('admin scope lists all 31 MCP tools, 5 prompts, and host/php-src resources'
   );
   assert.ok(promptsRes && !promptsRes.error);
   const prompts = (promptsRes.result as { prompts: Array<{ name: string }> }).prompts;
-  assert.equal(prompts.length, 5);
+  assert.equal(prompts.length, 6);
+  assert.ok(prompts.some((p) => p.name === 'upgrade-project-from-zip'));
 
   const resourcesRes = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 3, method: 'resources/list' },
@@ -146,6 +152,66 @@ test('member scope blocks forbidden tools, cross-host access, and cross-member a
   };
   assert.equal(deniedAdminResult.isError, true);
   assert.match(deniedAdminResult.content[0].text, /Access denied/i);
+
+  const deniedZipUpgrade = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 201,
+      method: 'tools/call',
+      params: {
+        name: 'papihost_upgrade_project_zip',
+        arguments: { zip_base64: 'UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==', dry_run: true },
+      },
+    },
+    'test-member',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  const deniedZipResult = deniedZipUpgrade?.result as {
+    isError?: boolean;
+    content: Array<{ text: string }>;
+  };
+  assert.equal(deniedZipResult.isError, true);
+  assert.match(deniedZipResult.content[0].text, /Access denied/i);
+
+  const deniedUrlUpgrade = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 202,
+      method: 'tools/call',
+      params: {
+        name: 'papihost_upgrade_project_from_url',
+        arguments: { url: 'https://github.com/org/repo/archive/refs/tags/v2.0.0.zip', dry_run: true },
+      },
+    },
+    'test-member',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  const deniedUrlResult = deniedUrlUpgrade?.result as {
+    isError?: boolean;
+    content: Array<{ text: string }>;
+  };
+  assert.equal(deniedUrlResult.isError, true);
+  assert.match(deniedUrlResult.content[0].text, /Access denied/i);
+
+  const deniedAgentUpgrade = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 203,
+      method: 'tools/call',
+      params: {
+        name: 'papihost_upgrade_agent',
+        arguments: { dry_run: true },
+      },
+    },
+    'test-member',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  const deniedAgentResult = deniedAgentUpgrade?.result as {
+    isError?: boolean;
+    content: Array<{ text: string }>;
+  };
+  assert.equal(deniedAgentResult.isError, true);
+  assert.match(deniedAgentResult.content[0].text, /Access denied/i);
 
   const deniedEmailTool = await handleMcpJsonRpc(
     {

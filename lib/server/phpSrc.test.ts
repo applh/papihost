@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import {
+  buildAgentUpgradeFiles,
   buildPhpSrcZip,
   classifyPhpSrcExposure,
   generateConfigPhpContent,
@@ -117,6 +118,8 @@ test('generateConfigPhpContent outputs private storage paths, contact routing de
   assert.ok(isolated.includes("'allow_bots' => false,"));
   assert.ok(isolated.includes("'rate_limit_per_hour' => 30,"));
   assert.ok(isolated.includes("'default_quota_bytes' => 25 * 1024 * 1024,"));
+  assert.ok(isolated.includes("'allowed_zip_hosts' =>"));
+  assert.ok(isolated.includes("'github.com'"));
 
   const customContact = generateConfigPhpContent({
     apiKey: 'pk_test1234',
@@ -184,4 +187,21 @@ test('buildPhpSrcZip places generated config.php strictly inside config/ outside
   const zipWithoutConfigBuf = await buildPhpSrcZip();
   const zipWithoutConfig = await JSZip.loadAsync(zipWithoutConfigBuf);
   assert.equal(Boolean(zipWithoutConfig.file('papihost-php/config/config.php')), false);
+});
+
+test('buildAgentUpgradeFiles includes canonical runtime files with sha256 and never overwrites config.php or storage data', () => {
+  const files = buildAgentUpgradeFiles();
+  const paths = new Set(files.map((f) => f.path));
+
+  assert.ok(paths.has('bootstrap.php'));
+  assert.ok(paths.has('public/api.php'));
+  assert.ok(paths.has('src/Deployer.php'));
+  assert.ok(paths.has('src/Application.php'));
+  assert.equal(paths.has('config/config.php'), false);
+  for (const file of files) {
+    assert.equal(file.path.startsWith('storage/data/'), false);
+    assert.equal(file.path.startsWith('storage/backups/'), false);
+    assert.equal(file.path.startsWith('storage/workspaces/'), false);
+    assert.match(file.sha256, /^[a-f0-9]{64}$/);
+  }
 });
