@@ -13,23 +13,37 @@ import {
 import type { HostItem, McpTokenItem } from './types';
 import { formatShortTime } from './types';
 
+interface McpTokenDraft {
+  hostId: string;
+  memberId: string;
+  label: string;
+}
+
 interface McpAgentsPanelProps {
   token: string;
   hosts: HostItem[];
   mcpTokens: McpTokenItem[];
   envMcpActive: boolean;
+  initialTokenDraft?: McpTokenDraft | null;
+  onClearTokenDraft?: () => void;
   onRefreshTokens: () => Promise<void>;
 }
 
 const MCP_METHODS = [
-  { id: 'initialize', label: 'initialize', params: '{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"papihost-inspector","version":"1.0.0"}}' },
+  { id: 'initialize', label: 'initialize', params: '{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"papihost-inspector","version":"1.1.0"}}' },
   { id: 'tools/list', label: 'tools/list', params: '{}' },
   { id: 'resources/list', label: 'resources/list', params: '{}' },
   { id: 'prompts/list', label: 'prompts/list', params: '{}' },
   { id: 'tools/call', label: 'tools/call (papihost_list_hosts)', params: '{"name":"papihost_list_hosts","arguments":{}}' },
   { id: 'tools/call:php_src', label: 'tools/call (papihost_get_php_src)', params: '{"name":"papihost_get_php_src","arguments":{}}' },
   { id: 'tools/call:health', label: 'tools/call (papihost_host_health)', params: '{"name":"papihost_host_health","arguments":{}}' },
-  { id: 'tools/call:files', label: 'tools/call (papihost_list_files)', params: '{"name":"papihost_list_files","arguments":{"path":"","recursive":false}}' },
+  { id: 'tools/call:email_logs', label: 'tools/call (papihost_list_email_logs)', params: '{"name":"papihost_list_email_logs","arguments":{"limit":20}}' },
+  { id: 'tools/call:send_email', label: 'tools/call (papihost_send_email)', params: '{"name":"papihost_send_email","arguments":{"to":"member@example.com","subject":"Hello from PapiHost MCP","text":"Sent via signed PHP host agent."}}' },
+  { id: 'tools/call:members_list', label: 'tools/call (papihost_list_members)', params: '{"name":"papihost_list_members","arguments":{}}' },
+  { id: 'tools/call:members_create', label: 'tools/call (papihost_create_member)', params: '{"name":"papihost_create_member","arguments":{"name":"Ada Lovelace","email":"ada@example.com","quota_mb":25}}' },
+  { id: 'tools/call:ws_status', label: 'tools/call (papihost_workspace_status)', params: '{"name":"papihost_workspace_status","arguments":{"member_id":"ada-dev"}}' },
+  { id: 'tools/call:ws_db', label: 'tools/call (papihost_workspace_db_query)', params: '{"name":"papihost_workspace_db_query","arguments":{"member_id":"ada-dev","db_name":"main","mode":"tables"}}' },
+  { id: 'tools/call:ws_vfs', label: 'tools/call (papihost_workspace_vfs_list)', params: '{"name":"papihost_workspace_vfs_list","arguments":{"member_id":"ada-dev"}}' },
 ] as const;
 
 export default function McpAgentsPanel({
@@ -37,16 +51,30 @@ export default function McpAgentsPanel({
   hosts,
   mcpTokens,
   envMcpActive,
+  initialTokenDraft,
+  onClearTokenDraft,
   onRefreshTokens,
 }: McpAgentsPanelProps) {
   const [clientTab, setClientTab] = useState<'aistudio' | 'mcp-json' | 'gemini-cli' | 'curl'>(
     'aistudio'
   );
-  const [newTokenLabel, setNewTokenLabel] = useState('Google AI Studio Agent');
+  const [newTokenLabel, setNewTokenLabel] = useState(
+    initialTokenDraft?.label || 'Google AI Studio Agent'
+  );
+  const [tokenScopeKind, setTokenScopeKind] = useState<'admin' | 'member'>(
+    initialTokenDraft ? 'member' : 'admin'
+  );
+  const [scopeHostId, setScopeHostId] = useState<string>(
+    initialTokenDraft?.hostId || hosts[0]?.id || ''
+  );
+  const [scopeMemberId, setScopeMemberId] = useState<string>(initialTokenDraft?.memberId || '');
+  const [scopeAllowEmail, setScopeAllowEmail] = useState<boolean>(false);
   const [creatingToken, setCreatingToken] = useState(false);
   const [newlyCreatedToken, setNewlyCreatedToken] = useState<string | null>(null);
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const effectiveScopeHostId = scopeHostId || hosts[0]?.id || '';
 
   // Live MCP Inspector state
   const [selectedPreset, setSelectedPreset] = useState<string>('tools/list');
@@ -93,11 +121,12 @@ export async function callPapiHostTool(toolName: string, args: Record<string, un
   return res.json();
 }
 
-// Example: deploy updated PHP files atomically to shared hosting
-// await callPapiHostTool("papihost_deploy_bundle", {
+// Example: write a file into a member's ZIP virtual filesystem
+// await callPapiHostTool("papihost_workspace_vfs_write", {
 //   host_id: "${firstHostId}",
-//   label: "AI Studio release",
-//   files: [{ path: "index.php", content: "<?php echo 'Hello from AI Studio'; ?>" }]
+//   member_id: "ada-dev",
+//   path: "notes/hello.md",
+//   content: "# Hello from MCP"
 // });`,
 
       'mcp-json': JSON.stringify(
@@ -155,13 +184,28 @@ ${JSON.stringify(
     setTokenError(null);
     setCreatingToken(true);
     try {
+      const scope =
+        tokenScopeKind === 'member'
+          ? {
+              kind: 'member' as const,
+              hostId: effectiveScopeHostId,
+              memberId: scopeMemberId.trim().toLowerCase(),
+              allowEmail: scopeAllowEmail,
+            }
+          : { kind: 'admin' as const };
+
+      if (scope.kind === 'member' && (!scope.hostId || !scope.memberId)) {
+        setTokenError('Select a host and enter the member ID for a member-scoped token.');
+        return;
+      }
+
       const res = await fetch('/api/mcp-tokens', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ label: newTokenLabel }),
+        body: JSON.stringify({ label: newTokenLabel, scope }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
@@ -170,6 +214,10 @@ ${JSON.stringify(
       }
       setNewlyCreatedToken(data.token.token);
       setNewTokenLabel('');
+      if (tokenScopeKind === 'member') {
+        setScopeMemberId('');
+      }
+      onClearTokenDraft?.();
       await onRefreshTokens();
     } catch {
       setTokenError('Network error while creating token.');
@@ -236,6 +284,10 @@ ${JSON.stringify(
     }
   }
 
+  function hostNameForId(hostId: string): string {
+    return hosts.find((h) => h.id === hostId)?.name || hostId;
+  }
+
   return (
     <div className="space-y-6">
       <div>
@@ -243,7 +295,7 @@ ${JSON.stringify(
           MCP Server &amp; AI Agent Connections
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Streamable HTTP Model Context Protocol server (<span className="font-mono text-xs">2025-03-26</span>) ready for Google AI Studio Build, Gemini CLI, Cursor, and Claude Desktop.
+          Streamable HTTP Model Context Protocol server (<span className="font-mono text-xs">2025-03-26</span>) with admin and per-member workspace token scoping.
         </p>
       </div>
 
@@ -253,7 +305,7 @@ ${JSON.stringify(
           <div className="text-xs font-medium text-slate-500">Live MCP Endpoint (JSON-RPC 2.0)</div>
           <div className="mt-1 font-mono text-sm text-slate-900 truncate">{mcpUrl}</div>
           <div className="mt-1 text-xs text-slate-500">
-            13 tools · php-src &amp; host resources · 3 agent prompts · Bearer authentication required
+            31 tools (hosts, files, deploy, DB, emails, members, SQLite &amp; ZIP workspaces) · 5 agent prompts · Admin &amp; member-scoped Bearer tokens
           </div>
         </div>
         <button
@@ -272,29 +324,106 @@ ${JSON.stringify(
 
       {/* Token Management + Agent Integration Configs */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <section className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-5">
-          <div className="flex items-center gap-2 pb-3 border-b border-slate-200">
-            <KeyRound className="w-4 h-4 text-blue-600" />
-            <h2 className="font-display text-sm font-semibold text-slate-900">MCP Bearer Tokens</h2>
+        <section className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-blue-600" />
+              <h2 className="font-display text-sm font-semibold text-slate-900">MCP Bearer Tokens</h2>
+            </div>
+            <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md">
+              <button
+                type="button"
+                onClick={() => setTokenScopeKind('admin')}
+                className={`px-2 py-1 text-[11px] font-medium rounded whitespace-nowrap ${
+                  tokenScopeKind === 'admin' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                Admin
+              </button>
+              <button
+                type="button"
+                onClick={() => setTokenScopeKind('member')}
+                className={`px-2 py-1 text-[11px] font-medium rounded whitespace-nowrap ${
+                  tokenScopeKind === 'member' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                Member Scope
+              </button>
+            </div>
           </div>
 
-          <form onSubmit={handleCreateToken} className="flex items-center gap-2">
-            <input
-              type="text"
-              required
-              value={newTokenLabel}
-              onChange={(e) => setNewTokenLabel(e.target.value)}
-              placeholder="Agent label (e.g. AI Studio Build)"
-              className="flex-1 h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
-            />
-            <button
-              type="submit"
-              disabled={creatingToken}
-              className="h-9 px-3.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Issue Token</span>
-            </button>
+          <form onSubmit={handleCreateToken} className="space-y-3">
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                required
+                value={newTokenLabel}
+                onChange={(e) => setNewTokenLabel(e.target.value)}
+                placeholder={
+                  tokenScopeKind === 'member'
+                    ? 'Token label (e.g. Ada Workspace Agent)'
+                    : 'Agent label (e.g. AI Studio Build)'
+                }
+                className="flex-1 h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+              <button
+                type="submit"
+                disabled={creatingToken}
+                className="h-9 px-3.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Issue Token</span>
+              </button>
+            </div>
+
+            {tokenScopeKind === 'member' && (
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Pinned Host
+                    </label>
+                    <select
+                      value={effectiveScopeHostId}
+                      onChange={(e) => setScopeHostId(e.target.value)}
+                      className="w-full h-8 px-2 text-xs bg-white border border-slate-300 rounded-md"
+                    >
+                      {hosts.length === 0 ? (
+                        <option value="">No hosts registered</option>
+                      ) : (
+                        hosts.map((h) => (
+                          <option key={h.id} value={h.id}>
+                            {h.name}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Pinned Member ID
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={scopeMemberId}
+                      onChange={(e) => setScopeMemberId(e.target.value)}
+                      placeholder="ada-dev"
+                      className="w-full h-8 px-2.5 font-mono text-xs bg-white border border-slate-300 rounded-md"
+                    />
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={scopeAllowEmail}
+                    onChange={(e) => setScopeAllowEmail(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Allow <span className="font-mono">papihost_send_email</span> for this member token</span>
+                </label>
+              </div>
+            )}
           </form>
 
           {tokenError && (
@@ -330,7 +459,7 @@ ${JSON.stringify(
                   <div className="font-medium text-slate-900">
                     Environment MCP Token (<span className="font-mono">PAPIHOST_CONFIG</span>)
                   </div>
-                  <div className="text-slate-500">Configured via server secrets</div>
+                  <div className="text-slate-500">Admin scope · Configured via server secrets</div>
                 </div>
                 <span className="font-mono text-green-700">Active</span>
               </div>
@@ -338,16 +467,20 @@ ${JSON.stringify(
 
             {mcpTokens.length === 0 && !envMcpActive ? (
               <div className="py-6 text-center text-slate-500">
-                No MCP tokens issued yet. Create one above or set{' '}
-                <span className="font-mono">PAPIHOST_CONFIG</span> in environment secrets.
+                No MCP tokens issued yet. Create an Admin or Member-scoped token above.
               </div>
             ) : (
               mcpTokens.map((t) => (
                 <div key={t.id} className="py-2.5 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="font-medium text-slate-900 truncate">{t.label}</div>
-                    <div className="font-mono text-slate-500">
+                    <div className="font-mono text-slate-500 truncate">
                       {t.prefix} · Created {formatShortTime(t.createdAt)}
+                    </div>
+                    <div className="text-[11px] text-slate-600 mt-0.5 truncate">
+                      {t.scope?.kind === 'member'
+                        ? `Member scope: ${t.scope.memberId} @ ${hostNameForId(t.scope.hostId)}${t.scope.allowEmail ? ' · email enabled' : ' · workspace only'}`
+                        : 'Admin scope · All hosts & tools'}
                     </div>
                   </div>
                   <button

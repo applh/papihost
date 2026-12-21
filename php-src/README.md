@@ -19,21 +19,25 @@ php-src/
 │   ├── DatabaseManager.php    # Parameterized PDO inspector & query runner
 │   ├── Deployer.php           # Atomic multi-file deployment & rollback
 │   ├── FileManager.php        # Confined file CRUD, atomic writes & search
+│   ├── MailService.php        # Outbound PHP mail() & optional SMTP relay with guardrails
+│   ├── MemberManager.php      # SQLite-backed member registry & quota management
 │   ├── Security.php           # HMAC-SHA256 auth, nonce replay guard & path confinement
-│   └── SystemInspector.php    # Runtime telemetry, log tailing & allowlisted cron runner
+│   ├── SystemInspector.php    # Runtime telemetry, log tailing & allowlisted cron runner
+│   └── WorkspaceManager.php   # Isolated per-member SQLite DBs & ZIP archive VFS
 ├── bin/                       # CLI-only utilities (outside public/)
 │   └── cron.php               # Scheduled CLI crontab runner
 ├── storage/                   # Confidential runtime state (outside public/)
 │   ├── .htaccess              # Defense-in-depth HTTP deny
-│   ├── data/                  # Nonces, rate limits, audit log & optional SQLite DB
-│   └── backups/               # Pre-write and pre-deploy rollback snapshots
+│   ├── data/                  # Nonces, rate limits, audit log, mail logs & members.sqlite
+│   ├── backups/               # Pre-write and pre-deploy rollback snapshots
+│   └── workspaces/            # Per-member isolated SQLite databases & workspace.zip VFS
 └── bootstrap.php              # PSR-4 autoloader & config loader (outside public/)
 ```
 
 ## Requirements
 
 - PHP 8.1 or newer
-- Standard extensions: `json`, `openssl`, `pdo_sqlite` or `pdo_mysql`
+- Standard extensions: `json`, `openssl`, `pdo_sqlite` (or `pdo_mysql`), and `zip` (`ZipArchive` for member ZIP virtual filesystems)
 - Apache (`public/.htaccess` included) or Nginx/LiteSpeed
 
 ## Quick Installation

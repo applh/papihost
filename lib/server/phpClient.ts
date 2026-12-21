@@ -24,6 +24,25 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'logs.tail',
   'cron.list',
   'cron.run',
+  'email.policy',
+  'email.logs',
+  'email.send',
+  'members.list',
+  'members.get',
+  'members.create',
+  'members.update',
+  'members.delete',
+  'workspace.status',
+  'workspace.db.list',
+  'workspace.db.create',
+  'workspace.db.drop',
+  'workspace.db.query',
+  'workspace.vfs.list',
+  'workspace.vfs.read',
+  'workspace.vfs.write',
+  'workspace.vfs.delete',
+  'workspace.vfs.export',
+  'workspace.vfs.import',
 ]);
 
 const WRITE_ACTIONS = new Set([
@@ -33,6 +52,14 @@ const WRITE_ACTIONS = new Set([
   'deploy.bundle',
   'backups.rollback',
   'cron.run',
+  'members.create',
+  'members.update',
+  'members.delete',
+  'workspace.db.create',
+  'workspace.db.drop',
+  'workspace.vfs.write',
+  'workspace.vfs.delete',
+  'workspace.vfs.import',
 ]);
 
 export interface PhpAgentResponse {

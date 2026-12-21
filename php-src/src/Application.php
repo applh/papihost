@@ -53,9 +53,12 @@ final class Application
         $deployer = new Deployer($security, $files, $config);
         $database = new DatabaseManager($config);
         $system = new SystemInspector($security, $config);
+        $mail = new MailService($config);
+        $workspaces = new WorkspaceManager($security, $config);
+        $members = new MemberManager($security, $config);
 
         try {
-            $data = $this->dispatch($action, $body, $files, $deployer, $database, $system);
+            $data = $this->dispatch($action, $body, $files, $deployer, $database, $system, $mail, $members, $workspaces);
             $security->writeAuditLog($action, 'ok');
             $this->sendJson(200, ['ok' => true, 'action' => $action, 'data' => $data]);
         } catch (\InvalidArgumentException $e) {
@@ -77,7 +80,10 @@ final class Application
         FileManager $files,
         Deployer $deployer,
         DatabaseManager $database,
-        SystemInspector $system
+        SystemInspector $system,
+        MailService $mail,
+        MemberManager $members,
+        WorkspaceManager $workspaces
     ): array {
         return match ($action) {
             'health' => $system->getHealth(),
@@ -144,6 +150,136 @@ final class Application
             'cron.list' => ['jobs' => $system->listCronJobs()],
 
             'cron.run' => $system->runCronJob((string) ($body['job_id'] ?? '')),
+
+            // --- Outbound Email ---
+            'email.policy' => $mail->getPolicy(),
+
+            'email.logs' => $mail->listLogs((int) ($body['limit'] ?? $_GET['limit'] ?? 50)),
+
+            'email.send' => $mail->sendEmail($body, (string) ($body['actor'] ?? 'mcp')),
+
+            // --- Members Management ---
+            'members.list' => $members->listMembers(
+                (string) ($body['search'] ?? $_GET['search'] ?? ''),
+                (string) ($body['status'] ?? $_GET['status'] ?? ''),
+                $workspaces
+            ),
+
+            'members.get' => $members->getMember(
+                (string) ($body['member_id'] ?? $body['id'] ?? ''),
+                $workspaces
+            ),
+
+            'members.create' => $members->createMember($body, $workspaces),
+
+            'members.update' => $members->updateMember(
+                (string) ($body['member_id'] ?? $body['id'] ?? ''),
+                $body,
+                $workspaces
+            ),
+
+            'members.delete' => $members->deleteMember(
+                (string) ($body['member_id'] ?? $body['id'] ?? ''),
+                (bool) ($body['purge_workspace'] ?? true),
+                $workspaces
+            ),
+
+            // --- Virtual Workspaces (SQLite Databases + ZIP VFS) ---
+            'workspace.status' => (function () use ($body, $members, $workspaces): array {
+                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
+                return $workspaces->getWorkspaceStatus((string) $member['id'], (int) $member['quota_bytes']);
+            })(),
+
+            'workspace.db.list' => (function () use ($body, $members, $workspaces): array {
+                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
+                return $workspaces->listDatabases((string) $member['id'], (int) $member['quota_bytes']);
+            })(),
+
+            'workspace.db.create' => (function () use ($body, $members, $workspaces): array {
+                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
+                return $workspaces->createDatabase(
+                    (string) $member['id'],
+                    (string) ($body['db_name'] ?? ''),
+                    (int) $member['quota_bytes']
+                );
+            })(),
+
+            'workspace.db.drop' => (function () use ($body, $members, $workspaces): array {
+                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
+                return $workspaces->dropDatabase(
+                    (string) $member['id'],
+                    (string) ($body['db_name'] ?? ''),
+                    (int) $member['quota_bytes']
+                );
+            })(),
+
+            'workspace.db.query' => (function () use ($body, $members, $workspaces): array {
+                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
+                return $workspaces->queryDatabase(
+                    (string) $member['id'],
+                    (string) ($body['db_name'] ?? 'main'),
+                    (string) ($body['mode'] ?? 'tables'),
+                    $body,
+                    (int) $member['quota_bytes']
+                );
+            })(),
+
+            'workspace.vfs.list' => (function () use ($body, $members, $workspaces): array {
+                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
+                return $workspaces->listVfs(
+                    (string) $member['id'],
+                    (string) ($body['prefix'] ?? ''),
+                    (string) ($body['search'] ?? ''),
+                    (int) $member['quota_bytes']
+                );
+            })(),
+
+            'workspace.vfs.read' => (function () use ($body, $members, $workspaces): array {
+                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
+                return $workspaces->readVfsFile(
+                    (string) $member['id'],
+                    (string) ($body['path'] ?? '')
+                );
+            })(),
+
+            'workspace.vfs.write' => (function () use ($body, $members, $workspaces): array {
+                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
+                return $workspaces->writeVfsFile(
+                    (string) $member['id'],
+                    (string) ($body['path'] ?? ''),
+                    (string) ($body['content'] ?? ''),
+                    (($body['encoding'] ?? 'utf-8') === 'base64'),
+                    (int) $member['quota_bytes']
+                );
+            })(),
+
+            'workspace.vfs.delete' => (function () use ($body, $members, $workspaces): array {
+                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
+                return $workspaces->deleteVfsPath(
+                    (string) $member['id'],
+                    (string) ($body['path'] ?? ''),
+                    (bool) ($body['recursive'] ?? false),
+                    (int) $member['quota_bytes']
+                );
+            })(),
+
+            'workspace.vfs.export' => (function () use ($body, $members, $workspaces): array {
+                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
+                return $workspaces->exportVfsZip(
+                    (string) $member['id'],
+                    (int) $member['quota_bytes']
+                );
+            })(),
+
+            'workspace.vfs.import' => (function () use ($body, $members, $workspaces): array {
+                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
+                return $workspaces->importVfsZip(
+                    (string) $member['id'],
+                    (string) ($body['zip_base64'] ?? ''),
+                    (string) ($body['mode'] ?? 'replace'),
+                    (int) $member['quota_bytes']
+                );
+            })(),
 
             default => throw new \InvalidArgumentException('Unknown API action: ' . $action),
         };

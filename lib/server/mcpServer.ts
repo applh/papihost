@@ -1,6 +1,7 @@
 import { listPublicHosts, recordActivity } from './hosts';
 import { callPhpAgent } from './phpClient';
 import { listPhpSrcFiles, readPhpSrcFile } from './phpSrc';
+import type { McpTokenScope } from './security';
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -226,7 +227,345 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+
+  // --- Email MCP Tools ---
+  {
+    name: 'papihost_send_email',
+    description:
+      'Send an outbound email from a PHP shared host using configured SMTP relay or PHP mail(), guarded by hourly rate limits and optional recipient domain allowlists.',
+    inputSchema: {
+      type: 'object',
+      required: ['to', 'subject'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID (optional if only one host or scoped token).' },
+        to: {
+          oneOf: [
+            { type: 'string' },
+            { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 25 },
+          ],
+          description: 'Recipient email address or array of addresses.',
+        },
+        cc: {
+          oneOf: [
+            { type: 'string' },
+            { type: 'array', items: { type: 'string' }, maxItems: 15 },
+          ],
+          description: 'Optional CC email address(es).',
+        },
+        bcc: {
+          oneOf: [
+            { type: 'string' },
+            { type: 'array', items: { type: 'string' }, maxItems: 15 },
+          ],
+          description: 'Optional BCC email address(es).',
+        },
+        subject: { type: 'string', description: 'Email subject line (max 200 chars).' },
+        text: { type: 'string', description: 'Plain-text email body.' },
+        html: { type: 'string', description: 'Optional HTML email body.' },
+        reply_to: { type: 'string', description: 'Optional Reply-To email address.' },
+        from_name: { type: 'string', description: 'Optional sender display name.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_list_email_logs',
+    description:
+      'Inspect outbound email policy (transport, hourly quota, allowed domains) and recent email delivery logs on a PHP host.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Max recent log entries (default 50).' },
+      },
+      additionalProperties: false,
+    },
+  },
+
+  // --- Members Management MCP Tools ---
+  {
+    name: 'papihost_list_members',
+    description:
+      'List members registered on a PHP shared host along with their status, storage quotas, and live virtual workspace usage.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        search: { type: 'string', description: 'Optional search filter across member ID, name, and email.' },
+        status: { type: 'string', enum: ['active', 'suspended'], description: 'Optional member status filter.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_get_member',
+    description:
+      'Retrieve a member profile, storage quota, and virtual workspace status (named SQLite databases and ZIP VFS summary).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Member ID (auto-bound when using a member-scoped token).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_create_member',
+    description:
+      'Create a new member in the host SQLite registry and automatically provision their isolated virtual workspace (default main.sqlite + workspace.zip).',
+    inputSchema: {
+      type: 'object',
+      required: ['email', 'name'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        id: { type: 'string', description: 'Optional custom lowercase member slug (2-48 chars).' },
+        email: { type: 'string', description: 'Unique member email address.' },
+        name: { type: 'string', description: 'Member display name.' },
+        role: { type: 'string', enum: ['member', 'admin'], description: 'Member role (default member).' },
+        status: { type: 'string', enum: ['active', 'suspended'], description: 'Initial status (default active).' },
+        quota_mb: { type: 'number', minimum: 1, maximum: 250, description: 'Workspace storage quota in MB (default 25).' },
+        metadata: { type: 'object', description: 'Optional JSON metadata object.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_update_member',
+    description: 'Update a member profile, role, active/suspended status, quota, or metadata.',
+    inputSchema: {
+      type: 'object',
+      required: ['member_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Member ID to update.' },
+        name: { type: 'string' },
+        email: { type: 'string' },
+        role: { type: 'string', enum: ['member', 'admin'] },
+        status: { type: 'string', enum: ['active', 'suspended'] },
+        quota_mb: { type: 'number', minimum: 1, maximum: 250 },
+        metadata: { type: 'object' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_delete_member',
+    description: 'Delete a member from the registry and optionally purge their isolated SQLite and ZIP workspace files.',
+    inputSchema: {
+      type: 'object',
+      required: ['member_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Member ID to remove.' },
+        purge_workspace: {
+          type: 'boolean',
+          description: 'Remove isolated SQLite DBs and workspace.zip (default true).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+
+  // --- Member Virtual Workspace: SQLite Databases ---
+  {
+    name: 'papihost_workspace_status',
+    description:
+      'Get storage quota usage, named SQLite database list, and ZIP VFS summary for a member virtual workspace.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID (auto-bound for member-scoped tokens).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_db_list',
+    description: 'List all named SQLite databases inside a member virtual workspace.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_db_create',
+    description: 'Create a new named SQLite database inside a member virtual workspace (subject to quota and DB limits).',
+    inputSchema: {
+      type: 'object',
+      required: ['db_name'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        db_name: { type: 'string', description: 'Database name (lowercase letters, digits, underscores, hyphens).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_db_drop',
+    description: 'Permanently delete a named SQLite database from a member virtual workspace.',
+    inputSchema: {
+      type: 'object',
+      required: ['db_name'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        db_name: { type: 'string', description: 'Database name to drop.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_db_query',
+    description:
+      'List tables, describe a table schema, or execute a single parameterized SQLite query inside a member named database (defaults to "main").',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        db_name: { type: 'string', description: 'Named SQLite database (default "main").' },
+        mode: {
+          type: 'string',
+          enum: ['tables', 'describe', 'query'],
+          description: 'Operation mode: list tables, describe a table, or run parameterized SQL.',
+        },
+        table: { type: 'string', description: 'Table name when mode is describe.' },
+        sql: { type: 'string', description: 'Single parameterized SQL statement when mode is query.' },
+        params: {
+          type: 'array',
+          items: { type: ['string', 'number', 'boolean', 'null'] },
+          description: 'Positional bind parameters for the prepared statement.',
+        },
+        max_rows: { type: 'integer', minimum: 1, maximum: 500 },
+      },
+      additionalProperties: false,
+    },
+  },
+
+  // --- Member Virtual Workspace: ZIP Archive Virtual Filesystem (VFS) ---
+  {
+    name: 'papihost_workspace_vfs_list',
+    description:
+      'List files inside a member virtual workspace ZIP archive (workspace.zip), with optional folder prefix and filename search.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        prefix: { type: 'string', description: 'Optional virtual directory prefix.' },
+        search: { type: 'string', description: 'Optional case-insensitive path substring filter.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_read',
+    description: 'Read a file from a member ZIP archive virtual filesystem (UTF-8 text or base64 for binary).',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        path: { type: 'string', description: 'Virtual relative file path inside workspace.zip.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_write',
+    description:
+      'Create or overwrite a file inside a member ZIP archive virtual filesystem (enforcing storage quotas and path confinement).',
+    inputSchema: {
+      type: 'object',
+      required: ['path', 'content'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        path: { type: 'string', description: 'Virtual file path inside workspace.zip.' },
+        content: { type: 'string', description: 'File contents (UTF-8 or base64).' },
+        encoding: { type: 'string', enum: ['utf-8', 'base64'], description: 'Content encoding (default utf-8).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_delete',
+    description: 'Delete a file or virtual directory prefix inside a member workspace.zip archive.',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        path: { type: 'string', description: 'Virtual file or folder path to delete.' },
+        recursive: { type: 'boolean', description: 'Set true to delete all entries under a folder prefix.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_export',
+    description: 'Export a member entire virtual filesystem as a base64-encoded ZIP archive.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_import',
+    description:
+      'Import a base64-encoded ZIP archive into a member virtual filesystem (mode: replace or merge), validating paths, symlinks, and quotas.',
+    inputSchema: {
+      type: 'object',
+      required: ['zip_base64'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        zip_base64: { type: 'string', description: 'Base64-encoded ZIP archive.' },
+        mode: { type: 'string', enum: ['replace', 'merge'], description: 'Import mode (default replace).' },
+      },
+      additionalProperties: false,
+    },
+  },
 ] as const;
+
+const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
+  'papihost_get_member',
+  'papihost_workspace_status',
+  'papihost_workspace_db_list',
+  'papihost_workspace_db_create',
+  'papihost_workspace_db_drop',
+  'papihost_workspace_db_query',
+  'papihost_workspace_vfs_list',
+  'papihost_workspace_vfs_read',
+  'papihost_workspace_vfs_write',
+  'papihost_workspace_vfs_delete',
+  'papihost_workspace_vfs_export',
+  'papihost_workspace_vfs_import',
+]);
+
+export function getPermittedToolsForScope(scope: McpTokenScope) {
+  if (scope.kind === 'admin') {
+    return MCP_TOOLS;
+  }
+  return MCP_TOOLS.filter((tool) => {
+    if (MEMBER_SCOPED_WORKSPACE_TOOLS.has(tool.name)) return true;
+    if (tool.name === 'papihost_send_email' && scope.allowEmail) return true;
+    return false;
+  });
+}
 
 export const MCP_PROMPTS = [
   {
@@ -247,9 +586,39 @@ export const MCP_PROMPTS = [
     description: 'Tail PHP error logs, locate referenced scripts, and propose a targeted fix.',
     arguments: [{ name: 'host_id', description: 'Target PapiHost host ID', required: false }],
   },
+  {
+    name: 'provision-member-workspace',
+    description:
+      'Create a member, initialize starter SQLite tables and ZIP VFS files in their virtual workspace, and send an onboarding email.',
+    arguments: [
+      { name: 'host_id', description: 'Target PapiHost host ID', required: false },
+      { name: 'member_email', description: 'Email address of the new member', required: true },
+      { name: 'member_name', description: 'Display name of the new member', required: true },
+    ],
+  },
+  {
+    name: 'inspect-member-workspace',
+    description: 'Inspect a member virtual workspace quotas, named SQLite tables, and ZIP VFS files.',
+    arguments: [
+      { name: 'host_id', description: 'Target PapiHost host ID', required: false },
+      { name: 'member_id', description: 'Member ID to inspect', required: true },
+    ],
+  },
 ] as const;
 
-function resolveHostId(provided?: unknown): { hostId?: string; error?: string } {
+function resolveHostId(
+  provided: unknown,
+  scope: McpTokenScope
+): { hostId?: string; error?: string } {
+  if (scope.kind === 'member') {
+    if (typeof provided === 'string' && provided.trim().length > 0 && provided.trim() !== scope.hostId) {
+      return {
+        error: `Access denied: this MCP token is scoped exclusively to host "${scope.hostId}".`,
+      };
+    }
+    return { hostId: scope.hostId };
+  }
+
   if (typeof provided === 'string' && provided.trim().length > 0) {
     return { hostId: provided.trim() };
   }
@@ -268,6 +637,29 @@ function resolveHostId(provided?: unknown): { hostId?: string; error?: string } 
   };
 }
 
+function resolveMemberId(
+  provided: unknown,
+  scope: McpTokenScope
+): { memberId?: string; error?: string } {
+  if (scope.kind === 'member') {
+    if (
+      typeof provided === 'string' &&
+      provided.trim().length > 0 &&
+      provided.trim().toLowerCase() !== scope.memberId
+    ) {
+      return {
+        error: `Access denied: this MCP token is scoped exclusively to member "${scope.memberId}".`,
+      };
+    }
+    return { memberId: scope.memberId };
+  }
+
+  if (typeof provided === 'string' && provided.trim().length > 0) {
+    return { memberId: provided.trim().toLowerCase() };
+  }
+  return { error: 'Missing required "member_id" argument.' };
+}
+
 function toolResult(data: unknown, isError = false) {
   return {
     content: [
@@ -280,11 +672,28 @@ function toolResult(data: unknown, isError = false) {
   };
 }
 
+function isToolPermitted(name: string, scope: McpTokenScope): boolean {
+  if (scope.kind === 'admin') return true;
+  if (MEMBER_SCOPED_WORKSPACE_TOOLS.has(name)) return true;
+  if (name === 'papihost_send_email' && scope.allowEmail) return true;
+  return false;
+}
+
 async function executeTool(
   name: string,
   args: Record<string, unknown>,
-  actor: string
+  actor: string,
+  scope: McpTokenScope
 ): Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }> {
+  if (!isToolPermitted(name, scope)) {
+    return toolResult(
+      {
+        error: `Access denied: tool "${name}" is not permitted for this member-scoped MCP token.`,
+      },
+      true
+    );
+  }
+
   if (name === 'papihost_list_hosts') {
     const hosts = listPublicHosts();
     recordActivity({
@@ -315,12 +724,220 @@ async function executeTool(
     return toolResult({ count: all.length, files: all });
   }
 
-  const resolved = resolveHostId(args.host_id);
+  const resolved = resolveHostId(args.host_id, scope);
   if (!resolved.hostId) {
     return toolResult({ error: resolved.error }, true);
   }
   const hostId = resolved.hostId;
 
+  // --- Email tools ---
+  if (name === 'papihost_send_email') {
+    const res = await callPhpAgent(
+      hostId,
+      'email.send',
+      {
+        to: args.to,
+        cc: args.cc,
+        bcc: args.bcc,
+        subject: typeof args.subject === 'string' ? args.subject : '',
+        text: typeof args.text === 'string' ? args.text : '',
+        html: typeof args.html === 'string' ? args.html : '',
+        reply_to: typeof args.reply_to === 'string' ? args.reply_to : '',
+        from_name: typeof args.from_name === 'string' ? args.from_name : '',
+        actor,
+      },
+      actor
+    );
+    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+  }
+
+  if (name === 'papihost_list_email_logs') {
+    const res = await callPhpAgent(
+      hostId,
+      'email.logs',
+      { limit: typeof args.limit === 'number' ? args.limit : 50 },
+      actor
+    );
+    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+  }
+
+  // --- Members management tools ---
+  if (name === 'papihost_list_members') {
+    const res = await callPhpAgent(
+      hostId,
+      'members.list',
+      {
+        search: typeof args.search === 'string' ? args.search : '',
+        status: typeof args.status === 'string' ? args.status : '',
+      },
+      actor
+    );
+    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+  }
+
+  if (name === 'papihost_get_member') {
+    const resolvedMember = resolveMemberId(args.member_id, scope);
+    if (!resolvedMember.memberId) {
+      return toolResult({ error: resolvedMember.error }, true);
+    }
+    const res = await callPhpAgent(
+      hostId,
+      'members.get',
+      { member_id: resolvedMember.memberId },
+      actor
+    );
+    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+  }
+
+  if (name === 'papihost_create_member') {
+    const res = await callPhpAgent(
+      hostId,
+      'members.create',
+      {
+        id: typeof args.id === 'string' ? args.id : undefined,
+        email: typeof args.email === 'string' ? args.email : '',
+        name: typeof args.name === 'string' ? args.name : '',
+        role: typeof args.role === 'string' ? args.role : 'member',
+        status: typeof args.status === 'string' ? args.status : 'active',
+        quota_mb: typeof args.quota_mb === 'number' ? args.quota_mb : undefined,
+        metadata: args.metadata && typeof args.metadata === 'object' ? args.metadata : undefined,
+      },
+      actor
+    );
+    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+  }
+
+  if (name === 'papihost_update_member') {
+    const resolvedMember = resolveMemberId(args.member_id, scope);
+    if (!resolvedMember.memberId) {
+      return toolResult({ error: resolvedMember.error }, true);
+    }
+    const payload: Record<string, unknown> = { member_id: resolvedMember.memberId };
+    if (typeof args.name === 'string') payload.name = args.name;
+    if (typeof args.email === 'string') payload.email = args.email;
+    if (typeof args.role === 'string') payload.role = args.role;
+    if (typeof args.status === 'string') payload.status = args.status;
+    if (typeof args.quota_mb === 'number') payload.quota_mb = args.quota_mb;
+    if (args.metadata && typeof args.metadata === 'object') payload.metadata = args.metadata;
+    const res = await callPhpAgent(hostId, 'members.update', payload, actor);
+    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+  }
+
+  if (name === 'papihost_delete_member') {
+    const resolvedMember = resolveMemberId(args.member_id, scope);
+    if (!resolvedMember.memberId) {
+      return toolResult({ error: resolvedMember.error }, true);
+    }
+    const res = await callPhpAgent(
+      hostId,
+      'members.delete',
+      {
+        member_id: resolvedMember.memberId,
+        purge_workspace: args.purge_workspace !== false,
+      },
+      actor
+    );
+    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+  }
+
+  // --- Member Virtual Workspace tools (SQLite + ZIP VFS) ---
+  if (name.startsWith('papihost_workspace_')) {
+    const resolvedMember = resolveMemberId(args.member_id, scope);
+    if (!resolvedMember.memberId) {
+      return toolResult({ error: resolvedMember.error }, true);
+    }
+    const memberId = resolvedMember.memberId;
+
+    const workspaceMap: Record<string, { action: string; payload: Record<string, unknown> }> = {
+      papihost_workspace_status: {
+        action: 'workspace.status',
+        payload: { member_id: memberId },
+      },
+      papihost_workspace_db_list: {
+        action: 'workspace.db.list',
+        payload: { member_id: memberId },
+      },
+      papihost_workspace_db_create: {
+        action: 'workspace.db.create',
+        payload: {
+          member_id: memberId,
+          db_name: typeof args.db_name === 'string' ? args.db_name : '',
+        },
+      },
+      papihost_workspace_db_drop: {
+        action: 'workspace.db.drop',
+        payload: {
+          member_id: memberId,
+          db_name: typeof args.db_name === 'string' ? args.db_name : '',
+        },
+      },
+      papihost_workspace_db_query: {
+        action: 'workspace.db.query',
+        payload: {
+          member_id: memberId,
+          db_name: typeof args.db_name === 'string' && args.db_name.trim() ? args.db_name.trim() : 'main',
+          mode: typeof args.mode === 'string' ? args.mode : 'tables',
+          table: typeof args.table === 'string' ? args.table : '',
+          sql: typeof args.sql === 'string' ? args.sql : '',
+          params: Array.isArray(args.params) ? args.params : [],
+          max_rows: typeof args.max_rows === 'number' ? args.max_rows : 100,
+        },
+      },
+      papihost_workspace_vfs_list: {
+        action: 'workspace.vfs.list',
+        payload: {
+          member_id: memberId,
+          prefix: typeof args.prefix === 'string' ? args.prefix : '',
+          search: typeof args.search === 'string' ? args.search : '',
+        },
+      },
+      papihost_workspace_vfs_read: {
+        action: 'workspace.vfs.read',
+        payload: {
+          member_id: memberId,
+          path: typeof args.path === 'string' ? args.path : '',
+        },
+      },
+      papihost_workspace_vfs_write: {
+        action: 'workspace.vfs.write',
+        payload: {
+          member_id: memberId,
+          path: typeof args.path === 'string' ? args.path : '',
+          content: typeof args.content === 'string' ? args.content : '',
+          encoding: args.encoding === 'base64' ? 'base64' : 'utf-8',
+        },
+      },
+      papihost_workspace_vfs_delete: {
+        action: 'workspace.vfs.delete',
+        payload: {
+          member_id: memberId,
+          path: typeof args.path === 'string' ? args.path : '',
+          recursive: Boolean(args.recursive),
+        },
+      },
+      papihost_workspace_vfs_export: {
+        action: 'workspace.vfs.export',
+        payload: { member_id: memberId },
+      },
+      papihost_workspace_vfs_import: {
+        action: 'workspace.vfs.import',
+        payload: {
+          member_id: memberId,
+          zip_base64: typeof args.zip_base64 === 'string' ? args.zip_base64 : '',
+          mode: args.mode === 'merge' ? 'merge' : 'replace',
+        },
+      },
+    };
+
+    const wsMapped = workspaceMap[name];
+    if (!wsMapped) {
+      return toolResult({ error: `Unknown workspace MCP tool: ${name}` }, true);
+    }
+    const res = await callPhpAgent(hostId, wsMapped.action, wsMapped.payload, actor);
+    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+  }
+
+  // --- Standard host-level tools ---
   const actionMap: Record<string, { action: string; payload: Record<string, unknown> }> = {
     papihost_host_health: { action: 'health', payload: {} },
     papihost_list_files: {
@@ -408,7 +1025,8 @@ async function executeTool(
 
 export async function handleMcpJsonRpc(
   req: JsonRpcRequest,
-  actor: string
+  actor: string,
+  scope: McpTokenScope = { kind: 'admin' }
 ): Promise<JsonRpcResponse | null> {
   const id = req.id !== undefined ? req.id : null;
 
@@ -428,7 +1046,12 @@ export async function handleMcpJsonRpc(
   const params = req.params && typeof req.params === 'object' ? req.params : {};
 
   switch (req.method) {
-    case 'initialize':
+    case 'initialize': {
+      const instructions =
+        scope.kind === 'member'
+          ? `Authenticated as member "${scope.memberId}" on host "${scope.hostId}". You may inspect and mutate your isolated SQLite databases and ZIP virtual filesystem${scope.allowEmail ? ', and send permitted outbound emails' : ''}.`
+          : 'Use papihost_list_hosts to discover registered PHP shared hosting servers, then inspect health, manage files, deploy atomic bundles, query PDO databases, send emails, manage members, or operate member SQLite & ZIP virtual workspaces.';
+
       return {
         jsonrpc: '2.0',
         id,
@@ -441,18 +1064,22 @@ export async function handleMcpJsonRpc(
           },
           serverInfo: {
             name: 'papihost-mcp',
-            version: '1.0.0',
+            version: '1.1.0',
           },
-          instructions:
-            'Use papihost_list_hosts to discover registered PHP shared hosting servers, then inspect health, manage files, deploy atomic bundles, or query PDO databases.',
+          instructions,
         },
       };
+    }
 
     case 'ping':
       return { jsonrpc: '2.0', id, result: {} };
 
     case 'tools/list':
-      return { jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } };
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { tools: getPermittedToolsForScope(scope) },
+      };
 
     case 'tools/call': {
       const toolName = typeof params.name === 'string' ? params.name : '';
@@ -467,11 +1094,14 @@ export async function handleMcpJsonRpc(
           error: { code: -32602, message: 'Missing required tool name.' },
         };
       }
-      const result = await executeTool(toolName, toolArgs, actor);
+      const result = await executeTool(toolName, toolArgs, actor, scope);
       return { jsonrpc: '2.0', id, result };
     }
 
     case 'resources/list': {
+      if (scope.kind === 'member') {
+        return { jsonrpc: '2.0', id, result: { resources: [] } };
+      }
       const phpFiles = listPhpSrcFiles();
       const resources = [
         {
@@ -491,6 +1121,13 @@ export async function handleMcpJsonRpc(
     }
 
     case 'resources/read': {
+      if (scope.kind === 'member') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32001, message: 'Host-level resources are restricted for member-scoped tokens.' },
+        };
+      }
       const uri = typeof params.uri === 'string' ? params.uri : '';
       if (uri === 'papihost://hosts') {
         return {
@@ -541,8 +1178,13 @@ export async function handleMcpJsonRpc(
       return { jsonrpc: '2.0', id, error: { code: -32002, message: `Unknown resource URI: ${uri}` } };
     }
 
-    case 'prompts/list':
-      return { jsonrpc: '2.0', id, result: { prompts: MCP_PROMPTS } };
+    case 'prompts/list': {
+      const prompts =
+        scope.kind === 'member'
+          ? MCP_PROMPTS.filter((p) => p.name === 'inspect-member-workspace')
+          : MCP_PROMPTS;
+      return { jsonrpc: '2.0', id, result: { prompts } };
+    }
 
     case 'prompts/get': {
       const promptName = typeof params.name === 'string' ? params.name : '';
@@ -552,7 +1194,7 @@ export async function handleMcpJsonRpc(
           : {};
       const hostHint = promptArgs.host_id ? ` on host "${promptArgs.host_id}"` : '';
 
-      if (promptName === 'deploy-php-site') {
+      if (promptName === 'deploy-php-site' && scope.kind === 'admin') {
         return {
           jsonrpc: '2.0',
           id,
@@ -571,7 +1213,7 @@ export async function handleMcpJsonRpc(
         };
       }
 
-      if (promptName === 'audit-shared-hosting') {
+      if (promptName === 'audit-shared-hosting' && scope.kind === 'admin') {
         return {
           jsonrpc: '2.0',
           id,
@@ -590,7 +1232,7 @@ export async function handleMcpJsonRpc(
         };
       }
 
-      if (promptName === 'diagnose-php-errors') {
+      if (promptName === 'diagnose-php-errors' && scope.kind === 'admin') {
         return {
           jsonrpc: '2.0',
           id,
@@ -609,10 +1251,50 @@ export async function handleMcpJsonRpc(
         };
       }
 
+      if (promptName === 'provision-member-workspace' && scope.kind === 'admin') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: 'Onboard a member with an initialized SQLite + ZIP virtual workspace and welcome email.',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Create a member${hostHint} via papihost_create_member (name: "${promptArgs.member_name || 'New Member'}", email: "${promptArgs.member_email || 'member@example.com'}"). Create a starter README.md inside their ZIP VFS using papihost_workspace_vfs_write, initialize a notes table in their main SQLite DB using papihost_workspace_db_query, and send them a welcome email with papihost_send_email.`,
+                },
+              },
+            ],
+          },
+        };
+      }
+
+      if (promptName === 'inspect-member-workspace') {
+        const targetMember =
+          scope.kind === 'member' ? scope.memberId : promptArgs.member_id || '<member_id>';
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: 'Audit a member virtual workspace quota, SQLite databases, and ZIP VFS files.',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Call papihost_workspace_status, papihost_workspace_db_list, and papihost_workspace_vfs_list for member "${targetMember}"${hostHint}. Summarize storage quota utilization, named SQLite databases, and virtual files stored in workspace.zip.`,
+                },
+              },
+            ],
+          },
+        };
+      }
+
       return {
         jsonrpc: '2.0',
         id,
-        error: { code: -32602, message: `Unknown prompt: ${promptName}` },
+        error: { code: -32602, message: `Unknown or unauthorized prompt: ${promptName}` },
       };
     }
 

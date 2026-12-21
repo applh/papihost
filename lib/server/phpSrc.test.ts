@@ -38,9 +38,12 @@ test('confidential and internal files are organized outside public/ and legacy r
     'src/DatabaseManager.php',
     'src/Deployer.php',
     'src/FileManager.php',
+    'src/MailService.php',
+    'src/MemberManager.php',
     'src/Security.php',
     'src/SeoControl.php',
     'src/SystemInspector.php',
+    'src/WorkspaceManager.php',
     'storage/.htaccess',
   ];
 
@@ -107,10 +110,13 @@ test('generateConfigPhpContent outputs private storage paths, contact routing de
   assert.ok(isolated.includes("'site_root' => $baseDir . '/site',"));
   assert.ok(isolated.includes("'data_dir' => $baseDir . '/storage/data',"));
   assert.ok(isolated.includes("'backup_dir' => $baseDir . '/storage/backups',"));
+  assert.ok(isolated.includes("'workspaces_dir' => $baseDir . '/storage/workspaces',"));
   assert.ok(isolated.includes("'read_only' => true,"));
   assert.ok(isolated.includes("getenv('CONTACT_FROM_EMAIL')"));
   assert.ok(isolated.includes("'contact@applh.com'"));
   assert.ok(isolated.includes("'allow_bots' => false,"));
+  assert.ok(isolated.includes("'rate_limit_per_hour' => 30,"));
+  assert.ok(isolated.includes("'default_quota_bytes' => 25 * 1024 * 1024,"));
 
   const customContact = generateConfigPhpContent({
     apiKey: 'pk_test1234',
@@ -119,11 +125,18 @@ test('generateConfigPhpContent outputs private storage paths, contact routing de
     contactFrom: 'noreply@applh.com',
     contactTo: 'founders@applh.com',
     seoIndexing: true,
+    mailRateLimitPerHour: 60,
+    mailAllowedDomains: ['applh.com', 'example.org'],
+    workspaceQuotaMb: 50,
   });
   assert.ok(customContact.includes("'site_root' => dirname($baseDir) . '/public_html',"));
   assert.ok(customContact.includes("'noreply@applh.com'"));
   assert.ok(customContact.includes("'founders@applh.com'"));
   assert.ok(customContact.includes("'allow_bots' => true,"));
+  assert.ok(customContact.includes("'rate_limit_per_hour' => 60,"));
+  assert.ok(customContact.includes("'applh.com'"));
+  assert.ok(customContact.includes("'example.org'"));
+  assert.ok(customContact.includes("'default_quota_bytes' => 50 * 1024 * 1024,"));
 
   const parentDir = generateConfigPhpContent({
     apiKey: 'pk_test1234',
@@ -140,6 +153,8 @@ test('buildPhpSrcZip places generated config.php strictly inside config/ outside
     siteRoot: 'public_html',
     contactFrom: 'studio@applh.com',
     contactTo: 'contact@applh.com',
+    mailAllowedDomains: ['applh.com'],
+    workspaceQuotaMb: 40,
   });
   const zipWithConfig = await JSZip.loadAsync(zipWithConfigBuf);
   const entryNames = Object.keys(zipWithConfig.files);
@@ -150,15 +165,21 @@ test('buildPhpSrcZip places generated config.php strictly inside config/ outside
   assert.ok(entryNames.includes('papihost-php/public/sitemap.xml'));
   assert.ok(entryNames.includes('papihost-php/public/.htaccess'));
   assert.ok(entryNames.includes('papihost-php/src/ContactMailer.php'));
+  assert.ok(entryNames.includes('papihost-php/src/MailService.php'));
+  assert.ok(entryNames.includes('papihost-php/src/MemberManager.php'));
+  assert.ok(entryNames.includes('papihost-php/src/WorkspaceManager.php'));
   assert.ok(entryNames.includes('papihost-php/config/config.php'));
   assert.ok(entryNames.includes('papihost-php/storage/data/'));
   assert.ok(entryNames.includes('papihost-php/storage/backups/'));
+  assert.ok(entryNames.includes('papihost-php/storage/workspaces/'));
   assert.equal(entryNames.includes('papihost-php/config.php'), false);
   assert.equal(entryNames.includes('papihost-php/public/config.php'), false);
 
   const generatedConfig = await zipWithConfig.file('papihost-php/config/config.php')?.async('string');
   assert.ok(generatedConfig && generatedConfig.includes('pk_1234567890ab'));
   assert.ok(generatedConfig.includes('studio@applh.com'));
+  assert.ok(generatedConfig.includes("'applh.com'"));
+  assert.ok(generatedConfig.includes("'default_quota_bytes' => 40 * 1024 * 1024,"));
 
   const zipWithoutConfigBuf = await buildPhpSrcZip();
   const zipWithoutConfig = await JSZip.loadAsync(zipWithoutConfigBuf);

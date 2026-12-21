@@ -32,6 +32,9 @@ return [
     // Confidential directory for automatic pre-write and pre-deploy backup snapshots
     'backup_dir' => $baseDir . '/storage/backups',
 
+    // Confidential directory for isolated per-member SQLite databases & ZIP virtual filesystems
+    'workspaces_dir' => $baseDir . '/storage/workspaces',
+
     // Set true to block all file writes, deletes, deployments, and rollbacks
     'read_only' => false,
 
@@ -70,6 +73,35 @@ return [
     'contact' => [
         'from' => getenv('CONTACT_FROM_EMAIL') ?: (getenv('MAIL_FROM') ?: 'contact@applh.com'),
         'to' => getenv('CONTACT_TO_EMAIL') ?: (getenv('MAIL_TO') ?: 'contact@applh.com'),
+    ],
+
+    // Outbound MCP email delivery (uses PHP mail() by default, or SMTP when smtp.host is set)
+    'mail' => [
+        'enabled' => true,
+        'from' => getenv('MAIL_FROM') ?: 'contact@applh.com',
+        'from_name' => 'PapiHost',
+        'rate_limit_per_hour' => 30,
+        // Optional recipient domain allowlist (e.g. ['applh.com', 'example.org']). Empty allows any valid recipient.
+        'allowed_domains' => [],
+        'smtp' => [
+            'host' => getenv('SMTP_HOST') ?: '',
+            'port' => (int) (getenv('SMTP_PORT') ?: 587),
+            'encryption' => getenv('SMTP_ENCRYPTION') ?: 'starttls', // 'starttls', 'tls', or 'none'
+            'username' => getenv('SMTP_USER') ?: '',
+            'password' => getenv('SMTP_PASS') ?: '',
+            'timeout' => 15,
+        ],
+    ],
+
+    // Per-member virtual workspaces (multiple SQLite DBs + ZIP archive virtual filesystem)
+    'workspaces' => [
+        'default_quota_bytes' => 25 * 1024 * 1024, // 25 MB per member
+        'max_quota_bytes' => 250 * 1024 * 1024,    // 250 MB ceiling
+        'max_dbs_per_member' => 10,
+        'max_vfs_entries' => 500,
+        'max_single_file_bytes' => 5 * 1024 * 1024,
+        'max_import_zip_bytes' => 20 * 1024 * 1024,
+        'allow_db_writes' => true,
     ],
 
     // SEO bot referencing switch (default false when SEO_INDEXING_ENABLED is unset or 0)

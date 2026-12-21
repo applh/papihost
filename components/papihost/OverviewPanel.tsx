@@ -58,7 +58,8 @@ export default function OverviewPanel({
           <p className="mt-2.5 text-sm sm:text-base text-slate-600 leading-relaxed">
             Deploy the bundled <span className="font-mono text-slate-800">php-src</span> agent to
             any shared host, register its HTTPS endpoint here, and let AI agents or Google AI
-            Studio manage files, releases, databases, and logs through <span className="font-mono text-slate-800">/api/mcp</span>.
+            Studio manage files, releases, databases, outbound emails, members, and isolated SQLite
+            + ZIP virtual workspaces through <span className="font-mono text-slate-800">/api/mcp</span>.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -106,7 +107,7 @@ export default function OverviewPanel({
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="text-xs font-medium text-slate-500">MCP Tools Exposed</div>
           <div className="mt-2 font-mono tabular-nums text-2xl font-semibold text-slate-900">
-            13
+            31
           </div>
           <div className="mt-1 text-xs text-slate-500">
             JSON-RPC 2.0 at /api/mcp

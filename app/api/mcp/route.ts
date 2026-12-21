@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  getPermittedToolsForScope,
   handleMcpJsonRpc,
   MCP_PROMPTS,
   MCP_PROTOCOL_VERSION,
-  MCP_TOOLS,
   type JsonRpcRequest,
 } from '@/lib/server/mcpServer';
 import { verifyMcpAccess } from '@/lib/server/security';
@@ -27,8 +27,9 @@ export async function GET(req: NextRequest) {
     server: 'papihost-mcp',
     transport: 'streamable-http',
     protocolVersion: MCP_PROTOCOL_VERSION,
-    toolsCount: MCP_TOOLS.length,
-    promptsCount: MCP_PROMPTS.length,
+    scope: access.scope,
+    toolsCount: getPermittedToolsForScope(access.scope).length,
+    promptsCount: access.scope.kind === 'member' ? 1 : MCP_PROMPTS.length,
   });
 }
 
@@ -65,7 +66,7 @@ export async function POST(req: NextRequest) {
   if (Array.isArray(body)) {
     const responses = [];
     for (const item of body) {
-      const resp = await handleMcpJsonRpc(item as JsonRpcRequest, access.actor);
+      const resp = await handleMcpJsonRpc(item as JsonRpcRequest, access.actor, access.scope);
       if (resp !== null) responses.push(resp);
     }
     if (responses.length === 0) {
@@ -74,7 +75,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(responses);
   }
 
-  const response = await handleMcpJsonRpc(body as JsonRpcRequest, access.actor);
+  const response = await handleMcpJsonRpc(body as JsonRpcRequest, access.actor, access.scope);
   if (response === null) {
     return new NextResponse(null, { status: 202 });
   }

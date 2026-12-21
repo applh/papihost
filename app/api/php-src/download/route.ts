@@ -15,6 +15,9 @@ const DownloadConfigSchema = z
     contactFrom: z.string().email().max(254).optional(),
     contactTo: z.string().email().max(254).optional(),
     seoIndexing: z.boolean().optional().default(false),
+    mailRateLimitPerHour: z.number().int().min(1).max(500).optional().default(30),
+    mailAllowedDomains: z.array(z.string().max(120)).max(50).optional().default([]),
+    workspaceQuotaMb: z.number().int().min(1).max(250).optional().default(25),
   })
   .optional();
 

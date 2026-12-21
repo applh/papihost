@@ -85,6 +85,15 @@ interface StoredAuthFile {
   mcpTokens: StoredMcpToken[];
 }
 
+export type McpTokenScope =
+  | { kind: 'admin' }
+  | {
+      kind: 'member';
+      hostId: string;
+      memberId: string;
+      allowEmail: boolean;
+    };
+
 export interface StoredMcpToken {
   id: string;
   label: string;
@@ -92,6 +101,7 @@ export interface StoredMcpToken {
   hash: string;
   createdAt: string;
   lastUsedAt?: string;
+  scope?: McpTokenScope;
 }
 
 function getAuthFilePath(): string {
@@ -280,6 +290,7 @@ export function listMcpTokens(): Array<{
   prefix: string;
   createdAt: string;
   lastUsedAt?: string;
+  scope: McpTokenScope;
 }> {
   const stored = readAuthFile();
   return stored.mcpTokens.map((t) => ({
@@ -288,21 +299,35 @@ export function listMcpTokens(): Array<{
     prefix: t.prefix,
     createdAt: t.createdAt,
     lastUsedAt: t.lastUsedAt,
+    scope: t.scope ?? { kind: 'admin' },
   }));
 }
 
-export function createMcpToken(label: string): {
+export function createMcpToken(
+  label: string,
+  scope?: McpTokenScope
+): {
   id: string;
   label: string;
   prefix: string;
   token: string;
   createdAt: string;
+  scope: McpTokenScope;
 } {
   const rawSecret = `ph_mcp_${crypto.randomBytes(24).toString('base64url')}`;
   const hash = crypto.createHash('sha256').update(rawSecret).digest('hex');
   const id = `tok_${crypto.randomBytes(6).toString('hex')}`;
   const prefix = `${rawSecret.slice(0, 13)}••••`;
   const createdAt = new Date().toISOString();
+  const normalizedScope: McpTokenScope =
+    scope?.kind === 'member'
+      ? {
+          kind: 'member',
+          hostId: scope.hostId.trim(),
+          memberId: scope.memberId.trim().toLowerCase(),
+          allowEmail: Boolean(scope.allowEmail),
+        }
+      : { kind: 'admin' };
 
   const stored = readAuthFile();
   stored.mcpTokens.unshift({
@@ -311,11 +336,19 @@ export function createMcpToken(label: string): {
     prefix,
     hash,
     createdAt,
+    scope: normalizedScope,
   });
-  stored.mcpTokens = stored.mcpTokens.slice(0, 25);
+  stored.mcpTokens = stored.mcpTokens.slice(0, 50);
   writeAuthFile(stored);
 
-  return { id, label: label.trim() || 'AI Agent Token', prefix, token: rawSecret, createdAt };
+  return {
+    id,
+    label: label.trim() || 'AI Agent Token',
+    prefix,
+    token: rawSecret,
+    createdAt,
+    scope: normalizedScope,
+  };
 }
 
 export function revokeMcpToken(id: string): boolean {
@@ -327,19 +360,23 @@ export function revokeMcpToken(id: string): boolean {
   return true;
 }
 
-export function verifyMcpAccess(req: NextRequest): { ok: boolean; actor: string } {
+export function verifyMcpAccess(req: NextRequest): {
+  ok: boolean;
+  actor: string;
+  scope: McpTokenScope;
+} {
   const token = extractBearerToken(req);
-  if (!token) return { ok: false, actor: 'anonymous' };
+  if (!token) return { ok: false, actor: 'anonymous', scope: { kind: 'admin' } };
 
   // 1. Allow authenticated admin session token (for in-console MCP Playground)
   if (verifySessionToken(token)) {
-    return { ok: true, actor: 'console-admin' };
+    return { ok: true, actor: 'console-admin', scope: { kind: 'admin' } };
   }
 
   // 2. Check static environment token from PAPIHOST_CONFIG
   const { mcpToken: envMcp } = resolvePapiHostEnv();
   if (envMcp.length > 0 && timingSafeEqualsString(token, envMcp)) {
-    return { ok: true, actor: 'env-mcp-token' };
+    return { ok: true, actor: 'env-mcp-token', scope: { kind: 'admin' } };
   }
 
   // 3. Check generated hashed MCP tokens
@@ -350,11 +387,14 @@ export function verifyMcpAccess(req: NextRequest): { ok: boolean; actor: string 
     if (itemBuf.length === incomingHash.length && crypto.timingSafeEqual(incomingHash, itemBuf)) {
       item.lastUsedAt = new Date().toISOString();
       writeAuthFile(stored);
-      return { ok: true, actor: `mcp:${item.label}` };
+      const scope: McpTokenScope = item.scope ?? { kind: 'admin' };
+      const actorPrefix =
+        scope.kind === 'member' ? `mcp-member:${scope.memberId}` : `mcp:${item.label}`;
+      return { ok: true, actor: actorPrefix, scope };
     }
   }
 
-  return { ok: false, actor: 'invalid' };
+  return { ok: false, actor: 'invalid', scope: { kind: 'admin' } };
 }
 
 // --- SSRF Protection ---

@@ -266,6 +266,7 @@ final class Security
         $candidates = [
             (string) ($this->config['data_dir'] ?? ''),
             (string) ($this->config['backup_dir'] ?? ''),
+            (string) ($this->config['workspaces_dir'] ?? ''),
         ];
 
         if (defined('PAPIHOST_ROOT')) {

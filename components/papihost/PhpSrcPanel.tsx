@@ -30,6 +30,9 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
   const [seoIndexing, setSeoIndexing] = useState(false);
   const [contactFrom, setContactFrom] = useState('contact@applh.com');
   const [contactTo, setContactTo] = useState('contact@applh.com');
+  const [mailRateLimit, setMailRateLimit] = useState('30');
+  const [mailAllowedDomains, setMailAllowedDomains] = useState('');
+  const [workspaceQuotaMb, setWorkspaceQuotaMb] = useState('25');
   const [downloading, setDownloading] = useState(false);
   const [copiedCreds, setCopiedCreds] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -74,6 +77,12 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
             seoIndexing,
             contactFrom: contactFrom.trim() || 'contact@applh.com',
             contactTo: contactTo.trim() || 'contact@applh.com',
+            mailRateLimitPerHour: Math.max(1, Math.min(500, Number(mailRateLimit) || 30)),
+            mailAllowedDomains: mailAllowedDomains
+              .split(',')
+              .map((d) => d.trim())
+              .filter(Boolean),
+            workspaceQuotaMb: Math.max(1, Math.min(250, Number(workspaceQuotaMb) || 25)),
           }
         : undefined;
 
@@ -240,6 +249,49 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
                 placeholder="contact@applh.com"
                 className="w-full h-9 px-3 font-mono text-xs bg-white border border-slate-300 rounded-lg"
               />
+            </div>
+            <div>
+              <label htmlFor="php-src-mail-domains" className="block text-xs font-medium text-slate-700 mb-1">
+                Mail Allowed Domains (<span className="font-mono">mail.allowed_domains</span>)
+              </label>
+              <input
+                id="php-src-mail-domains"
+                type="text"
+                value={mailAllowedDomains}
+                onChange={(e) => setMailAllowedDomains(e.target.value)}
+                placeholder="Optional: applh.com, example.org"
+                className="w-full h-9 px-3 font-mono text-xs bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="php-src-mail-limit" className="block text-xs font-medium text-slate-700 mb-1">
+                  Mail Limit / Hour
+                </label>
+                <input
+                  id="php-src-mail-limit"
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={mailRateLimit}
+                  onChange={(e) => setMailRateLimit(e.target.value)}
+                  className="w-full h-9 px-3 font-mono tabular-nums text-xs bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="php-src-ws-quota" className="block text-xs font-medium text-slate-700 mb-1">
+                  Member Quota (MB)
+                </label>
+                <input
+                  id="php-src-ws-quota"
+                  type="number"
+                  min={1}
+                  max={250}
+                  value={workspaceQuotaMb}
+                  onChange={(e) => setWorkspaceQuotaMb(e.target.value)}
+                  className="w-full h-9 px-3 font-mono tabular-nums text-xs bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-5 pt-2 md:col-span-2">
               <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">

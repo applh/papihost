@@ -22,6 +22,9 @@ export interface PhpConfigOptions {
   contactFrom?: string;
   contactTo?: string;
   seoIndexing?: boolean;
+  mailRateLimitPerHour?: number;
+  mailAllowedDomains?: string[];
+  workspaceQuotaMb?: number;
 }
 
 const PHP_SRC_ROOT = path.resolve(process.cwd(), 'php-src');
@@ -104,6 +107,13 @@ export function generateConfigPhpContent(options: PhpConfigOptions): string {
 
   const fallbackFrom = escapePhpSingleQuote((options.contactFrom || '').trim() || 'contact@applh.com');
   const fallbackTo = escapePhpSingleQuote((options.contactTo || '').trim() || 'contact@applh.com');
+  const mailRateLimit = Math.max(1, Math.min(500, Math.round(options.mailRateLimitPerHour ?? 30)));
+  const workspaceQuotaMb = Math.max(1, Math.min(250, Math.round(options.workspaceQuotaMb ?? 25)));
+  const allowedDomainsPhp = (options.mailAllowedDomains || [])
+    .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
+    .filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d))
+    .map((d) => `'${escapePhpSingleQuote(d)}'`)
+    .join(', ');
 
   return `<?php
 declare(strict_types=1);
@@ -120,6 +130,7 @@ return [
     'site_root' => ${siteRootExpr},
     'data_dir' => $baseDir . '/storage/data',
     'backup_dir' => $baseDir . '/storage/backups',
+    'workspaces_dir' => $baseDir . '/storage/workspaces',
     'read_only' => ${options.readOnly ? 'true' : 'false'},
     'allow_db_writes' => ${options.allowDbWrites ? 'true' : 'false'},
     'allowed_ips' => [],
@@ -137,6 +148,30 @@ return [
         'from' => getenv('CONTACT_FROM_EMAIL') ?: (getenv('MAIL_FROM') ?: '${fallbackFrom}'),
         'to' => getenv('CONTACT_TO_EMAIL') ?: (getenv('MAIL_TO') ?: '${fallbackTo}'),
     ],
+    'mail' => [
+        'enabled' => true,
+        'from' => getenv('MAIL_FROM') ?: '${fallbackFrom}',
+        'from_name' => 'PapiHost',
+        'rate_limit_per_hour' => ${mailRateLimit},
+        'allowed_domains' => [${allowedDomainsPhp}],
+        'smtp' => [
+            'host' => getenv('SMTP_HOST') ?: '',
+            'port' => (int) (getenv('SMTP_PORT') ?: 587),
+            'encryption' => getenv('SMTP_ENCRYPTION') ?: 'starttls',
+            'username' => getenv('SMTP_USER') ?: '',
+            'password' => getenv('SMTP_PASS') ?: '',
+            'timeout' => 15,
+        ],
+    ],
+    'workspaces' => [
+        'default_quota_bytes' => ${workspaceQuotaMb} * 1024 * 1024,
+        'max_quota_bytes' => 250 * 1024 * 1024,
+        'max_dbs_per_member' => 10,
+        'max_vfs_entries' => 500,
+        'max_single_file_bytes' => 5 * 1024 * 1024,
+        'max_import_zip_bytes' => 20 * 1024 * 1024,
+        'allow_db_writes' => true,
+    ],
     'seo' => [
         'allow_bots' => ${options.seoIndexing ? 'true' : 'false'},
     ],
@@ -153,6 +188,9 @@ export async function buildPhpSrcZip(options?: {
   contactFrom?: string;
   contactTo?: string;
   seoIndexing?: boolean;
+  mailRateLimitPerHour?: number;
+  mailAllowedDomains?: string[];
+  workspaceQuotaMb?: number;
 }): Promise<Buffer> {
   const zip = new JSZip();
   const files = listPhpSrcFiles();
@@ -164,6 +202,7 @@ export async function buildPhpSrcZip(options?: {
   // Ensure runtime private storage directories exist outside public/
   zip.folder('papihost-php/storage/data');
   zip.folder('papihost-php/storage/backups');
+  zip.folder('papihost-php/storage/workspaces');
 
   // Optionally generate a ready-to-upload config/config.php (outside public/) inside the downloaded archive only
   if (options?.apiKey && options?.hmacSecret) {
@@ -176,6 +215,9 @@ export async function buildPhpSrcZip(options?: {
       contactFrom: options.contactFrom,
       contactTo: options.contactTo,
       seoIndexing: options.seoIndexing,
+      mailRateLimitPerHour: options.mailRateLimitPerHour,
+      mailAllowedDomains: options.mailAllowedDomains,
+      workspaceQuotaMb: options.workspaceQuotaMb,
     });
     zip.file('papihost-php/config/config.php', configPhp);
   }

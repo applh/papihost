@@ -4,22 +4,28 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Code2,
   Database,
+  FolderArchive,
   FolderCode,
   LayoutDashboard,
   LogOut,
+  Mail,
   Menu,
   Plug,
   Server,
+  Users,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import AuthGate from './AuthGate';
 import DatabaseLogsPanel from './DatabaseLogsPanel';
+import EmailsPanel from './EmailsPanel';
 import FilesDeployPanel from './FilesDeployPanel';
 import HostsPanel from './HostsPanel';
 import McpAgentsPanel from './McpAgentsPanel';
+import MembersPanel from './MembersPanel';
 import OverviewPanel from './OverviewPanel';
 import PhpSrcPanel from './PhpSrcPanel';
+import WorkspacesPanel from './WorkspacesPanel';
 import type {
   ActivityItem,
   AuthStatusResponse,
@@ -34,6 +40,9 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentTyp
   { id: 'hosts', label: 'PHP Hosts', icon: Server },
   { id: 'files', label: 'Files & Deploy', icon: FolderCode },
   { id: 'database', label: 'Database & Logs', icon: Database },
+  { id: 'emails', label: 'Emails', icon: Mail },
+  { id: 'members', label: 'Members', icon: Users },
+  { id: 'workspaces', label: 'Workspaces', icon: FolderArchive },
   { id: 'php-src', label: 'PHP Agent (php-src)', icon: Code2 },
   { id: 'mcp', label: 'MCP & AI Agents', icon: Plug },
 ];
@@ -43,6 +52,9 @@ const SECTION_TITLES: Record<NavSection, string> = {
   hosts: 'PHP Hosts',
   files: 'Files & Deploy',
   database: 'Database & Logs',
+  emails: 'Emails',
+  members: 'Members',
+  workspaces: 'Virtual Workspaces',
   'php-src': 'PHP Agent (php-src)',
   mcp: 'MCP & AI Agents',
 };
@@ -55,6 +67,12 @@ export default function PapiHostApp() {
 
   const [hosts, setHosts] = useState<HostItem[]>([]);
   const [selectedHostId, setSelectedHostId] = useState<string>('');
+  const [selectedWorkspaceMemberId, setSelectedWorkspaceMemberId] = useState<string>('');
+  const [mcpTokenDraft, setMcpTokenDraft] = useState<{
+    hostId: string;
+    memberId: string;
+    label: string;
+  } | null>(null);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [phpSrcFiles, setPhpSrcFiles] = useState<PhpSrcFile[]>([]);
   const [phpSrcTotalBytes, setPhpSrcTotalBytes] = useState<number>(0);
@@ -429,6 +447,44 @@ export default function PapiHostApp() {
               />
             )}
 
+            {activeSection === 'emails' && (
+              <EmailsPanel
+                token={sessionToken}
+                activeHost={activeHost}
+                onNavigate={handleNavigate}
+              />
+            )}
+
+            {activeSection === 'members' && (
+              <MembersPanel
+                token={sessionToken}
+                activeHost={activeHost}
+                onNavigate={handleNavigate}
+                onOpenWorkspace={(memberId) => {
+                  setSelectedWorkspaceMemberId(memberId);
+                  handleNavigate('workspaces');
+                }}
+                onIssueScopedToken={(hostId, memberId, memberName) => {
+                  setMcpTokenDraft({
+                    hostId,
+                    memberId,
+                    label: `${memberName} (${memberId})`,
+                  });
+                  handleNavigate('mcp');
+                }}
+              />
+            )}
+
+            {activeSection === 'workspaces' && (
+              <WorkspacesPanel
+                key={`${activeHost?.id || 'none'}:${selectedWorkspaceMemberId || 'default'}`}
+                token={sessionToken}
+                activeHost={activeHost}
+                initialMemberId={selectedWorkspaceMemberId}
+                onNavigate={handleNavigate}
+              />
+            )}
+
             {activeSection === 'php-src' && (
               <PhpSrcPanel
                 token={sessionToken}
@@ -439,10 +495,13 @@ export default function PapiHostApp() {
 
             {activeSection === 'mcp' && (
               <McpAgentsPanel
+                key={mcpTokenDraft ? `${mcpTokenDraft.hostId}:${mcpTokenDraft.memberId}` : 'mcp-default'}
                 token={sessionToken}
                 hosts={hosts}
                 mcpTokens={mcpTokens}
                 envMcpActive={envMcpActive}
+                initialTokenDraft={mcpTokenDraft}
+                onClearTokenDraft={() => setMcpTokenDraft(null)}
                 onRefreshTokens={refreshMcpTokens}
               />
             )}

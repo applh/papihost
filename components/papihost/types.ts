@@ -3,8 +3,20 @@ export type NavSection =
   | 'hosts'
   | 'files'
   | 'database'
+  | 'emails'
+  | 'members'
+  | 'workspaces'
   | 'php-src'
   | 'mcp';
+
+export type McpTokenScope =
+  | { kind: 'admin' }
+  | {
+      kind: 'member';
+      hostId: string;
+      memberId: string;
+      allowEmail: boolean;
+    };
 
 export interface AuthStatusResponse {
   ok: boolean;
@@ -60,6 +72,63 @@ export interface McpTokenItem {
   prefix: string;
   createdAt: string;
   lastUsedAt?: string;
+  scope?: McpTokenScope;
+}
+
+export interface WorkspaceQuotaMetrics {
+  db_count: number;
+  max_dbs: number;
+  db_bytes: number;
+  vfs_entries: number;
+  max_vfs_entries: number;
+  vfs_bytes: number;
+  vfs_uncompressed_bytes: number;
+  total_bytes: number;
+  quota_bytes: number;
+  usage_percent: number;
+}
+
+export interface MemberRecord {
+  id: string;
+  email: string;
+  name: string;
+  role: 'member' | 'admin';
+  status: 'active' | 'suspended';
+  quota_bytes: number;
+  metadata?: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  workspace?: WorkspaceQuotaMetrics;
+}
+
+export interface MailPolicy {
+  enabled: boolean;
+  transport: 'smtp' | 'mail';
+  from: string;
+  from_name: string;
+  smtp_configured: boolean;
+  smtp_host: string | null;
+  smtp_port: number | null;
+  smtp_encryption: string | null;
+  rate_limit_per_hour: number;
+  sent_last_hour: number;
+  remaining_this_hour: number;
+  allowed_domains: string[];
+}
+
+export interface MailLogEntry {
+  id: string;
+  ts: string;
+  transport: 'smtp' | 'mail';
+  from: string;
+  to: string[];
+  cc?: string[];
+  bcc_count?: number;
+  subject: string;
+  message_id?: string;
+  status: 'sent' | 'failed';
+  error?: string;
+  actor?: string;
 }
 
 export interface HostHealthData {
