@@ -9,6 +9,7 @@ const DownloadConfigSchema = z
   .object({
     apiKey: z.string().min(8).max(200).optional(),
     hmacSecret: z.string().min(16).max(256).optional(),
+    mcpToken: z.string().min(16).max(256).optional(),
     siteRoot: z.enum(['self_site', 'public_html', 'parent']).optional().default('self_site'),
     readOnly: z.boolean().optional().default(false),
     allowDbWrites: z.boolean().optional().default(false),

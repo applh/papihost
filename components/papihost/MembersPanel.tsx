@@ -2,17 +2,21 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Check,
+  Copy,
   FolderArchive,
   KeyRound,
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
+  ShieldOff,
   Trash2,
   UserCheck,
   UserMinus,
   Users,
 } from 'lucide-react';
-import type { HostItem, MemberRecord, NavSection } from './types';
+import type { HostItem, MemberRecord, NavSection, PhpMcpTokenRecord } from './types';
 import { formatBytes, formatShortTime } from './types';
 
 interface MembersPanelProps {
@@ -23,6 +27,27 @@ interface MembersPanelProps {
   onIssueScopedToken: (hostId: string, memberId: string, memberName: string) => void;
 }
 
+type ExpiryPreset = 'none' | '24h' | '7d' | '30d' | '90d';
+
+function buildExpiryPayload(preset: ExpiryPreset): Record<string, unknown> {
+  if (preset === '24h') return { expires_in_hours: 24 };
+  if (preset === '7d') return { expires_in_days: 7 };
+  if (preset === '30d') return { expires_in_days: 30 };
+  if (preset === '90d') return { expires_in_days: 90 };
+  return {};
+}
+
+function deriveDirectMcpUrl(endpointUrl?: string): string {
+  if (!endpointUrl) return 'https://applh.com/mcp';
+  try {
+    const parsed = new URL(endpointUrl);
+    const cleanPath = parsed.pathname.replace(/\/api\.php$/i, '').replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}/mcp`;
+  } catch {
+    return 'https://applh.com/mcp';
+  }
+}
+
 export default function MembersPanel({
   token,
   activeHost,
@@ -31,6 +56,7 @@ export default function MembersPanel({
   onIssueScopedToken,
 }: MembersPanelProps) {
   const [members, setMembers] = useState<MemberRecord[]>([]);
+  const [phpTokens, setPhpTokens] = useState<PhpMcpTokenRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -39,18 +65,43 @@ export default function MembersPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
 
-  // Create form
+  // Create member form
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newId, setNewId] = useState('');
   const [newRole, setNewRole] = useState<'member' | 'admin'>('member');
+  const [newAdminExpiry, setNewAdminExpiry] = useState<ExpiryPreset>('7d');
   const [newQuotaMb, setNewQuotaMb] = useState('25');
   const [creating, setCreating] = useState(false);
 
   // Inline quota edit
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [editQuotaMb, setEditQuotaMb] = useState('25');
+
+  // Inline Grant Admin form
+  const [grantingMemberId, setGrantingMemberId] = useState<string | null>(null);
+  const [grantAdminExpiry, setGrantAdminExpiry] = useState<ExpiryPreset>('24h');
+
+  // Direct PHP MCP token form
+  const [tokMemberId, setTokMemberId] = useState<string>('');
+  const [tokScope, setTokScope] = useState<'member' | 'admin'>('member');
+  const [tokLabel, setTokLabel] = useState<string>('');
+  const [tokAllowEmail, setTokAllowEmail] = useState<boolean>(false);
+  const [tokExpiry, setTokExpiry] = useState<ExpiryPreset>('30d');
+  const [creatingTok, setCreatingTok] = useState(false);
+  const [newlyMintedToken, setNewlyMintedToken] = useState<{
+    token: string;
+    scope: string;
+    memberId: string | null;
+    expiresAt: string | null;
+  } | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const directMcpUrl = useMemo(
+    () => deriveDirectMcpUrl(activeHost?.endpointUrl),
+    [activeHost?.endpointUrl]
+  );
 
   const proxyCall = useCallback(
     async (action: string, payload: Record<string, unknown> = {}) => {
@@ -68,18 +119,28 @@ export default function MembersPanel({
     [activeHost, token]
   );
 
-  const loadMembers = useCallback(async () => {
+  const loadData = useCallback(async () => {
     if (!activeHost) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await proxyCall('members.list', {});
-      if (!res.ok) {
+      const [mbrRes, tokRes] = await Promise.all([
+        proxyCall('members.list', {}),
+        proxyCall('tokens.list', {}),
+      ]);
+
+      if (!mbrRes.ok) {
         setMembers([]);
-        setError(res.error || 'Could not load members from PHP agent.');
-        return;
+        setError(mbrRes.error || 'Could not load members from PHP agent.');
+      } else {
+        setMembers((mbrRes.data?.members as MemberRecord[]) || []);
       }
-      setMembers((res.data?.members as MemberRecord[]) || []);
+
+      if (tokRes.ok) {
+        setPhpTokens((tokRes.data?.tokens as PhpMcpTokenRecord[]) || []);
+      } else {
+        setPhpTokens([]);
+      }
     } catch {
       setError('Network error while contacting PHP agent.');
     } finally {
@@ -92,15 +153,23 @@ export default function MembersPanel({
     let cancelled = false;
     (async () => {
       try {
-        const res = await proxyCall('members.list', {});
+        const [mbrRes, tokRes] = await Promise.all([
+          proxyCall('members.list', {}),
+          proxyCall('tokens.list', {}),
+        ]);
         if (cancelled) return;
-        if (!res.ok) {
+        if (!mbrRes.ok) {
           setMembers([]);
-          setError(res.error || 'Could not load members from PHP agent.');
-          return;
+          setError(mbrRes.error || 'Could not load members from PHP agent.');
+        } else {
+          setError(null);
+          setMembers((mbrRes.data?.members as MemberRecord[]) || []);
         }
-        setError(null);
-        setMembers((res.data?.members as MemberRecord[]) || []);
+        if (tokRes.ok) {
+          setPhpTokens((tokRes.data?.tokens as PhpMcpTokenRecord[]) || []);
+        } else {
+          setPhpTokens([]);
+        }
       } catch {
         if (!cancelled) {
           setError('Network error while contacting PHP agent.');
@@ -125,6 +194,12 @@ export default function MembersPanel({
     });
   }, [members, searchQuery, statusFilter]);
 
+  async function copyText(id: string, value: string) {
+    await navigator.clipboard.writeText(value);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 1800);
+  }
+
   async function handleCreateMember(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -136,6 +211,7 @@ export default function MembersPanel({
         email: newEmail.trim(),
         role: newRole,
         quota_mb: Number(newQuotaMb) || 25,
+        ...(newRole === 'admin' ? buildExpiryPayload(newAdminExpiry) : {}),
       };
       if (newId.trim()) payload.id = newId.trim().toLowerCase();
 
@@ -153,12 +229,41 @@ export default function MembersPanel({
       setNewId('');
       setNewQuotaMb('25');
       setShowCreate(false);
-      await loadMembers();
+      await loadData();
     } catch {
       setError('Network error while creating member.');
     } finally {
       setCreating(false);
     }
+  }
+
+  async function handleGrantAdmin(memberId: string) {
+    setError(null);
+    setNotice(null);
+    const res = await proxyCall('members.grant_admin', {
+      member_id: memberId,
+      ...buildExpiryPayload(grantAdminExpiry),
+    });
+    if (!res.ok) {
+      setError(res.error || 'Could not grant admin role (upgrade PHP agent if needed).');
+      return;
+    }
+    setGrantingMemberId(null);
+    const exp = res.data?.role_expires_at ? ` until ${formatShortTime(String(res.data.role_expires_at))}` : ' (permanent)';
+    setNotice(`Granted admin role to "${memberId}"${exp}.`);
+    await loadData();
+  }
+
+  async function handleRevokeAdmin(memberId: string) {
+    setError(null);
+    setNotice(null);
+    const res = await proxyCall('members.revoke_admin', { member_id: memberId });
+    if (!res.ok) {
+      setError(res.error || 'Could not revoke admin role.');
+      return;
+    }
+    setNotice(`Revoked admin role for "${memberId}" and invalidated their active admin MCP tokens.`);
+    await loadData();
   }
 
   async function handleToggleStatus(member: MemberRecord) {
@@ -174,7 +279,7 @@ export default function MembersPanel({
       return;
     }
     setNotice(`Member "${member.id}" is now ${nextStatus}.`);
-    await loadMembers();
+    await loadData();
   }
 
   async function handleSaveQuota(memberId: string) {
@@ -190,7 +295,7 @@ export default function MembersPanel({
     }
     setEditingMemberId(null);
     setNotice(`Updated storage quota for "${memberId}" to ${editQuotaMb} MB.`);
-    await loadMembers();
+    await loadData();
   }
 
   async function handleDeleteMember(member: MemberRecord) {
@@ -204,8 +309,64 @@ export default function MembersPanel({
       setError(res.error || 'Could not delete member.');
       return;
     }
-    setNotice(`Deleted member "${member.id}" and purged isolated workspace files.`);
-    await loadMembers();
+    setNotice(`Deleted member "${member.id}", revoked their tokens, and purged workspace files.`);
+    await loadData();
+  }
+
+  async function handleMintPhpToken(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    setCreatingTok(true);
+    try {
+      const targetMemberId = tokMemberId || members[0]?.id || '';
+      if (tokScope === 'member' && !targetMemberId) {
+        setError('Create or select a member first to issue a member-scoped PHP MCP token.');
+        return;
+      }
+
+      const payload: Record<string, unknown> = {
+        scope: tokScope,
+        label: tokLabel.trim() || undefined,
+        allow_email: tokScope === 'admin' ? true : tokAllowEmail,
+        ...buildExpiryPayload(tokExpiry),
+      };
+      if (targetMemberId) {
+        payload.member_id = targetMemberId;
+      }
+
+      const res = await proxyCall('tokens.create', payload);
+      if (!res.ok || !res.data?.token) {
+        setError(res.error || 'Could not create PHP MCP token (run Upgrade Agent on this host first).');
+        return;
+      }
+
+      setNewlyMintedToken({
+        token: String(res.data.token),
+        scope: String(res.data.scope || tokScope),
+        memberId: (res.data.member_id as string | null) ?? null,
+        expiresAt: (res.data.expires_at as string | null) ?? null,
+      });
+      setTokLabel('');
+      setNotice('Direct PHP MCP Bearer token created and stored hashed in members.sqlite.');
+      await loadData();
+    } catch {
+      setError('Network error while creating PHP MCP token.');
+    } finally {
+      setCreatingTok(false);
+    }
+  }
+
+  async function handleRevokePhpToken(tokenId: string) {
+    setError(null);
+    setNotice(null);
+    const res = await proxyCall('tokens.revoke', { token_id: tokenId });
+    if (!res.ok) {
+      setError(res.error || 'Could not revoke PHP MCP token.');
+      return;
+    }
+    setNotice(`Revoked PHP MCP token ${tokenId}.`);
+    await loadData();
   }
 
   if (!activeHost) {
@@ -216,8 +377,8 @@ export default function MembersPanel({
           Select or register a PHP host first
         </h2>
         <p className="mt-1 text-sm text-slate-600 max-w-md mx-auto">
-          Connect a PHP shared hosting target to manage members, provision isolated virtual
-          workspaces, and issue per-member scoped MCP tokens.
+          Connect a PHP shared hosting target to manage members, grant expiring admin roles, and
+          issue direct PHP <span className="font-mono text-xs">/mcp</span> Bearer tokens.
         </p>
         <button
           type="button"
@@ -237,9 +398,11 @@ export default function MembersPanel({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-xl font-bold text-slate-900">Members</h1>
+          <h1 className="font-display text-xl font-bold text-slate-900">
+            Members &amp; Direct PHP MCP Tokens
+          </h1>
           <p className="mt-1 text-sm text-slate-600">
-            SQLite-backed member registry on <span className="font-medium text-slate-900">{activeHost.name}</span> ·{' '}
+            SQLite-backed registry on <span className="font-medium text-slate-900">{activeHost.name}</span> ·{' '}
             <span className="font-mono tabular-nums">{activeCount}</span> active ·{' '}
             <span className="font-mono tabular-nums">{formatBytes(totalUsedBytes)}</span> used across workspaces.
           </p>
@@ -248,7 +411,7 @@ export default function MembersPanel({
         <div className="flex items-center gap-2 self-start">
           <button
             type="button"
-            onClick={() => void loadMembers()}
+            onClick={() => void loadData()}
             disabled={loading}
             className="h-9 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
           >
@@ -290,7 +453,7 @@ export default function MembersPanel({
             </p>
           </div>
 
-          <form onSubmit={handleCreateMember} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+          <form onSubmit={handleCreateMember} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
             <div>
               <label htmlFor="mbr-name" className="block text-xs font-medium text-slate-700 mb-1">
                 Display Name
@@ -335,21 +498,39 @@ export default function MembersPanel({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label htmlFor="mbr-role" className="block text-xs font-medium text-slate-700 mb-1">
+                Role
+              </label>
+              <select
+                id="mbr-role"
+                value={newRole}
+                onChange={(e) => setNewRole(e.target.value as 'member' | 'admin')}
+                className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+              >
+                <option value="member">Member</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+
+            {newRole === 'admin' ? (
               <div>
-                <label htmlFor="mbr-role" className="block text-xs font-medium text-slate-700 mb-1">
-                  Role
+                <label htmlFor="mbr-admin-exp" className="block text-xs font-medium text-slate-700 mb-1">
+                  Admin Expires
                 </label>
                 <select
-                  id="mbr-role"
-                  value={newRole}
-                  onChange={(e) => setNewRole(e.target.value as 'member' | 'admin')}
+                  id="mbr-admin-exp"
+                  value={newAdminExpiry}
+                  onChange={(e) => setNewAdminExpiry(e.target.value as ExpiryPreset)}
                   className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
                 >
-                  <option value="member">Member</option>
-                  <option value="admin">Admin</option>
+                  <option value="24h">24 hours</option>
+                  <option value="7d">7 days</option>
+                  <option value="30d">30 days</option>
+                  <option value="none">Permanent</option>
                 </select>
               </div>
+            ) : (
               <div>
                 <label htmlFor="mbr-quota" className="block text-xs font-medium text-slate-700 mb-1">
                   Quota (MB)
@@ -364,7 +545,7 @@ export default function MembersPanel({
                   className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
                 />
               </div>
-            </div>
+            )}
 
             <button
               type="submit"
@@ -377,7 +558,7 @@ export default function MembersPanel({
         </section>
       )}
 
-      {/* Search & Status Filter Bar + Members Table */}
+      {/* Members Table */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="relative flex-1 max-w-sm">
@@ -418,7 +599,7 @@ export default function MembersPanel({
             </p>
             <p className="mt-1 text-xs text-slate-500">
               {members.length === 0
-                ? 'Create your first member to provision an isolated SQLite + ZIP virtual workspace.'
+                ? 'Create your first member to provision an isolated SQLite + ZIP workspace and issue direct PHP MCP tokens.'
                 : 'Try adjusting your search query or status filter.'}
             </p>
             {members.length === 0 && (
@@ -437,7 +618,7 @@ export default function MembersPanel({
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-slate-500">
                   <th className="py-2.5 px-5 font-medium">Member</th>
-                  <th className="py-2.5 px-3 font-medium">Status &amp; Role</th>
+                  <th className="py-2.5 px-3 font-medium">Status &amp; Effective Role</th>
                   <th className="py-2.5 px-3 font-medium">Workspace Usage</th>
                   <th className="py-2.5 px-3 font-medium">Created</th>
                   <th className="py-2.5 px-5 font-medium text-right">Actions</th>
@@ -448,6 +629,8 @@ export default function MembersPanel({
                   const ws = member.workspace;
                   const quotaMb = Math.max(1, Math.round(member.quota_bytes / (1024 * 1024)));
                   const isEditing = editingMemberId === member.id;
+                  const isGranting = grantingMemberId === member.id;
+                  const effectiveRole = member.effective_role ?? member.role;
                   return (
                     <tr key={member.id} className="hover:bg-slate-50/60">
                       <td className="py-3 px-5">
@@ -457,17 +640,67 @@ export default function MembersPanel({
                         </div>
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
-                        <span
-                          className={
-                            member.status === 'active'
-                              ? 'text-green-700 font-medium'
-                              : 'text-red-700 font-medium'
-                          }
-                        >
-                          {member.status === 'active' ? 'Active' : 'Suspended'}
-                        </span>
-                        <span className="text-slate-400"> · </span>
-                        <span className="text-slate-600 capitalize">{member.role}</span>
+                        <div>
+                          <span
+                            className={
+                              member.status === 'active'
+                                ? 'text-green-700 font-medium'
+                                : 'text-red-700 font-medium'
+                            }
+                          >
+                            {member.status === 'active' ? 'Active' : 'Suspended'}
+                          </span>
+                          <span className="text-slate-400"> · </span>
+                          <span
+                            className={
+                              effectiveRole === 'admin'
+                                ? 'text-blue-700 font-medium capitalize'
+                                : 'text-slate-600 capitalize'
+                            }
+                          >
+                            {effectiveRole}
+                          </span>
+                        </div>
+                        {effectiveRole === 'admin' && (
+                          <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                            {member.role_expires_at
+                              ? `exp ${formatShortTime(member.role_expires_at)}`
+                              : 'permanent admin'}
+                          </div>
+                        )}
+                        {member.role_expired && (
+                          <div className="text-[11px] text-amber-700 mt-0.5">
+                            admin expired (reverted to member)
+                          </div>
+                        )}
+                        {isGranting && (
+                          <div className="mt-2 flex items-center gap-1.5">
+                            <select
+                              value={grantAdminExpiry}
+                              onChange={(e) => setGrantAdminExpiry(e.target.value as ExpiryPreset)}
+                              className="h-7 px-2 text-[11px] bg-white border border-slate-300 rounded"
+                            >
+                              <option value="24h">24h</option>
+                              <option value="7d">7d</option>
+                              <option value="30d">30d</option>
+                              <option value="none">Permanent</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => void handleGrantAdmin(member.id)}
+                              className="h-7 px-2 bg-blue-600 text-white rounded text-[11px] font-medium"
+                            >
+                              Grant
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setGrantingMemberId(null)}
+                              className="h-7 px-1.5 text-slate-500 hover:text-slate-800 text-[11px]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         {isEditing ? (
@@ -521,7 +754,7 @@ export default function MembersPanel({
                         {formatShortTime(member.created_at)}
                       </td>
                       <td className="py-3 px-5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
+                        <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => onOpenWorkspace(member.id)}
@@ -532,11 +765,43 @@ export default function MembersPanel({
                           </button>
                           <button
                             type="button"
-                            onClick={() => onIssueScopedToken(activeHost.id, member.id, member.name)}
+                            onClick={() => {
+                              setTokMemberId(member.id);
+                              setTokScope(effectiveRole === 'admin' ? 'admin' : 'member');
+                              setTokLabel(`${member.name} MCP`);
+                            }}
+                            title="Prepare a direct PHP /mcp Bearer token for this member"
                             className="h-8 px-2.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded-md font-medium inline-flex items-center gap-1"
                           >
                             <KeyRound className="w-3.5 h-3.5 text-slate-500" />
-                            <span>Token</span>
+                            <span>PHP Token</span>
+                          </button>
+                          {effectiveRole === 'admin' ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleRevokeAdmin(member.id)}
+                              title="Revoke admin role & invalidate admin tokens"
+                              className="p-1.5 text-blue-700 hover:text-red-700 rounded"
+                            >
+                              <ShieldOff className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setGrantingMemberId(member.id)}
+                              title="Grant temporary or permanent admin role"
+                              className="p-1.5 text-slate-500 hover:text-blue-700 rounded"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onIssueScopedToken(activeHost.id, member.id, member.name)}
+                            title="Open Control Plane MCP Agents panel"
+                            className="px-2 h-8 text-[11px] text-slate-500 hover:text-slate-900 rounded"
+                          >
+                            Proxy
                           </button>
                           <button
                             type="button"
@@ -563,6 +828,241 @@ export default function MembersPanel({
                     </tr>
                   );
                 })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Direct PHP /mcp Tokens (stored hashed on PHP server in members.sqlite) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-slate-900">
+              Direct PHP <span className="font-mono">/mcp</span> Bearer Tokens
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Stored hashed in <span className="font-mono">storage/data/members.sqlite</span> on{' '}
+              <span className="font-medium text-slate-700">{activeHost.name}</span>. Any standard MCP
+              client only needs <span className="font-mono text-slate-800">{directMcpUrl}</span> + one valid token.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void copyText('direct-url', directMcpUrl)}
+            className="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-md inline-flex items-center gap-1.5 self-start whitespace-nowrap"
+          >
+            {copiedId === 'direct-url' ? (
+              <Check className="w-3.5 h-3.5 text-green-700" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            <span>{copiedId === 'direct-url' ? 'Copied /mcp URL' : 'Copy /mcp URL'}</span>
+          </button>
+        </div>
+
+        <form onSubmit={handleMintPhpToken} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+          <div>
+            <label htmlFor="php-tok-member" className="block text-xs font-medium text-slate-700 mb-1">
+              Member
+            </label>
+            <select
+              id="php-tok-member"
+              value={tokMemberId}
+              onChange={(e) => setTokMemberId(e.target.value)}
+              className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+            >
+              <option value="">
+                {tokScope === 'admin' ? '(Host-wide admin token)' : 'Select member...'}
+              </option>
+              {members.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name} ({m.id} · {m.effective_role ?? m.role})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="php-tok-scope" className="block text-xs font-medium text-slate-700 mb-1">
+              Token Tier
+            </label>
+            <select
+              id="php-tok-scope"
+              value={tokScope}
+              onChange={(e) => setTokScope(e.target.value as 'member' | 'admin')}
+              className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+            >
+              <option value="member">Member (workspace only)</option>
+              <option value="admin">Admin (requires active admin role)</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="php-tok-label" className="block text-xs font-medium text-slate-700 mb-1">
+              Label
+            </label>
+            <input
+              id="php-tok-label"
+              type="text"
+              value={tokLabel}
+              onChange={(e) => setTokLabel(e.target.value)}
+              placeholder="Cursor / Gemini CLI"
+              className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="php-tok-exp" className="block text-xs font-medium text-slate-700 mb-1">
+              Expiration
+            </label>
+            <select
+              id="php-tok-exp"
+              value={tokExpiry}
+              onChange={(e) => setTokExpiry(e.target.value as ExpiryPreset)}
+              className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+            >
+              <option value="24h">24 hours</option>
+              <option value="7d">7 days</option>
+              <option value="30d">30 days</option>
+              <option value="90d">90 days</option>
+              <option value="none">No expiration</option>
+            </select>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs text-slate-700 h-9 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={tokScope === 'admin' ? true : tokAllowEmail}
+              disabled={tokScope === 'admin'}
+              onChange={(e) => setTokAllowEmail(e.target.checked)}
+              className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+            />
+            <span>Allow email</span>
+          </label>
+
+          <button
+            type="submit"
+            disabled={creatingTok}
+            className="h-9 px-4 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium rounded-lg whitespace-nowrap"
+          >
+            {creatingTok ? 'Minting...' : 'Mint PHP Token'}
+          </button>
+        </form>
+
+        {newlyMintedToken && (
+          <div className="bg-slate-50 border border-blue-200 rounded-lg p-4 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-900">
+                Copy this Direct PHP MCP token now (shown once)
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void copyText('new-tok', newlyMintedToken.token)}
+                  className="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-medium rounded inline-flex items-center gap-1"
+                >
+                  {copiedId === 'new-tok' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedId === 'new-tok' ? 'Copied Token' : 'Copy Token'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyText(
+                      'new-cfg',
+                      JSON.stringify(
+                        {
+                          mcpServers: {
+                            [newlyMintedToken.memberId || 'applh']: {
+                              url: directMcpUrl,
+                              transport: 'streamable-http',
+                              headers: {
+                                Authorization: `Bearer ${newlyMintedToken.token}`,
+                              },
+                            },
+                          },
+                        },
+                        null,
+                        2
+                      )
+                    )
+                  }
+                  className="h-7 px-2.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-[11px] font-medium rounded inline-flex items-center gap-1"
+                >
+                  {copiedId === 'new-cfg' ? <Check className="w-3 h-3 text-green-700" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedId === 'new-cfg' ? 'Copied mcp.json' : 'Copy mcp.json'}</span>
+                </button>
+              </div>
+            </div>
+            <div className="font-mono text-xs bg-white border border-slate-200 rounded px-3 py-2 text-slate-900 break-all">
+              {newlyMintedToken.token}
+            </div>
+            <div className="text-[11px] text-slate-600 font-mono">
+              URL: {directMcpUrl} · Tier: {newlyMintedToken.scope}
+              {newlyMintedToken.memberId ? ` · Member: ${newlyMintedToken.memberId}` : ''}
+              {newlyMintedToken.expiresAt ? ` · Expires: ${formatShortTime(newlyMintedToken.expiresAt)}` : ' · No expiration'}
+            </div>
+          </div>
+        )}
+
+        {phpTokens.length > 0 && (
+          <div className="overflow-x-auto border border-slate-200 rounded-lg">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-slate-500">
+                  <th className="py-2 px-3 font-medium">Token</th>
+                  <th className="py-2 px-3 font-medium">Tier &amp; Member</th>
+                  <th className="py-2 px-3 font-medium">Expiration</th>
+                  <th className="py-2 px-3 font-medium">Last Used</th>
+                  <th className="py-2 px-3 font-medium text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {phpTokens.map((tok) => (
+                  <tr key={tok.id} className="hover:bg-slate-50/60">
+                    <td className="py-2.5 px-3">
+                      <div className="font-medium text-slate-900">{tok.label}</div>
+                      <div className="font-mono text-[11px] text-slate-500">
+                        {tok.prefix} · {tok.id}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <span
+                        className={
+                          tok.scope === 'admin'
+                            ? 'text-blue-700 font-medium capitalize'
+                            : 'text-slate-700 font-medium capitalize'
+                        }
+                      >
+                        {tok.scope}
+                      </span>
+                      {tok.member_id && (
+                        <span className="font-mono text-slate-500"> · {tok.member_id}</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-[11px] whitespace-nowrap">
+                      {tok.expired ? (
+                        <span className="text-red-700">Expired ({formatShortTime(tok.expires_at ?? undefined)})</span>
+                      ) : tok.expires_at ? (
+                        <span className="text-slate-600">{formatShortTime(tok.expires_at)}</span>
+                      ) : (
+                        <span className="text-slate-500">Never</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                      {tok.last_used_at ? formatShortTime(tok.last_used_at) : 'Never'}
+                    </td>
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokePhpToken(tok.id)}
+                        className="h-7 px-2.5 text-[11px] text-red-700 hover:bg-red-50 border border-red-200 rounded font-medium"
+                      >
+                        Revoke
+                      </button>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

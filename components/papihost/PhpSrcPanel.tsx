@@ -22,6 +22,7 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
   const [includeConfig, setIncludeConfig] = useState(true);
   const [genApiKey, setGenApiKey] = useState(() => `pk_${generateRandomHex(12)}`);
   const [genHmacSecret, setGenHmacSecret] = useState(() => generateRandomHex(32));
+  const [genMcpToken, setGenMcpToken] = useState(() => `ph_mcp_${generateRandomHex(20)}`);
   const [siteRootMode, setSiteRootMode] = useState<'self_site' | 'public_html' | 'parent'>(
     'self_site'
   );
@@ -48,6 +49,7 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
   function regenerateCredentials() {
     setGenApiKey(`pk_${generateRandomHex(12)}`);
     setGenHmacSecret(generateRandomHex(32));
+    setGenMcpToken(`ph_mcp_${generateRandomHex(20)}`);
   }
 
   async function handleCopyFile() {
@@ -58,7 +60,9 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
   }
 
   async function handleCopyCreds() {
-    await navigator.clipboard.writeText(`API Key: ${genApiKey}\nHMAC Secret: ${genHmacSecret}`);
+    await navigator.clipboard.writeText(
+      `API Key: ${genApiKey}\nHMAC Secret: ${genHmacSecret}\nDirect PHP MCP Bearer Token: ${genMcpToken}`
+    );
     setCopiedCreds(true);
     setTimeout(() => setCopiedCreds(false), 1800);
   }
@@ -71,6 +75,7 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
         ? {
             apiKey: genApiKey,
             hmacSecret: genHmacSecret,
+            mcpToken: genMcpToken,
             siteRoot: siteRootMode,
             readOnly,
             allowDbWrites,
@@ -204,6 +209,18 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
                 type="text"
                 value={genHmacSecret}
                 onChange={(e) => setGenHmacSecret(e.target.value)}
+                className="w-full h-9 px-3 font-mono text-xs bg-slate-50 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label htmlFor="php-src-mcp-token" className="block text-xs font-medium text-slate-700 mb-1">
+                Direct PHP MCP Bearer Token (<span className="font-mono">mcp.token</span> for <span className="font-mono">/mcp</span>)
+              </label>
+              <input
+                id="php-src-mcp-token"
+                type="text"
+                value={genMcpToken}
+                onChange={(e) => setGenMcpToken(e.target.value)}
                 className="w-full h-9 px-3 font-mono text-xs bg-slate-50 border border-slate-300 rounded-lg"
               />
             </div>

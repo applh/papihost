@@ -60,8 +60,11 @@ export default function McpAgentsPanel({
   onClearTokenDraft,
   onRefreshTokens,
 }: McpAgentsPanelProps) {
+  const [endpointMode, setEndpointMode] = useState<'direct-php' | 'control-plane'>(
+    hosts.length > 0 ? 'direct-php' : 'control-plane'
+  );
   const [clientTab, setClientTab] = useState<'aistudio' | 'mcp-json' | 'gemini-cli' | 'curl'>(
-    'aistudio'
+    'mcp-json'
   );
   const [newTokenLabel, setNewTokenLabel] = useState(
     initialTokenDraft?.label || 'Google AI Studio Agent'
@@ -98,8 +101,26 @@ export default function McpAgentsPanel({
     () => 'https://your-papihost-url.run.app'
   );
 
-  const mcpUrl = `${origin}/api/mcp`;
-  const displayToken = newlyCreatedToken || '<YOUR_MCP_BEARER_TOKEN>';
+  const directPhpMcpUrl = useMemo(() => {
+    const primaryHost = hosts.find((h) => h.id === effectiveScopeHostId) || hosts[0];
+    if (!primaryHost?.endpointUrl) {
+      return 'https://applh.com/mcp';
+    }
+    try {
+      const parsed = new URL(primaryHost.endpointUrl);
+      const cleanPath = parsed.pathname.replace(/\/api\.php$/i, '').replace(/\/+$/, '');
+      return `${parsed.origin}${cleanPath}/mcp`;
+    } catch {
+      return 'https://applh.com/mcp';
+    }
+  }, [hosts, effectiveScopeHostId]);
+
+  const controlPlaneMcpUrl = `${origin}/api/mcp`;
+  const mcpUrl = endpointMode === 'direct-php' ? directPhpMcpUrl : controlPlaneMcpUrl;
+  const displayToken =
+    endpointMode === 'direct-php'
+      ? '<YOUR_PHP_HOST_MCP_TOKEN>'
+      : newlyCreatedToken || '<YOUR_MCP_BEARER_TOKEN>';
 
   const snippets = useMemo(() => {
     const firstHostId = hosts[0]?.id || 'host_xxxxxxxxxxxx';
@@ -307,26 +328,59 @@ ${JSON.stringify(
       </div>
 
       {/* Live Endpoint Bar */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg self-start">
+            <button
+              type="button"
+              onClick={() => setEndpointMode('direct-php')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                endpointMode === 'direct-php'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Direct PHP Host (/mcp)
+            </button>
+            <button
+              type="button"
+              onClick={() => setEndpointMode('control-plane')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                endpointMode === 'control-plane'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Control Plane Proxy (/api/mcp)
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => void copyText('url', mcpUrl)}
+            className="h-9 px-3.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start"
+          >
+            {copiedKey === 'url' ? (
+              <Check className="w-3.5 h-3.5 text-green-700" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            <span>{copiedKey === 'url' ? 'Copied URL' : 'Copy Endpoint URL'}</span>
+          </button>
+        </div>
+
         <div className="min-w-0">
-          <div className="text-xs font-medium text-slate-500">Live MCP Endpoint (JSON-RPC 2.0)</div>
+          <div className="text-xs font-medium text-slate-500">
+            {endpointMode === 'direct-php'
+              ? 'Direct PHP Shared Host MCP Endpoint (Streamable HTTP · Zero Proxy)'
+              : 'Control Plane Multi-Host MCP Endpoint (Streamable HTTP)'}
+          </div>
           <div className="mt-1 font-mono text-sm text-slate-900 truncate">{mcpUrl}</div>
           <div className="mt-1 text-xs text-slate-500">
-            36 tools (hosts, files, ZIP &amp; URL releases, agent self-upgrade, DB, emails, members, SQLite &amp; ZIP workspaces) · 6 agent prompts · Admin &amp; member-scoped Bearer tokens
+            {endpointMode === 'direct-php'
+              ? '39 native PHP tools (files, ZIP & URL releases, DB, emails, members, SQLite & ZIP workspaces) · Auth via config/config.php mcp.token or PAPIHOST_MCP_TOKEN env var · Fallback URL: /mcp.php'
+              : '36 tools across registered hosts · 6 agent prompts · Admin & member-scoped Bearer tokens'}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => void copyText('url', mcpUrl)}
-          className="h-9 px-3.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start"
-        >
-          {copiedKey === 'url' ? (
-            <Check className="w-3.5 h-3.5 text-green-700" />
-          ) : (
-            <Copy className="w-3.5 h-3.5" />
-          )}
-          <span>{copiedKey === 'url' ? 'Copied URL' : 'Copy Endpoint URL'}</span>
-        </button>
       </section>
 
       {/* Token Management + Agent Integration Configs */}

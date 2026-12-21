@@ -56,6 +56,7 @@ final class MemberManager
                 email TEXT NOT NULL UNIQUE,
                 name TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT \'member\',
+                role_expires_at TEXT NULL,
                 status TEXT NOT NULL DEFAULT \'active\',
                 quota_bytes INTEGER NOT NULL DEFAULT 26214400,
                 metadata_json TEXT NOT NULL DEFAULT \'{}\',
@@ -63,11 +64,48 @@ final class MemberManager
                 updated_at TEXT NOT NULL
             )'
         );
+        $this->ensureMemberSchemaMigrations($pdo);
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_members_status ON members (status)');
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_members_email ON members (email)');
 
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS mcp_tokens (
+                id TEXT PRIMARY KEY,
+                member_id TEXT NULL,
+                label TEXT NOT NULL,
+                token_prefix TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                scope TEXT NOT NULL DEFAULT \'member\',
+                allow_email INTEGER NOT NULL DEFAULT 0,
+                expires_at TEXT NULL,
+                revoked_at TEXT NULL,
+                last_used_at TEXT NULL,
+                created_by TEXT NOT NULL DEFAULT \'root_admin\',
+                created_at TEXT NOT NULL
+            )'
+        );
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_mcp_tokens_member ON mcp_tokens (member_id)');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_mcp_tokens_hash ON mcp_tokens (token_hash)');
+
         $this->pdo = $pdo;
         return $this->pdo;
+    }
+
+    private function ensureMemberSchemaMigrations(PDO $pdo): void
+    {
+        $cols = $pdo->query('PRAGMA table_info(members)');
+        if ($cols === false) {
+            return;
+        }
+        $names = [];
+        foreach ($cols->fetchAll() as $col) {
+            if (isset($col['name'])) {
+                $names[] = strtolower((string) $col['name']);
+            }
+        }
+        if (!in_array('role_expires_at', $names, true)) {
+            $pdo->exec('ALTER TABLE members ADD COLUMN role_expires_at TEXT NULL');
+        }
     }
 
     /**
@@ -94,7 +132,7 @@ final class MemberManager
             $params[] = $trimmedStatus;
         }
 
-        $sql = 'SELECT id, email, name, role, status, quota_bytes, metadata_json, created_at, updated_at FROM members';
+        $sql = 'SELECT id, email, name, role, role_expires_at, status, quota_bytes, metadata_json, created_at, updated_at FROM members';
         if (count($clauses) > 0) {
             $sql .= ' WHERE ' . implode(' AND ', $clauses);
         }
@@ -166,12 +204,21 @@ final class MemberManager
             throw new \InvalidArgumentException('Member name must be at least 2 characters.');
         }
 
-        $rawId = trim((string) ($input['id'] ?? ''));
+        $rawId = trim((string) ($input['id'] ?? $input['slug'] ?? ''));
         $memberId = $rawId !== '' ? $this->validateMemberId($rawId) : 'mbr_' . bin2hex(random_bytes(5));
 
         $role = strtolower(trim((string) ($input['role'] ?? 'member')));
         if (!in_array($role, ['member', 'admin'], true)) {
             throw new \InvalidArgumentException('Role must be "member" or "admin".');
+        }
+
+        $roleExpiresAt = null;
+        if ($role === 'admin') {
+            $roleExpiresAt = $this->parseOptionalExpiration(
+                $input['role_expires_at'] ?? null,
+                $input['admin_expires_in_hours'] ?? $input['expires_in_hours'] ?? null,
+                $input['admin_expires_in_days'] ?? $input['expires_in_days'] ?? null
+            );
         }
 
         $status = strtolower(trim((string) ($input['status'] ?? 'active')));
@@ -186,10 +233,10 @@ final class MemberManager
         $pdo = $this->connect();
         try {
             $stmt = $pdo->prepare(
-                'INSERT INTO members (id, email, name, role, status, quota_bytes, metadata_json, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                'INSERT INTO members (id, email, name, role, role_expires_at, status, quota_bytes, metadata_json, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
             );
-            $stmt->execute([$memberId, $email, $name, $role, $status, $quotaBytes, $metadata, $now, $now]);
+            $stmt->execute([$memberId, $email, $name, $role, $roleExpiresAt, $status, $quotaBytes, $metadata, $now, $now]);
         } catch (\PDOException $e) {
             if (str_contains($e->getMessage(), 'UNIQUE')) {
                 throw new \InvalidArgumentException('A member with that ID or email already exists.');
@@ -218,6 +265,8 @@ final class MemberManager
 
         $updates = [];
         $params = [];
+        $revokeAdminTokens = false;
+        $nextRole = (string) $existing['role'];
 
         if (array_key_exists('name', $input)) {
             $name = $this->sanitizeName((string) $input['name']);
@@ -239,8 +288,31 @@ final class MemberManager
             if (!in_array($role, ['member', 'admin'], true)) {
                 throw new \InvalidArgumentException('Role must be "member" or "admin".');
             }
+            $nextRole = $role;
             $updates[] = 'role = ?';
             $params[] = $role;
+            if ($role === 'member') {
+                $updates[] = 'role_expires_at = ?';
+                $params[] = null;
+                $revokeAdminTokens = true;
+            }
+        }
+
+        $hasExpiryInput =
+            array_key_exists('role_expires_at', $input) ||
+            array_key_exists('admin_expires_in_hours', $input) ||
+            array_key_exists('admin_expires_in_days', $input) ||
+            array_key_exists('expires_in_hours', $input) ||
+            array_key_exists('expires_in_days', $input);
+
+        if ($hasExpiryInput && $nextRole === 'admin') {
+            $roleExpiresAt = $this->parseOptionalExpiration(
+                $input['role_expires_at'] ?? null,
+                $input['admin_expires_in_hours'] ?? $input['expires_in_hours'] ?? null,
+                $input['admin_expires_in_days'] ?? $input['expires_in_days'] ?? null
+            );
+            $updates[] = 'role_expires_at = ?';
+            $params[] = $roleExpiresAt;
         }
 
         if (array_key_exists('status', $input)) {
@@ -285,7 +357,72 @@ final class MemberManager
             throw $e;
         }
 
+        if ($revokeAdminTokens) {
+            $this->revokeMemberAdminTokens($id);
+        }
+
         return $this->getMember($id, $workspaces);
+    }
+
+    /**
+     * Grants a member the admin role with an optional expiration date/duration.
+     *
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public function grantAdminRole(string $memberId, array $input, ?WorkspaceManager $workspaces = null): array
+    {
+        $this->assertWritable();
+        $member = $this->assertActiveMember($memberId);
+        $id = (string) $member['id'];
+
+        $roleExpiresAt = $this->parseOptionalExpiration(
+            $input['role_expires_at'] ?? $input['expires_at'] ?? null,
+            $input['expires_in_hours'] ?? $input['admin_expires_in_hours'] ?? null,
+            $input['expires_in_days'] ?? $input['admin_expires_in_days'] ?? null
+        );
+
+        $pdo = $this->connect();
+        $stmt = $pdo->prepare('UPDATE members SET role = ?, role_expires_at = ?, updated_at = ? WHERE id = ?');
+        $stmt->execute(['admin', $roleExpiresAt, gmdate('c'), $id]);
+
+        $this->security->writeAuditLog('members.grant_admin', 'ok', [
+            'member_id' => $id,
+            'role_expires_at' => $roleExpiresAt,
+            'reason' => is_string($input['reason'] ?? null) ? mb_substr(trim($input['reason']), 0, 200, 'UTF-8') : '',
+        ]);
+
+        return $this->getMember($id, $workspaces);
+    }
+
+    /**
+     * Revokes a member's admin role immediately and invalidates their active admin-scoped MCP tokens.
+     *
+     * @return array<string, mixed>
+     */
+    public function revokeAdminRole(string $memberId, ?WorkspaceManager $workspaces = null): array
+    {
+        $this->assertWritable();
+        $id = $this->validateMemberId($memberId);
+        $existing = $this->findMemberRow($id);
+        if ($existing === null) {
+            throw new \InvalidArgumentException('Member not found: ' . $id);
+        }
+
+        $pdo = $this->connect();
+        $stmt = $pdo->prepare('UPDATE members SET role = ?, role_expires_at = NULL, updated_at = ? WHERE id = ?');
+        $stmt->execute(['member', gmdate('c'), $id]);
+
+        $revokedTokens = $this->revokeMemberAdminTokens($id);
+
+        $this->security->writeAuditLog('members.revoke_admin', 'ok', [
+            'member_id' => $id,
+            'revoked_admin_tokens' => $revokedTokens,
+        ]);
+
+        $member = $this->getMember($id, $workspaces);
+        $member['revoked_admin_tokens'] = $revokedTokens;
+        return $member;
     }
 
     /**
@@ -301,6 +438,9 @@ final class MemberManager
         }
 
         $pdo = $this->connect();
+        $delTokens = $pdo->prepare('DELETE FROM mcp_tokens WHERE member_id = ?');
+        $delTokens->execute([$id]);
+
         $stmt = $pdo->prepare('DELETE FROM members WHERE id = ?');
         $stmt->execute([$id]);
 
@@ -316,6 +456,359 @@ final class MemberManager
         ];
     }
 
+    // --- Direct PHP MCP Token Registry (stored hashed in members.sqlite) ---
+
+    /**
+     * Lists SQLite-backed PHP MCP tokens (never returns raw token secrets).
+     *
+     * @return array<string, mixed>
+     */
+    public function listTokens(string $memberId = '', bool $includeRevoked = false): array
+    {
+        $pdo = $this->connect();
+        $clauses = [];
+        $params = [];
+
+        if (trim($memberId) !== '') {
+            $clauses[] = 'member_id = ?';
+            $params[] = $this->validateMemberId($memberId);
+        }
+        if (!$includeRevoked) {
+            $clauses[] = 'revoked_at IS NULL';
+        }
+
+        $sql = 'SELECT id, member_id, label, token_prefix, scope, allow_email, expires_at, revoked_at, last_used_at, created_by, created_at FROM mcp_tokens';
+        if (count($clauses) > 0) {
+            $sql .= ' WHERE ' . implode(' AND ', $clauses);
+        }
+        $sql .= ' ORDER BY created_at DESC LIMIT 200';
+
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll();
+
+        $now = time();
+        $tokens = [];
+        foreach ($rows as $row) {
+            $tokens[] = $this->formatTokenRow($row, $now);
+        }
+
+        return [
+            'count' => count($tokens),
+            'tokens' => $tokens,
+        ];
+    }
+
+    /**
+     * Creates a hashed MCP Bearer token stored directly on the PHP server.
+     * Returns the raw token ONCE; only its SHA-256 hash is persisted.
+     *
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public function createToken(array $input, string $createdBy = 'root_admin'): array
+    {
+        $this->assertWritable();
+
+        $scope = strtolower(trim((string) ($input['scope'] ?? 'member')));
+        if (!in_array($scope, ['member', 'admin'], true)) {
+            throw new \InvalidArgumentException('Token scope must be "member" or "admin".');
+        }
+
+        $rawMemberId = trim((string) ($input['member_id'] ?? ''));
+        $member = null;
+        if ($scope === 'member') {
+            if ($rawMemberId === '') {
+                throw new \InvalidArgumentException('member_id is required for member-scoped MCP tokens.');
+            }
+            $member = $this->assertActiveMember($rawMemberId);
+        } elseif ($rawMemberId !== '') {
+            $member = $this->assertActiveMember($rawMemberId);
+            if (($member['effective_role'] ?? 'member') !== 'admin') {
+                throw new \InvalidArgumentException(
+                    'Member "' . $member['id'] . '" does not currently have an active admin role. Grant admin role first.'
+                );
+            }
+        }
+
+        $label = $this->sanitizeName((string) ($input['label'] ?? ''));
+        if ($label === '') {
+            $label = $member !== null ? ($scope === 'admin' ? $member['name'] . ' (Admin MCP)' : $member['name'] . ' MCP') : 'Host Admin MCP';
+        }
+        $label = mb_substr($label, 0, 80, 'UTF-8');
+
+        $allowEmail = $scope === 'admin' ? true : (bool) ($input['allow_email'] ?? false);
+
+        $expiresAt = $this->parseOptionalExpiration(
+            $input['expires_at'] ?? null,
+            $input['expires_in_hours'] ?? null,
+            $input['expires_in_days'] ?? null
+        );
+
+        // Cap member-linked admin tokens so they never outlive the member's admin role expiration
+        if ($scope === 'admin' && $member !== null && is_string($member['role_expires_at'] ?? null) && $member['role_expires_at'] !== '') {
+            $roleExpTs = strtotime((string) $member['role_expires_at']);
+            if ($roleExpTs !== false) {
+                $tokExpTs = $expiresAt !== null ? strtotime($expiresAt) : false;
+                if ($tokExpTs === false || $tokExpTs > $roleExpTs) {
+                    $expiresAt = gmdate('c', $roleExpTs);
+                }
+            }
+        }
+
+        $rawToken = 'ph_mcp_' . bin2hex(random_bytes(24));
+        $tokenHash = hash('sha256', $rawToken);
+        $tokenId = 'ptok_' . bin2hex(random_bytes(6));
+        $prefix = substr($rawToken, 0, 13) . '••••';
+        $now = gmdate('c');
+
+        $pdo = $this->connect();
+        $stmt = $pdo->prepare(
+            'INSERT INTO mcp_tokens (id, member_id, label, token_prefix, token_hash, scope, allow_email, expires_at, revoked_at, last_used_at, created_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)'
+        );
+        $stmt->execute([
+            $tokenId,
+            $member !== null ? (string) $member['id'] : null,
+            $label,
+            $prefix,
+            $tokenHash,
+            $scope,
+            $allowEmail ? 1 : 0,
+            $expiresAt,
+            mb_substr(trim($createdBy) !== '' ? trim($createdBy) : 'root_admin', 0, 80, 'UTF-8'),
+            $now,
+        ]);
+
+        $this->security->writeAuditLog('tokens.create', 'ok', [
+            'token_id' => $tokenId,
+            'member_id' => $member !== null ? (string) $member['id'] : null,
+            'scope' => $scope,
+            'expires_at' => $expiresAt,
+            'created_by' => $createdBy,
+        ]);
+
+        return [
+            'id' => $tokenId,
+            'member_id' => $member !== null ? (string) $member['id'] : null,
+            'label' => $label,
+            'prefix' => $prefix,
+            'token' => $rawToken,
+            'scope' => $scope,
+            'allow_email' => $allowEmail,
+            'expires_at' => $expiresAt,
+            'created_by' => $createdBy,
+            'created_at' => $now,
+        ];
+    }
+
+    /**
+     * Revokes a SQLite MCP token by ID.
+     *
+     * @return array<string, mixed>
+     */
+    public function revokeToken(string $tokenId, ?string $requiredScope = null): array
+    {
+        $this->assertWritable();
+        $id = trim($tokenId);
+        if (!preg_match('/^[a-zA-Z0-9_-]{6,64}$/', $id)) {
+            throw new \InvalidArgumentException('Invalid token_id format.');
+        }
+
+        $pdo = $this->connect();
+        $stmt = $pdo->prepare('SELECT id, member_id, scope, revoked_at FROM mcp_tokens WHERE id = ?');
+        $stmt->execute([$id]);
+        $row = $stmt->fetch();
+        if (!is_array($row)) {
+            throw new \InvalidArgumentException('MCP token not found: ' . $id);
+        }
+
+        if ($requiredScope !== null && (string) $row['scope'] !== $requiredScope) {
+            throw new \RuntimeException('Access denied: you may only revoke "' . $requiredScope . '"-scoped tokens.');
+        }
+
+        $now = gmdate('c');
+        $upd = $pdo->prepare('UPDATE mcp_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL');
+        $upd->execute([$now, $id]);
+
+        $this->security->writeAuditLog('tokens.revoke', 'ok', [
+            'token_id' => $id,
+            'member_id' => $row['member_id'] ?? null,
+            'scope' => $row['scope'] ?? null,
+        ]);
+
+        return [
+            'revoked' => true,
+            'id' => $id,
+            'revoked_at' => $row['revoked_at'] ?? $now,
+        ];
+    }
+
+    /**
+     * Checks whether any non-revoked SQLite MCP tokens exist on this host.
+     */
+    public function hasActiveTokens(): bool
+    {
+        $dataDir = rtrim((string) $this->config['data_dir'], DIRECTORY_SEPARATOR);
+        $dbPath = $dataDir . DIRECTORY_SEPARATOR . 'members.sqlite';
+        if (!file_exists($dbPath) || !extension_loaded('pdo_sqlite')) {
+            return false;
+        }
+        try {
+            $pdo = $this->connect();
+            $stmt = $pdo->query('SELECT 1 FROM mcp_tokens WHERE revoked_at IS NULL LIMIT 1');
+            return $stmt !== false && $stmt->fetchColumn() !== false;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Verifies a raw Bearer token against storage/data/members.sqlite (mcp_tokens).
+     * Enforces revocation, token expiration, member active status, and admin role expiration.
+     *
+     * @return array{
+     *   found: bool,
+     *   ok: bool,
+     *   status: int,
+     *   error?: string,
+     *   tier?: string,
+     *   actor?: string,
+     *   scope?: array{kind: string, member_id?: string, allow_email?: bool},
+     *   token_id?: string,
+     *   token_label?: string,
+     *   token_expires_at?: ?string,
+     *   role_expires_at?: ?string
+     * }
+     */
+    public function authenticateMcpToken(string $rawToken): array
+    {
+        $dataDir = rtrim((string) $this->config['data_dir'], DIRECTORY_SEPARATOR);
+        $dbPath = $dataDir . DIRECTORY_SEPARATOR . 'members.sqlite';
+        if (!file_exists($dbPath) || !extension_loaded('pdo_sqlite')) {
+            return ['found' => false, 'ok' => false, 'status' => 401];
+        }
+
+        $pdo = $this->connect();
+        $incomingHash = hash('sha256', $rawToken);
+        $stmt = $pdo->prepare(
+            'SELECT id, member_id, label, token_hash, scope, allow_email, expires_at, revoked_at
+             FROM mcp_tokens WHERE token_hash = ? LIMIT 1'
+        );
+        $stmt->execute([$incomingHash]);
+        $row = $stmt->fetch();
+
+        if (!is_array($row) || !hash_equals((string) $row['token_hash'], $incomingHash)) {
+            return ['found' => false, 'ok' => false, 'status' => 401];
+        }
+
+        if (is_string($row['revoked_at'] ?? null) && $row['revoked_at'] !== '') {
+            return [
+                'found' => true,
+                'ok' => false,
+                'status' => 401,
+                'error' => 'MCP token has been revoked.',
+            ];
+        }
+
+        $now = time();
+        $tokenExpiresAt = is_string($row['expires_at'] ?? null) && $row['expires_at'] !== '' ? $row['expires_at'] : null;
+        if ($tokenExpiresAt !== null) {
+            $expTs = strtotime($tokenExpiresAt);
+            if ($expTs !== false && $now >= $expTs) {
+                return [
+                    'found' => true,
+                    'ok' => false,
+                    'status' => 401,
+                    'error' => 'MCP token has expired.',
+                ];
+            }
+        }
+
+        $scopeKind = (string) ($row['scope'] ?? 'member');
+        $memberId = is_string($row['member_id'] ?? null) && $row['member_id'] !== '' ? (string) $row['member_id'] : null;
+        $allowEmail = ((int) ($row['allow_email'] ?? 0)) === 1;
+        $roleExpiresAt = null;
+
+        if ($memberId !== null) {
+            $memberRow = $this->findMemberRow($memberId);
+            if ($memberRow === null) {
+                return [
+                    'found' => true,
+                    'ok' => false,
+                    'status' => 401,
+                    'error' => 'Member account associated with this MCP token no longer exists.',
+                ];
+            }
+            $member = $this->formatMemberRow($memberRow);
+            if ($member['status'] !== 'active') {
+                return [
+                    'found' => true,
+                    'ok' => false,
+                    'status' => 403,
+                    'error' => 'Member account "' . $memberId . '" is currently suspended.',
+                ];
+            }
+
+            $roleExpiresAt = is_string($member['role_expires_at'] ?? null) ? $member['role_expires_at'] : null;
+
+            // Fail closed if an admin-scoped member token's admin role has expired or been revoked
+            if ($scopeKind === 'admin' && ($member['effective_role'] ?? 'member') !== 'admin') {
+                return [
+                    'found' => true,
+                    'ok' => false,
+                    'status' => 403,
+                    'error' => 'Admin role for member "' . $memberId . '" has expired or been revoked.',
+                ];
+            }
+        } elseif ($scopeKind === 'member') {
+            return [
+                'found' => true,
+                'ok' => false,
+                'status' => 401,
+                'error' => 'Malformed member-scoped MCP token.',
+            ];
+        }
+
+        // Best-effort last_used_at update
+        try {
+            $upd = $pdo->prepare('UPDATE mcp_tokens SET last_used_at = ? WHERE id = ?');
+            $upd->execute([gmdate('c', $now), (string) $row['id']]);
+        } catch (\Throwable) {
+            // Do not fail request on telemetry write error
+        }
+
+        $tier = $scopeKind === 'admin' ? 'admin' : 'member';
+        $actor = $memberId !== null
+            ? ('php-mcp-' . $tier . ':' . $memberId)
+            : ('php-mcp-admin:' . (string) $row['label']);
+
+        $scope = $tier === 'member'
+            ? [
+                'kind' => 'member',
+                'member_id' => (string) $memberId,
+                'allow_email' => $allowEmail,
+            ]
+            : [
+                'kind' => 'admin',
+                'member_id' => $memberId ?? '',
+                'allow_email' => true,
+            ];
+
+        return [
+            'found' => true,
+            'ok' => true,
+            'status' => 200,
+            'tier' => $tier,
+            'actor' => $actor,
+            'scope' => $scope,
+            'token_id' => (string) $row['id'],
+            'token_label' => (string) $row['label'],
+            'token_expires_at' => $tokenExpiresAt,
+            'role_expires_at' => $roleExpiresAt,
+        ];
+    }
+
     public function validateMemberId(string $raw): string
     {
         $id = strtolower(trim($raw));
@@ -327,6 +820,51 @@ final class MemberManager
         return $id;
     }
 
+    private function revokeMemberAdminTokens(string $memberId): int
+    {
+        $pdo = $this->connect();
+        $stmt = $pdo->prepare(
+            'UPDATE mcp_tokens SET revoked_at = ? WHERE member_id = ? AND scope = \'admin\' AND revoked_at IS NULL'
+        );
+        $stmt->execute([gmdate('c'), $memberId]);
+        return $stmt->rowCount();
+    }
+
+    private function parseOptionalExpiration(mixed $expiresAt, mixed $expiresInHours, mixed $expiresInDays): ?string
+    {
+        $now = time();
+
+        if ($expiresAt !== null && trim((string) $expiresAt) !== '') {
+            $raw = trim((string) $expiresAt);
+            $ts = strtotime($raw);
+            if ($ts === false) {
+                throw new \InvalidArgumentException('Invalid expiration timestamp. Provide an ISO-8601 UTC date (e.g. 2026-12-31T23:59:59Z).');
+            }
+            if ($ts <= $now) {
+                throw new \InvalidArgumentException('Expiration timestamp must be in the future.');
+            }
+            return gmdate('c', $ts);
+        }
+
+        if ($expiresInHours !== null && $expiresInHours !== '') {
+            $hours = is_numeric($expiresInHours) ? (float) $expiresInHours : 0.0;
+            if ($hours <= 0 || $hours > 87600) {
+                throw new \InvalidArgumentException('expires_in_hours must be between 1 and 87600.');
+            }
+            return gmdate('c', $now + (int) round($hours * 3600));
+        }
+
+        if ($expiresInDays !== null && $expiresInDays !== '') {
+            $days = is_numeric($expiresInDays) ? (float) $expiresInDays : 0.0;
+            if ($days <= 0 || $days > 3650) {
+                throw new \InvalidArgumentException('expires_in_days must be between 1 and 3650.');
+            }
+            return gmdate('c', $now + (int) round($days * 86400));
+        }
+
+        return null;
+    }
+
     /**
      * @return array<string, mixed>|null
      */
@@ -335,7 +873,7 @@ final class MemberManager
         $id = $this->validateMemberId($memberId);
         $pdo = $this->connect();
         $stmt = $pdo->prepare(
-            'SELECT id, email, name, role, status, quota_bytes, metadata_json, created_at, updated_at FROM members WHERE id = ?'
+            'SELECT id, email, name, role, role_expires_at, status, quota_bytes, metadata_json, created_at, updated_at FROM members WHERE id = ?'
         );
         $stmt->execute([$id]);
         $row = $stmt->fetch();
@@ -349,16 +887,67 @@ final class MemberManager
     private function formatMemberRow(array $row): array
     {
         $meta = json_decode((string) ($row['metadata_json'] ?? '{}'), true);
+        $storedRole = (string) $row['role'];
+        $roleExpiresAt = is_string($row['role_expires_at'] ?? null) && $row['role_expires_at'] !== ''
+            ? (string) $row['role_expires_at']
+            : null;
+        $roleExpired = false;
+        $effectiveRole = $storedRole;
+
+        if ($storedRole === 'admin' && $roleExpiresAt !== null) {
+            $expTs = strtotime($roleExpiresAt);
+            if ($expTs !== false && time() >= $expTs) {
+                $effectiveRole = 'member';
+                $roleExpired = true;
+            }
+        }
+
         return [
             'id' => (string) $row['id'],
             'email' => (string) $row['email'],
             'name' => (string) $row['name'],
-            'role' => (string) $row['role'],
+            'role' => $storedRole,
+            'effective_role' => $effectiveRole,
+            'role_expires_at' => $roleExpiresAt,
+            'role_expired' => $roleExpired,
             'status' => (string) $row['status'],
             'quota_bytes' => (int) $row['quota_bytes'],
             'metadata' => is_array($meta) ? $meta : (object) [],
             'created_at' => (string) $row['created_at'],
             'updated_at' => (string) $row['updated_at'],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private function formatTokenRow(array $row, int $now): array
+    {
+        $expiresAt = is_string($row['expires_at'] ?? null) && $row['expires_at'] !== '' ? (string) $row['expires_at'] : null;
+        $revokedAt = is_string($row['revoked_at'] ?? null) && $row['revoked_at'] !== '' ? (string) $row['revoked_at'] : null;
+        $expired = false;
+        if ($expiresAt !== null) {
+            $ts = strtotime($expiresAt);
+            if ($ts !== false && $now >= $ts) {
+                $expired = true;
+            }
+        }
+
+        return [
+            'id' => (string) $row['id'],
+            'member_id' => is_string($row['member_id'] ?? null) && $row['member_id'] !== '' ? (string) $row['member_id'] : null,
+            'label' => (string) $row['label'],
+            'prefix' => (string) $row['token_prefix'],
+            'scope' => (string) $row['scope'],
+            'allow_email' => ((int) ($row['allow_email'] ?? 0)) === 1,
+            'expires_at' => $expiresAt,
+            'expired' => $expired,
+            'revoked_at' => $revokedAt,
+            'active' => $revokedAt === null && !$expired,
+            'last_used_at' => is_string($row['last_used_at'] ?? null) && $row['last_used_at'] !== '' ? (string) $row['last_used_at'] : null,
+            'created_by' => (string) ($row['created_by'] ?? 'root_admin'),
+            'created_at' => (string) $row['created_at'],
         ];
     }
 

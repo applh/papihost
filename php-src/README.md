@@ -7,21 +7,23 @@ Lightweight, zero-dependency PHP 8.1+ management agent designed for standard sha
 ```text
 php-src/
 ├── public/                    # <-- Set as web server DocumentRoot (ONLY public files)
-│   ├── .htaccess              # Apache header forwarding, security headers & /api/<action> routing
+│   ├── .htaccess              # Apache header forwarding, security headers, /mcp & /api/<action> routing
 │   ├── api.php                # Minimal signed REST API front controller
+│   ├── mcp.php                # Native PHP Streamable HTTP MCP server front controller (/mcp)
 │   └── index.php              # Minimal locked-down status page
 ├── config/                    # Confidential (outside public/)
 │   ├── .htaccess              # Defense-in-depth HTTP deny
 │   ├── config.example.php     # Configuration template
 │   └── config.php             # Live secrets & credentials (generated or copied on server)
 ├── src/                       # Core PSR-4 classes (outside public/)
-│   ├── Application.php        # Request kernel & action router
+│   ├── Application.php        # Request kernel & shared action router
 │   ├── DatabaseManager.php    # Parameterized PDO inspector & query runner
 │   ├── Deployer.php           # Atomic bundle deploy, full-project ZIP upgrades & rollback
 │   ├── FileManager.php        # Confined file CRUD, atomic writes & search
 │   ├── MailService.php        # Outbound PHP mail() & optional SMTP relay with guardrails
+│   ├── McpServer.php          # Native PHP Streamable HTTP MCP server (2025-03-26 / 2025-06-18)
 │   ├── MemberManager.php      # SQLite-backed member registry & quota management
-│   ├── Security.php           # HMAC-SHA256 auth, nonce replay guard & path confinement
+│   ├── Security.php           # HMAC-SHA256 auth, MCP Bearer auth, nonce replay guard & path confinement
 │   ├── SystemInspector.php    # Runtime telemetry, log tailing & allowlisted cron runner
 │   └── WorkspaceManager.php   # Isolated per-member SQLite DBs & ZIP archive VFS
 ├── bin/                       # CLI-only utilities (outside public/)
@@ -32,6 +34,28 @@ php-src/
 │   ├── backups/               # Pre-write and pre-deploy rollback snapshots
 │   └── workspaces/            # Per-member isolated SQLite databases & workspace.zip VFS
 └── bootstrap.php              # PSR-4 autoloader & config loader (outside public/)
+```
+
+## Direct PHP MCP Server (`/mcp`)
+
+Any standard MCP client (Gemini CLI, Claude Desktop, Cursor, VS Code, MCP Inspector) can connect **directly** to your PHP shared host with zero Node.js middleman:
+
+- **Endpoint**: `https://your-domain.example/mcp` (or `https://your-domain.example/mcp.php` if `mod_rewrite` is disabled)
+- **Transport**: Streamable HTTP (`2025-03-26` / `2025-06-18`)
+- **Authentication**: `Authorization: Bearer <MCP_TOKEN>` configured via `mcp.token` in `config/config.php` or the `PAPIHOST_MCP_TOKEN` server environment variable.
+
+```json
+{
+  "mcpServers": {
+    "applh": {
+      "url": "https://your-domain.example/mcp",
+      "transport": "streamable-http",
+      "headers": {
+        "Authorization": "Bearer YOUR_PHP_MCP_TOKEN"
+      }
+    }
+  }
+}
 ```
 
 ## Requirements
@@ -45,9 +69,8 @@ php-src/
 1. Upload the `php-src/` bundle **outside** your existing public web directory (for example `/home/youruser/papihost/`).
 2. Point your domain or management subdomain's **DocumentRoot** to `/home/youruser/papihost/public` (in cPanel Domains, Plesk Hosting Settings, or Nginx `root`).
 3. Copy `config/config.example.php` to `config/config.php` (or use the PapiHost dashboard's pre-configured ZIP download, which places `config/config.php` outside `public/`).
-4. Set `site_root` in `config/config.php` to the directory PapiHost should manage (for example `dirname($baseDir) . '/public_html'` for your sibling website folder, or `$baseDir . '/site'` for an isolated directory).
-5. Verify HTTPS access to `https://agent.your-domain.example/index.php`.
-6. Register `https://agent.your-domain.example/api.php` in the PapiHost **Hosts** panel and click **Test Health**.
+4. Set `site_root` and `mcp.token` in `config/config.php` (or set `PAPIHOST_MCP_TOKEN` in your hosting environment).
+5. Connect any standard MCP client directly to `https://your-domain.example/mcp`, or optionally register `https://your-domain.example/api.php` in the PapiHost **Hosts** panel.
 
 ## CLI Cron Usage
 
@@ -57,12 +80,13 @@ Because `bin/cron.php` sits outside `public/` and enforces `PHP_SAPI === 'cli'`,
 php /home/youruser/papihost/bin/cron.php <job_id>
 ```
 
-For remote authenticated execution over HTTPS, send a signed request to `/api.php?action=cron.run`.
+For remote authenticated execution over HTTPS, send a signed request to `/api.php?action=cron.run` or invoke `papihost_run_cron` over `/mcp`.
 
 ## Security Architecture
 
-- **DocumentRoot Isolation**: Only `public/index.php`, `public/api.php`, and `public/.htaccess` reside in `public/`. All confidential files (`config/config.php`, `storage/`, `src/`, `bin/`, `bootstrap.php`) live outside the document root, with defense-in-depth `.htaccess` deny rules in `config/` and `storage/`.
-- **HMAC-SHA256 Signed Requests**: Every API call is signed over `METHOD`, `action`, `timestamp`, `nonce`, and `sha256(body)`.
+- **DocumentRoot Isolation**: Only `public/index.php`, `public/api.php`, `public/mcp.php`, SEO files, and `public/.htaccess` reside in `public/`. All confidential files (`config/config.php`, `storage/`, `src/`, `bin/`, `bootstrap.php`) live outside the document root, with defense-in-depth `.htaccess` deny rules in `config/` and `storage/`.
+- **Native MCP Bearer Auth & Origin Guard**: `/mcp` requires constant-time Bearer token validation (`mcp.token`, scoped `mcp.tokens`, or `PAPIHOST_MCP_TOKEN`), enforces rate limiting and audit logging, and blocks unauthorized cross-origin requests.
+- **HMAC-SHA256 Signed REST API**: Every `/api.php` call is signed over `METHOD`, `action`, `timestamp`, `nonce`, and `sha256(body)`.
 - **Replay Protection**: Rejects timestamps older than 5 minutes and deduplicates nonces in `storage/data/nonces.json`.
 - **Strict Path Confinement**: Resolves canonical paths via `realpath()`, blocks directory traversal and sensitive filenames (`config.php`, `.env`, `.htpasswd`), and prevents access to PapiHost's own private directories even if `site_root` is a parent folder.
 - **Automatic Backups**: File edits, multi-file bundles, and full-project ZIP upgrades snapshot existing files into `storage/backups/` for one-click rollback (including cleaning up newly created files on ZIP upgrade rollback).

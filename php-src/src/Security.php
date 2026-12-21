@@ -163,6 +163,289 @@ final class Security
     }
 
     /**
+     * Authenticates an incoming native PHP MCP HTTP request via Authorization: Bearer <token>.
+     * Resolves 3 authorization tiers:
+     *   - root_admin: config['mcp']['token'] / PAPIHOST_MCP_TOKEN / static admin tokens
+     *   - admin:      SQLite admin-scoped token (verified against active member + unexpired admin role)
+     *   - member:     SQLite or static member-scoped token (pinned to member's workspace)
+     *
+     * @return array{
+     *   ok: bool,
+     *   status: int,
+     *   error?: string,
+     *   tier?: string,
+     *   actor?: string,
+     *   scope?: array{kind: string, member_id?: string, allow_email?: bool},
+     *   token_id?: ?string,
+     *   token_expires_at?: ?string,
+     *   role_expires_at?: ?string
+     * }
+     */
+    public function authenticateMcpRequest(): array
+    {
+        $mcpConfig = is_array($this->config['mcp'] ?? null) ? $this->config['mcp'] : [];
+        if (array_key_exists('enabled', $mcpConfig) && $mcpConfig['enabled'] === false) {
+            return [
+                'ok' => false,
+                'status' => 404,
+                'error' => 'Direct PHP MCP endpoint is disabled in config/config.php.',
+            ];
+        }
+
+        // Optional IP allowlist
+        $allowedIps = $this->config['allowed_ips'] ?? [];
+        if (is_array($allowedIps) && count($allowedIps) > 0) {
+            $remoteIp = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+            if (!in_array($remoteIp, $allowedIps, true)) {
+                return [
+                    'ok' => false,
+                    'status' => 403,
+                    'error' => 'Client IP is not on the allowlist.',
+                ];
+            }
+        }
+
+        $configuredTokens = $this->getConfiguredMcpTokens($mcpConfig);
+        $members = new MemberManager($this, $this->config);
+
+        // Fail closed if neither static tokens nor SQLite tokens exist
+        if (count($configuredTokens) === 0 && !$members->hasActiveTokens()) {
+            return [
+                'ok' => false,
+                'status' => 503,
+                'error' => 'Direct PHP MCP token is not configured (set mcp.token in config/config.php, PAPIHOST_MCP_TOKEN, or issue a member token).',
+            ];
+        }
+
+        $bearer = $this->extractBearerToken();
+        if ($bearer === '') {
+            return [
+                'ok' => false,
+                'status' => 401,
+                'error' => 'Unauthorized. Provide Authorization: Bearer <MCP_TOKEN>.',
+            ];
+        }
+
+        // 1. Check static config.php / env tokens (root_admin or static member)
+        $matched = null;
+        foreach ($configuredTokens as $entry) {
+            if (hash_equals($entry['token'], $bearer)) {
+                $matched = $entry;
+                break;
+            }
+        }
+
+        if ($matched !== null) {
+            $now = time();
+            $rateKey = 'mcp:' . hash('sha256', $matched['token']);
+            if (!$this->checkRateLimit($rateKey, $now)) {
+                return [
+                    'ok' => false,
+                    'status' => 429,
+                    'error' => 'Rate limit exceeded.',
+                ];
+            }
+
+            $scope = $matched['scope'];
+            $tier = ($scope['kind'] ?? 'admin') === 'member' ? 'member' : 'root_admin';
+            if ($tier === 'root_admin') {
+                $scope = ['kind' => 'root_admin'];
+            }
+
+            return [
+                'ok' => true,
+                'status' => 200,
+                'tier' => $tier,
+                'actor' => $matched['actor'],
+                'scope' => $scope,
+                'token_id' => null,
+                'token_expires_at' => null,
+                'role_expires_at' => null,
+            ];
+        }
+
+        // 2. Check dynamic SQLite mcp_tokens (supports member & delegated admin tokens with expiration)
+        $dbAuth = $members->authenticateMcpToken($bearer);
+        if ($dbAuth['found']) {
+            if (!$dbAuth['ok']) {
+                return [
+                    'ok' => false,
+                    'status' => $dbAuth['status'],
+                    'error' => $dbAuth['error'] ?? 'Unauthorized.',
+                ];
+            }
+
+            $now = time();
+            $rateKey = 'mcp-db:' . hash('sha256', $bearer);
+            if (!$this->checkRateLimit($rateKey, $now)) {
+                return [
+                    'ok' => false,
+                    'status' => 429,
+                    'error' => 'Rate limit exceeded.',
+                ];
+            }
+
+            return [
+                'ok' => true,
+                'status' => 200,
+                'tier' => (string) ($dbAuth['tier'] ?? 'member'),
+                'actor' => (string) ($dbAuth['actor'] ?? 'php-mcp'),
+                'scope' => $dbAuth['scope'] ?? ['kind' => 'member'],
+                'token_id' => $dbAuth['token_id'] ?? null,
+                'token_expires_at' => $dbAuth['token_expires_at'] ?? null,
+                'role_expires_at' => $dbAuth['role_expires_at'] ?? null,
+            ];
+        }
+
+        return [
+            'ok' => false,
+            'status' => 401,
+            'error' => 'Invalid MCP bearer token.',
+        ];
+    }
+
+    /**
+     * Validates an Origin header for DNS-rebinding / cross-origin protection on /mcp.
+     * Requests with no Origin header (CLI/server MCP clients) are permitted.
+     *
+     * @return array{allowed: bool, matchedOrigin: string}
+     */
+    public function validateMcpOrigin(): array
+    {
+        $origin = $this->getHeader('Origin');
+        if ($origin === '') {
+            return ['allowed' => true, 'matchedOrigin' => ''];
+        }
+
+        $mcpConfig = is_array($this->config['mcp'] ?? null) ? $this->config['mcp'] : [];
+        $allowedOrigins = is_array($mcpConfig['allowed_origins'] ?? null) ? $mcpConfig['allowed_origins'] : [];
+
+        // Allow explicit configured origins (never wildcard '*')
+        foreach ($allowedOrigins as $candidate) {
+            if (!is_string($candidate)) {
+                continue;
+            }
+            $trimmed = rtrim(trim($candidate), '/');
+            if ($trimmed !== '' && $trimmed !== '*' && strcasecmp($trimmed, rtrim($origin, '/')) === 0) {
+                return ['allowed' => true, 'matchedOrigin' => rtrim($origin, '/')];
+            }
+        }
+
+        // Allow same-origin requests matching the current Host header
+        $host = strtolower(trim((string) ($_SERVER['HTTP_HOST'] ?? '')));
+        $parsedOrigin = parse_url($origin);
+        if (is_array($parsedOrigin) && isset($parsedOrigin['host'])) {
+            $originHost = strtolower((string) $parsedOrigin['host']);
+            if (isset($parsedOrigin['port'])) {
+                $originHost .= ':' . (int) $parsedOrigin['port'];
+            }
+            if ($host !== '' && $originHost === $host) {
+                return ['allowed' => true, 'matchedOrigin' => rtrim($origin, '/')];
+            }
+        }
+
+        return ['allowed' => false, 'matchedOrigin' => ''];
+    }
+
+    /**
+     * @param array<string, mixed> $mcpConfig
+     * @return array<int, array{
+     *   token: string,
+     *   actor: string,
+     *   scope: array{kind: string, member_id?: string, allow_email?: bool}
+     * }>
+     */
+    private function getConfiguredMcpTokens(array $mcpConfig): array
+    {
+        $entries = [];
+
+        $envToken = getenv('PAPIHOST_MCP_TOKEN');
+        if (is_string($envToken)) {
+            $envToken = trim($envToken);
+            if ($envToken !== '' && strlen($envToken) >= 16 && !str_starts_with($envToken, 'REPLACE_WITH_')) {
+                $entries[] = [
+                    'token' => $envToken,
+                    'actor' => 'php-mcp:env',
+                    'scope' => ['kind' => 'admin'],
+                ];
+            }
+        }
+
+        $primary = trim((string) ($mcpConfig['token'] ?? ''));
+        if ($primary !== '' && strlen($primary) >= 16 && !str_starts_with($primary, 'REPLACE_WITH_')) {
+            $entries[] = [
+                'token' => $primary,
+                'actor' => 'php-mcp:admin',
+                'scope' => ['kind' => 'admin'],
+            ];
+        }
+
+        $tokenList = $mcpConfig['tokens'] ?? [];
+        if (is_array($tokenList)) {
+            foreach ($tokenList as $idx => $item) {
+                if (is_string($item)) {
+                    $t = trim($item);
+                    if ($t !== '' && strlen($t) >= 16 && !str_starts_with($t, 'REPLACE_WITH_')) {
+                        $entries[] = [
+                            'token' => $t,
+                            'actor' => 'php-mcp:token-' . $idx,
+                            'scope' => ['kind' => 'admin'],
+                        ];
+                    }
+                    continue;
+                }
+                if (!is_array($item)) {
+                    continue;
+                }
+                $t = trim((string) ($item['token'] ?? ''));
+                if ($t === '' || strlen($t) < 16 || str_starts_with($t, 'REPLACE_WITH_')) {
+                    continue;
+                }
+                $label = trim((string) ($item['label'] ?? ('token-' . $idx)));
+                $kind = strtolower(trim((string) ($item['scope'] ?? 'admin')));
+                if ($kind === 'member') {
+                    $memberId = strtolower(trim((string) ($item['member_id'] ?? '')));
+                    if ($memberId === '') {
+                        continue;
+                    }
+                    $entries[] = [
+                        'token' => $t,
+                        'actor' => 'php-mcp-member:' . $memberId,
+                        'scope' => [
+                            'kind' => 'member',
+                            'member_id' => $memberId,
+                            'allow_email' => (bool) ($item['allow_email'] ?? false),
+                        ],
+                    ];
+                } else {
+                    $entries[] = [
+                        'token' => $t,
+                        'actor' => 'php-mcp:' . ($label !== '' ? $label : 'admin'),
+                        'scope' => ['kind' => 'admin'],
+                    ];
+                }
+            }
+        }
+
+        return $entries;
+    }
+
+    private function extractBearerToken(): string
+    {
+        $auth = $this->getHeader('Authorization');
+        if ($auth === '' && isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
+            $auth = trim((string) $_SERVER['REDIRECT_HTTP_AUTHORIZATION']);
+        }
+        if ($auth === '') {
+            return '';
+        }
+        if (preg_match('/^Bearer\s+(.+)$/i', $auth, $matches) === 1) {
+            return trim($matches[1]);
+        }
+        return '';
+    }
+
+    /**
      * Resolves a user-supplied relative path strictly within site_root.
      *
      * @throws \RuntimeException

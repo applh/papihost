@@ -93,12 +93,31 @@ export interface MemberRecord {
   email: string;
   name: string;
   role: 'member' | 'admin';
+  effective_role?: 'member' | 'admin';
+  role_expires_at?: string | null;
+  role_expired?: boolean;
   status: 'active' | 'suspended';
   quota_bytes: number;
   metadata?: Record<string, unknown>;
   created_at: string;
   updated_at: string;
   workspace?: WorkspaceQuotaMetrics;
+}
+
+export interface PhpMcpTokenRecord {
+  id: string;
+  member_id: string | null;
+  label: string;
+  prefix: string;
+  scope: 'member' | 'admin';
+  allow_email: boolean;
+  expires_at: string | null;
+  expired: boolean;
+  revoked_at: string | null;
+  active: boolean;
+  last_used_at: string | null;
+  created_by: string;
+  created_at: string;
 }
 
 export interface MailPolicy {

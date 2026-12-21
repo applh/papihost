@@ -16,6 +16,7 @@ export interface PhpSrcFileInfo {
 export interface PhpConfigOptions {
   apiKey: string;
   hmacSecret: string;
+  mcpToken?: string;
   siteRoot?: 'self_site' | 'public_html' | 'parent' | string;
   readOnly?: boolean;
   allowDbWrites?: boolean;
@@ -132,6 +133,9 @@ export function generateConfigPhpContent(options: PhpConfigOptions): string {
 
   const fallbackFrom = escapePhpSingleQuote((options.contactFrom || '').trim() || 'contact@applh.com');
   const fallbackTo = escapePhpSingleQuote((options.contactTo || '').trim() || 'contact@applh.com');
+  const mcpTokenValue = escapePhpSingleQuote(
+    (options.mcpToken || '').trim() || 'REPLACE_WITH_GENERATED_MCP_TOKEN'
+  );
   const mailRateLimit = Math.max(1, Math.min(500, Math.round(options.mailRateLimitPerHour ?? 30)));
   const workspaceQuotaMb = Math.max(1, Math.min(250, Math.round(options.workspaceQuotaMb ?? 25)));
   const allowedDomainsPhp = (options.mailAllowedDomains || [])
@@ -210,6 +214,12 @@ return [
             'gitlab.com',
         ],
     ],
+    'mcp' => [
+        'enabled' => true,
+        'token' => getenv('PAPIHOST_MCP_TOKEN') ?: '${mcpTokenValue}',
+        'tokens' => [],
+        'allowed_origins' => [],
+    ],
     'seo' => [
         'allow_bots' => ${options.seoIndexing ? 'true' : 'false'},
     ],
@@ -220,6 +230,7 @@ return [
 export async function buildPhpSrcZip(options?: {
   apiKey?: string;
   hmacSecret?: string;
+  mcpToken?: string;
   siteRoot?: string;
   readOnly?: boolean;
   allowDbWrites?: boolean;
@@ -247,6 +258,7 @@ export async function buildPhpSrcZip(options?: {
     const configPhp = generateConfigPhpContent({
       apiKey: options.apiKey,
       hmacSecret: options.hmacSecret,
+      mcpToken: options.mcpToken,
       siteRoot: options.siteRoot,
       readOnly: options.readOnly,
       allowDbWrites: options.allowDbWrites,

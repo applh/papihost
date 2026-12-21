@@ -24,6 +24,9 @@
   RewriteRule ^robots\.txt$ index.php?__seo=robots [L]
   RewriteRule ^sitemap\.xml$ index.php?__seo=sitemap [L]
 
+  # Direct PHP MCP Streamable HTTP endpoint: /mcp -> mcp.php
+  RewriteRule ^mcp$ mcp.php [QSA,L]
+
   # Optional clean API URL routing: /api/health -> api.php?action=health
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteCond %{REQUEST_FILENAME} !-d
@@ -37,10 +40,10 @@
   Header always set Referrer-Policy "strict-origin-when-cross-origin"
 </IfModule>
 
-<Files "api.php">
+<FilesMatch "^(api|mcp)\.php$">
   <IfModule mod_headers.c>
     Header always set X-Frame-Options "DENY"
     Header always set Referrer-Policy "no-referrer"
     Header always set Cache-Control "no-store, max-age=0"
   </IfModule>
-</Files>
+</FilesMatch>

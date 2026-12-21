@@ -119,6 +119,21 @@ return [
         ],
     ],
 
+    // Direct PHP MCP Streamable HTTP endpoint (/mcp and /mcp.php)
+    // Allows any standard MCP client to connect directly with Authorization: Bearer <token>.
+    'mcp' => [
+        'enabled' => true,
+        // Primary admin Bearer token (or set PAPIHOST_MCP_TOKEN in server environment)
+        'token' => getenv('PAPIHOST_MCP_TOKEN') ?: 'REPLACE_WITH_GENERATED_MCP_TOKEN',
+        // Optional additional scoped tokens:
+        // [
+        //   ['label' => 'Member Agent', 'token' => 'ph_mcp_...', 'scope' => 'member', 'member_id' => 'ada-dev', 'allow_email' => false],
+        // ]
+        'tokens' => [],
+        // Optional explicit browser origins allowed for CORS (never use '*'). Leave empty for CLI/server MCP clients.
+        'allowed_origins' => [],
+    ],
+
     // SEO bot referencing switch (default false when SEO_INDEXING_ENABLED is unset or 0)
     'seo' => [
         'allow_bots' => false,

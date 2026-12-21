@@ -49,16 +49,8 @@ final class Application
             $body = $decoded;
         }
 
-        $files = new FileManager($security, $config);
-        $deployer = new Deployer($security, $files, $config);
-        $database = new DatabaseManager($config);
-        $system = new SystemInspector($security, $config);
-        $mail = new MailService($config);
-        $workspaces = new WorkspaceManager($security, $config);
-        $members = new MemberManager($security, $config);
-
         try {
-            $data = $this->dispatch($action, $body, $files, $deployer, $database, $system, $mail, $members, $workspaces);
+            $data = $this->dispatchAction($action, $body, $security, $config);
             $security->writeAuditLog($action, 'ok');
             $this->sendJson(200, ['ok' => true, 'action' => $action, 'data' => $data]);
         } catch (\InvalidArgumentException $e) {
@@ -68,6 +60,31 @@ final class Application
             $security->writeAuditLog($action, 'error', ['message' => $e->getMessage()]);
             $this->sendJson(422, ['ok' => false, 'error' => $e->getMessage()]);
         }
+    }
+
+    /**
+     * Executes any supported PapiHost action directly against local PHP services.
+     * Shared by both the HMAC REST controller (public/api.php) and the native MCP server (public/mcp.php).
+     *
+     * @param array<string, mixed> $body
+     * @param array<string, mixed> $config
+     * @return array<string, mixed>
+     */
+    public function dispatchAction(
+        string $action,
+        array $body,
+        Security $security,
+        array $config
+    ): array {
+        $files = new FileManager($security, $config);
+        $deployer = new Deployer($security, $files, $config);
+        $database = new DatabaseManager($config);
+        $system = new SystemInspector($security, $config);
+        $mail = new MailService($config);
+        $workspaces = new WorkspaceManager($security, $config);
+        $members = new MemberManager($security, $config);
+
+        return $this->dispatch($action, $body, $files, $deployer, $database, $system, $mail, $members, $workspaces);
     }
 
     /**
@@ -192,6 +209,35 @@ final class Application
                 (string) ($body['member_id'] ?? $body['id'] ?? ''),
                 (bool) ($body['purge_workspace'] ?? true),
                 $workspaces
+            ),
+
+            'members.grant_admin' => $members->grantAdminRole(
+                (string) ($body['member_id'] ?? $body['id'] ?? ''),
+                $body,
+                $workspaces
+            ),
+
+            'members.revoke_admin' => $members->revokeAdminRole(
+                (string) ($body['member_id'] ?? $body['id'] ?? ''),
+                $workspaces
+            ),
+
+            // --- Direct PHP MCP Token Registry ---
+            'tokens.list' => $members->listTokens(
+                (string) ($body['member_id'] ?? $_GET['member_id'] ?? ''),
+                (bool) ($body['include_revoked'] ?? false)
+            ),
+
+            'tokens.create' => $members->createToken(
+                $body,
+                (string) ($body['actor'] ?? 'root_admin')
+            ),
+
+            'tokens.revoke' => $members->revokeToken(
+                (string) ($body['token_id'] ?? $body['id'] ?? ''),
+                is_string($body['required_scope'] ?? null) && $body['required_scope'] !== ''
+                    ? (string) $body['required_scope']
+                    : null
             ),
 
             // --- Virtual Workspaces (SQLite Databases + ZIP VFS) ---

@@ -1,0 +1,1289 @@
+<?php
+declare(strict_types=1);
+
+namespace PapiHost;
+
+/**
+ * Native PHP Streamable HTTP Model Context Protocol (MCP) Server.
+ *
+ * Allows any standard MCP client (Gemini CLI, Claude Desktop, Cursor, VS Code,
+ * MCP Inspector, custom agents) to connect directly to this shared PHP host at
+ * https://<your-domain>/mcp (or /mcp.php) using Authorization: Bearer <MCP_TOKEN>.
+ *
+ * Enforces 3 authorization tiers strictly on initialize, tools/list, and tools/call:
+ *   - root_admin: Full host control + granting/revoking member admin roles & admin MCP tokens.
+ *   - admin:      Host management + member management + member-scoped tokens (no admin escalation).
+ *   - member:     Isolated workspace SQLite + ZIP VFS tools (plus email if explicitly enabled).
+ */
+final class McpServer
+{
+    public const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
+
+    /** @var string[] */
+    private const SUPPORTED_PROTOCOL_VERSIONS = [
+        '2025-06-18',
+        '2025-03-26',
+        '2024-11-05',
+    ];
+
+    /** @var string[] */
+    private const WRITE_ACTIONS = [
+        'files.write',
+        'files.delete',
+        'files.mkdir',
+        'deploy.bundle',
+        'deploy.zip.stage',
+        'deploy.zip',
+        'deploy.zip.url',
+        'backups.rollback',
+        'cron.run',
+        'members.create',
+        'members.update',
+        'members.delete',
+        'members.grant_admin',
+        'members.revoke_admin',
+        'tokens.create',
+        'tokens.revoke',
+        'workspace.db.create',
+        'workspace.db.drop',
+        'workspace.vfs.write',
+        'workspace.vfs.delete',
+        'workspace.vfs.import',
+    ];
+
+    /** @var string[] */
+    private const ROOT_ADMIN_ONLY_TOOLS = [
+        'papihost_grant_member_admin',
+        'papihost_revoke_member_admin',
+    ];
+
+    /** @var string[] */
+    private const MEMBER_ALLOWED_TOOLS = [
+        'papihost_whoami',
+        'papihost_get_member',
+        'papihost_workspace_status',
+        'papihost_workspace_db_list',
+        'papihost_workspace_db_create',
+        'papihost_workspace_db_drop',
+        'papihost_workspace_db_query',
+        'papihost_workspace_vfs_list',
+        'papihost_workspace_vfs_read',
+        'papihost_workspace_vfs_write',
+        'papihost_workspace_vfs_delete',
+        'papihost_workspace_vfs_export',
+        'papihost_workspace_vfs_import',
+    ];
+
+    public function handleHttpRequest(): never
+    {
+        header('X-Content-Type-Options: nosniff');
+        header('Cache-Control: no-store, max-age=0');
+
+        try {
+            $config = loadConfig();
+        } catch (\RuntimeException $e) {
+            $status = $e->getCode() >= 400 && $e->getCode() < 600 ? (int) $e->getCode() : 503;
+            $this->sendJson($status, [
+                'jsonrpc' => '2.0',
+                'id' => null,
+                'error' => ['code' => -32000, 'message' => $e->getMessage()],
+            ]);
+        }
+
+        $security = new Security($config);
+        $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+
+        // Origin / DNS-rebinding check (MCP Streamable HTTP security requirement)
+        $originCheck = $security->validateMcpOrigin();
+        if (!$originCheck['allowed']) {
+            $security->writeAuditLog('mcp.origin', 'denied');
+            $this->sendJson(403, [
+                'jsonrpc' => '2.0',
+                'id' => null,
+                'error' => ['code' => -32001, 'message' => 'Origin not allowed.'],
+            ]);
+        }
+
+        if ($originCheck['matchedOrigin'] !== '') {
+            header('Access-Control-Allow-Origin: ' . $originCheck['matchedOrigin']);
+            header('Vary: Origin');
+            header('Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS');
+            header('Access-Control-Allow-Headers: Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id');
+            header('Access-Control-Expose-Headers: MCP-Protocol-Version');
+        }
+
+        if ($method === 'OPTIONS') {
+            http_response_code(204);
+            exit;
+        }
+
+        if (!in_array($method, ['GET', 'POST', 'DELETE'], true)) {
+            header('Allow: GET, POST, DELETE, OPTIONS');
+            $this->sendJson(405, ['ok' => false, 'error' => 'Method not allowed.']);
+        }
+
+        // Authenticate every MCP request with Bearer token
+        $auth = $security->authenticateMcpRequest();
+        if (!$auth['ok']) {
+            $security->writeAuditLog('mcp.auth', 'denied', ['status' => $auth['status']]);
+            if ($auth['status'] === 401) {
+                header('WWW-Authenticate: Bearer realm="papihost-mcp"');
+            }
+            if ($method === 'POST') {
+                $this->sendJson($auth['status'], [
+                    'jsonrpc' => '2.0',
+                    'id' => null,
+                    'error' => [
+                        'code' => -32001,
+                        'message' => $auth['error'] ?? 'Unauthorized.',
+                    ],
+                ]);
+            }
+            $this->sendJson($auth['status'], [
+                'ok' => false,
+                'error' => $auth['error'] ?? 'Unauthorized.',
+            ]);
+        }
+
+        $context = [
+            'tier' => (string) ($auth['tier'] ?? 'member'),
+            'actor' => (string) ($auth['actor'] ?? 'php-mcp'),
+            'scope' => is_array($auth['scope'] ?? null) ? $auth['scope'] : ['kind' => 'member'],
+            'token_id' => $auth['token_id'] ?? null,
+            'token_expires_at' => $auth['token_expires_at'] ?? null,
+            'role_expires_at' => $auth['role_expires_at'] ?? null,
+        ];
+
+        $requestedProtocol = trim((string) ($_SERVER['HTTP_MCP_PROTOCOL_VERSION'] ?? ''));
+        $protocolVersion = in_array($requestedProtocol, self::SUPPORTED_PROTOCOL_VERSIONS, true)
+            ? $requestedProtocol
+            : self::DEFAULT_PROTOCOL_VERSION;
+        header('MCP-Protocol-Version: ' . $protocolVersion);
+
+        if ($method === 'DELETE') {
+            http_response_code(204);
+            exit;
+        }
+
+        if ($method === 'GET') {
+            // Per MCP Streamable HTTP spec: return 405 if client specifically requests SSE stream only
+            $accept = strtolower((string) ($_SERVER['HTTP_ACCEPT'] ?? ''));
+            if (str_contains($accept, 'text/event-stream') && !str_contains($accept, 'application/json')) {
+                header('Allow: POST, GET, DELETE');
+                http_response_code(405);
+                exit;
+            }
+
+            $this->sendJson(200, [
+                'ok' => true,
+                'server' => 'papihost-php-mcp',
+                'runtime' => 'php',
+                'phpVersion' => PHP_VERSION,
+                'transport' => 'streamable-http',
+                'protocolVersion' => $protocolVersion,
+                'tier' => $context['tier'],
+                'actor' => $context['actor'],
+                'scope' => $context['scope'],
+                'tokenExpiresAt' => $context['token_expires_at'],
+                'roleExpiresAt' => $context['role_expires_at'],
+                'toolsCount' => count($this->getPermittedTools($context)),
+                'promptsCount' => count($this->getPermittedPrompts($context)),
+            ]);
+        }
+
+        // POST: JSON-RPC 2.0 single request or batch array
+        $rawBody = (string) file_get_contents('php://input');
+        $decoded = json_decode($rawBody, true);
+        if (!is_array($decoded)) {
+            $this->sendJson(400, [
+                'jsonrpc' => '2.0',
+                'id' => null,
+                'error' => ['code' => -32700, 'message' => 'Parse error: invalid JSON.'],
+            ]);
+        }
+
+        $app = new Application();
+
+        if (array_is_list($decoded)) {
+            if (count($decoded) === 0) {
+                $this->sendJson(400, [
+                    'jsonrpc' => '2.0',
+                    'id' => null,
+                    'error' => ['code' => -32600, 'message' => 'Invalid Request: empty batch.'],
+                ]);
+            }
+            $responses = [];
+            foreach ($decoded as $item) {
+                if (!is_array($item)) {
+                    $responses[] = [
+                        'jsonrpc' => '2.0',
+                        'id' => null,
+                        'error' => ['code' => -32600, 'message' => 'Invalid JSON-RPC 2.0 request.'],
+                    ];
+                    continue;
+                }
+                $resp = $this->handleJsonRpc($item, $context, $security, $config, $app);
+                if ($resp !== null) {
+                    $responses[] = $resp;
+                }
+            }
+            if (count($responses) === 0) {
+                http_response_code(202);
+                exit;
+            }
+            $this->sendJson(200, $responses);
+        }
+
+        $response = $this->handleJsonRpc($decoded, $context, $security, $config, $app);
+        if ($response === null) {
+            http_response_code(202);
+            exit;
+        }
+
+        $this->sendJson(200, $response);
+    }
+
+    /**
+     * Handles a single JSON-RPC 2.0 MCP message. Returns null for notifications.
+     *
+     * @param array<string, mixed> $req
+     * @param array<string, mixed> $context
+     * @param array<string, mixed> $config
+     * @return array<string, mixed>|null
+     */
+    public function handleJsonRpc(
+        array $req,
+        array $context,
+        Security $security,
+        array $config,
+        Application $app
+    ): ?array {
+        $hasId = array_key_exists('id', $req);
+        $id = $hasId ? $req['id'] : null;
+
+        if (($req['jsonrpc'] ?? '') !== '2.0' || !is_string($req['method'] ?? null)) {
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'error' => ['code' => -32600, 'message' => 'Invalid JSON-RPC 2.0 request.'],
+            ];
+        }
+
+        $method = (string) $req['method'];
+
+        // Notifications require no response (HTTP 202 Accepted)
+        if ($method === 'notifications/initialized' || str_starts_with($method, 'notifications/') || !$hasId) {
+            return null;
+        }
+
+        $params = is_array($req['params'] ?? null) ? $req['params'] : [];
+
+        return match ($method) {
+            'initialize' => $this->handleInitialize($id, $params, $context),
+            'ping' => ['jsonrpc' => '2.0', 'id' => $id, 'result' => new \stdClass()],
+            'tools/list' => [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => ['tools' => $this->getPermittedTools($context)],
+            ],
+            'tools/call' => $this->handleToolCall($id, $params, $context, $security, $config, $app),
+            'resources/list' => $this->handleResourcesList($id, $context),
+            'resources/read' => $this->handleResourcesRead($id, $params, $context, $security, $config, $app),
+            'prompts/list' => [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => ['prompts' => $this->getPermittedPrompts($context)],
+            ],
+            'prompts/get' => $this->handlePromptsGet($id, $params, $context),
+            default => [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'error' => ['code' => -32601, 'message' => 'Method not found: ' . $method],
+            ],
+        };
+    }
+
+    /**
+     * @param mixed $id
+     * @param array<string, mixed> $params
+     * @param array<string, mixed> $context
+     * @return array<string, mixed>
+     */
+    private function handleInitialize(mixed $id, array $params, array $context): array
+    {
+        $clientVersion = is_string($params['protocolVersion'] ?? null) ? trim($params['protocolVersion']) : '';
+        $negotiated = in_array($clientVersion, self::SUPPORTED_PROTOCOL_VERSIONS, true)
+            ? $clientVersion
+            : self::DEFAULT_PROTOCOL_VERSION;
+
+        $tier = (string) ($context['tier'] ?? 'member');
+        $scope = is_array($context['scope'] ?? null) ? $context['scope'] : [];
+        $memberId = (string) ($scope['member_id'] ?? '');
+        $allowEmail = (bool) ($scope['allow_email'] ?? false);
+        $tokenExp = is_string($context['token_expires_at'] ?? null) ? $context['token_expires_at'] : null;
+        $roleExp = is_string($context['role_expires_at'] ?? null) ? $context['role_expires_at'] : null;
+
+        $expiryNote = '';
+        if ($tokenExp !== null) {
+            $expiryNote .= ' Token expires at ' . $tokenExp . '.';
+        }
+        if ($roleExp !== null && $tier === 'admin') {
+            $expiryNote .= ' Admin role expires at ' . $roleExp . '.';
+        }
+
+        if ($tier === 'root_admin') {
+            $instructions = 'Authenticated as tier "root_admin" on this PHP shared host. You have full host management access, including granting/revoking expiring member admin roles and issuing admin or member MCP tokens. Call papihost_whoami or papihost_host_health to inspect capabilities.';
+        } elseif ($tier === 'admin') {
+            $instructions = sprintf(
+                'Authenticated as tier "admin"%s on this PHP shared host. You may manage site files, deployments, databases, logs, cron, emails, members, and member-scoped MCP tokens (root-only admin role elevation is restricted).%s Call papihost_whoami to inspect your active permissions.',
+                $memberId !== '' ? ' (member "' . $memberId . '")' : '',
+                $expiryNote
+            );
+        } else {
+            $instructions = sprintf(
+                'Authenticated as tier "member" (member "%s") on this PHP shared host. Manage your isolated SQLite databases and ZIP virtual filesystem%s.%s Call papihost_whoami to inspect your identity and allowed tools.',
+                $memberId,
+                $allowEmail ? ', and send permitted outbound emails' : '',
+                $expiryNote
+            );
+        }
+
+        return [
+            'jsonrpc' => '2.0',
+            'id' => $id,
+            'result' => [
+                'protocolVersion' => $negotiated,
+                'capabilities' => [
+                    'tools' => ['listChanged' => false],
+                    'resources' => ['subscribe' => false, 'listChanged' => false],
+                    'prompts' => ['listChanged' => false],
+                ],
+                'serverInfo' => [
+                    'name' => 'papihost-php-mcp',
+                    'version' => '1.3.0',
+                ],
+                'instructions' => $instructions,
+            ],
+        ];
+    }
+
+    /**
+     * @param mixed $id
+     * @param array<string, mixed> $params
+     * @param array<string, mixed> $context
+     * @param array<string, mixed> $config
+     * @return array<string, mixed>
+     */
+    private function handleToolCall(
+        mixed $id,
+        array $params,
+        array $context,
+        Security $security,
+        array $config,
+        Application $app
+    ): array {
+        $toolName = is_string($params['name'] ?? null) ? trim($params['name']) : '';
+        $args = is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
+        $tier = (string) ($context['tier'] ?? 'member');
+        $actor = (string) ($context['actor'] ?? 'php-mcp');
+        $scope = is_array($context['scope'] ?? null) ? $context['scope'] : [];
+
+        if ($toolName === '') {
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'error' => ['code' => -32602, 'message' => 'Missing required tool name.'],
+            ];
+        }
+
+        if (!$this->isToolPermitted($toolName, $context)) {
+            $security->writeAuditLog('mcp:' . $toolName, 'denied', ['actor' => $actor, 'tier' => $tier]);
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => $this->toolResult(
+                    ['error' => sprintf('Access denied: tool "%s" is not permitted for tier "%s".', $toolName, $tier)],
+                    true
+                ),
+            ];
+        }
+
+        // Built-in self-inspection tool available to all 3 tiers (root_admin, admin, member)
+        if ($toolName === 'papihost_whoami') {
+            $permittedNames = array_map(
+                static fn(array $t): string => (string) $t['name'],
+                $this->getPermittedTools($context)
+            );
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => $this->toolResult([
+                    'tier' => $tier,
+                    'actor' => $actor,
+                    'member_id' => ($scope['member_id'] ?? '') !== '' ? (string) $scope['member_id'] : null,
+                    'allow_email' => $tier !== 'member' ? true : (bool) ($scope['allow_email'] ?? false),
+                    'token_id' => $context['token_id'] ?? null,
+                    'token_expires_at' => $context['token_expires_at'] ?? null,
+                    'role_expires_at' => $context['role_expires_at'] ?? null,
+                    'read_only' => $security->isReadOnly(),
+                    'allowed_tools_count' => count($permittedNames),
+                    'allowed_tools' => $permittedNames,
+                ], false),
+            ];
+        }
+
+        // Prevent delegated member-admins from escalating privileges or minting/revoking admin tokens
+        if ($tier === 'admin') {
+            if ($toolName === 'papihost_create_member') {
+                $reqRole = strtolower(trim((string) ($args['role'] ?? 'member')));
+                if ($reqRole === 'admin') {
+                    $security->writeAuditLog('mcp:' . $toolName, 'denied', ['actor' => $actor, 'reason' => 'admin_role_requires_root']);
+                    return [
+                        'jsonrpc' => '2.0',
+                        'id' => $id,
+                        'result' => $this->toolResult(
+                            ['error' => 'Access denied: only root_admin may create members with the admin role.'],
+                            true
+                        ),
+                    ];
+                }
+            }
+
+            if ($toolName === 'papihost_update_member') {
+                if (
+                    array_key_exists('role', $args) ||
+                    array_key_exists('role_expires_at', $args) ||
+                    array_key_exists('admin_expires_in_hours', $args) ||
+                    array_key_exists('admin_expires_in_days', $args)
+                ) {
+                    $security->writeAuditLog('mcp:' . $toolName, 'denied', ['actor' => $actor, 'reason' => 'role_change_requires_root']);
+                    return [
+                        'jsonrpc' => '2.0',
+                        'id' => $id,
+                        'result' => $this->toolResult(
+                            ['error' => 'Access denied: only root_admin may change member roles or admin role expirations.'],
+                            true
+                        ),
+                    ];
+                }
+            }
+
+            if ($toolName === 'papihost_create_php_token') {
+                $reqScope = strtolower(trim((string) ($args['scope'] ?? 'member')));
+                if ($reqScope !== 'member') {
+                    $security->writeAuditLog('mcp:' . $toolName, 'denied', ['actor' => $actor, 'reason' => 'admin_token_requires_root']);
+                    return [
+                        'jsonrpc' => '2.0',
+                        'id' => $id,
+                        'result' => $this->toolResult(
+                            ['error' => 'Access denied: only root_admin may create admin-scoped MCP tokens.'],
+                            true
+                        ),
+                    ];
+                }
+            }
+
+            if ($toolName === 'papihost_revoke_php_token') {
+                $args['required_scope'] = 'member';
+            }
+        }
+
+        // Pin member_id strictly when using a member-scoped token
+        if ($tier === 'member') {
+            $scopedMember = strtolower(trim((string) ($scope['member_id'] ?? '')));
+            $requestedMember = strtolower(trim((string) ($args['member_id'] ?? $args['id'] ?? '')));
+            if ($requestedMember !== '' && $requestedMember !== $scopedMember) {
+                $security->writeAuditLog('mcp:' . $toolName, 'denied', ['actor' => $actor, 'requested_member' => $requestedMember]);
+                return [
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'result' => $this->toolResult(
+                        ['error' => sprintf('Access denied: this MCP token is scoped exclusively to member "%s".', $scopedMember)],
+                        true
+                    ),
+                ];
+            }
+            $args['member_id'] = $scopedMember;
+        }
+
+        $mapped = $this->mapToolToAction($toolName, $args, $actor);
+        if ($mapped === null) {
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => $this->toolResult(['error' => 'Unknown MCP tool: ' . $toolName], true),
+            ];
+        }
+
+        $action = $mapped['action'];
+        $payload = $mapped['payload'];
+
+        if ($security->isReadOnly() && in_array($action, self::WRITE_ACTIONS, true)) {
+            $security->writeAuditLog('mcp:' . $action, 'denied', ['actor' => $actor, 'reason' => 'read_only']);
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => $this->toolResult(['error' => 'Host is configured in read-only mode.'], true),
+            ];
+        }
+
+        try {
+            $data = $app->dispatchAction($action, $payload, $security, $config);
+            $security->writeAuditLog('mcp:' . $action, 'ok', ['actor' => $actor, 'tier' => $tier]);
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => $this->toolResult($data, false),
+            ];
+        } catch (\Throwable $e) {
+            $security->writeAuditLog('mcp:' . $action, 'error', ['actor' => $actor, 'tier' => $tier, 'message' => $e->getMessage()]);
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => $this->toolResult(['error' => $e->getMessage()], true),
+            ];
+        }
+    }
+
+    /**
+     * @param mixed $id
+     * @param array<string, mixed> $context
+     * @return array<string, mixed>
+     */
+    private function handleResourcesList(mixed $id, array $context): array
+    {
+        if (($context['tier'] ?? 'member') === 'member') {
+            return ['jsonrpc' => '2.0', 'id' => $id, 'result' => ['resources' => []]];
+        }
+
+        return [
+            'jsonrpc' => '2.0',
+            'id' => $id,
+            'result' => [
+                'resources' => [
+                    [
+                        'uri' => 'papihost://health',
+                        'name' => 'Host Runtime Health',
+                        'description' => 'Live PHP runtime version, extensions, disk quota, and site_root diagnostics.',
+                        'mimeType' => 'application/json',
+                    ],
+                    [
+                        'uri' => 'papihost://files',
+                        'name' => 'Site Root File Listing',
+                        'description' => 'Top-level files and directories inside the managed site_root.',
+                        'mimeType' => 'application/json',
+                    ],
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @param mixed $id
+     * @param array<string, mixed> $params
+     * @param array<string, mixed> $context
+     * @param array<string, mixed> $config
+     * @return array<string, mixed>
+     */
+    private function handleResourcesRead(
+        mixed $id,
+        array $params,
+        array $context,
+        Security $security,
+        array $config,
+        Application $app
+    ): array {
+        if (($context['tier'] ?? 'member') === 'member') {
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'error' => ['code' => -32001, 'message' => 'Host-level resources are restricted for member-scoped tokens.'],
+            ];
+        }
+
+        $uri = is_string($params['uri'] ?? null) ? trim($params['uri']) : '';
+
+        try {
+            if ($uri === 'papihost://health') {
+                $data = $app->dispatchAction('health', [], $security, $config);
+                return [
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'result' => [
+                        'contents' => [
+                            [
+                                'uri' => $uri,
+                                'mimeType' => 'application/json',
+                                'text' => (string) json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
+                            ],
+                        ],
+                    ],
+                ];
+            }
+
+            if ($uri === 'papihost://files') {
+                $data = $app->dispatchAction('files.list', ['path' => '', 'recursive' => false], $security, $config);
+                return [
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'result' => [
+                        'contents' => [
+                            [
+                                'uri' => $uri,
+                                'mimeType' => 'application/json',
+                                'text' => (string) json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
+                            ],
+                        ],
+                    ],
+                ];
+            }
+        } catch (\Throwable $e) {
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'error' => ['code' => -32000, 'message' => $e->getMessage()],
+            ];
+        }
+
+        return [
+            'jsonrpc' => '2.0',
+            'id' => $id,
+            'error' => ['code' => -32002, 'message' => 'Unknown resource URI: ' . $uri],
+        ];
+    }
+
+    /**
+     * @param mixed $id
+     * @param array<string, mixed> $params
+     * @param array<string, mixed> $context
+     * @return array<string, mixed>
+     */
+    private function handlePromptsGet(mixed $id, array $params, array $context): array
+    {
+        $name = is_string($params['name'] ?? null) ? trim($params['name']) : '';
+        $args = is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
+        $tier = (string) ($context['tier'] ?? 'member');
+        $isAdmin = $tier === 'root_admin' || $tier === 'admin';
+        $scope = is_array($context['scope'] ?? null) ? $context['scope'] : [];
+
+        if ($name === 'deploy-php-site' && $isAdmin) {
+            $notes = is_string($args['release_notes'] ?? null) && $args['release_notes'] !== ''
+                ? $args['release_notes']
+                : 'Agent release';
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => [
+                    'description' => 'Safe atomic deployment workflow for this PHP shared host.',
+                    'messages' => [
+                        [
+                            'role' => 'user',
+                            'content' => [
+                                'type' => 'text',
+                                'text' => sprintf(
+                                    'Call papihost_host_health to confirm writable site_root, then deploy files atomically via papihost_deploy_bundle with label "%s". Save the returned snapshot_id for rollback safety.',
+                                    $notes
+                                ),
+                            ],
+                        ],
+                    ],
+                ],
+            ];
+        }
+
+        if ($name === 'audit-shared-hosting' && $isAdmin) {
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => [
+                    'description' => 'Audit runtime health, recent PHP logs, files, and database schema.',
+                    'messages' => [
+                        [
+                            'role' => 'user',
+                            'content' => [
+                                'type' => 'text',
+                                'text' => 'Run papihost_host_health, papihost_tail_logs (lines: 80), papihost_list_files, and papihost_db_tables, then summarize any warnings or errors.',
+                            ],
+                        ],
+                    ],
+                ],
+            ];
+        }
+
+        if ($name === 'upgrade-project-from-zip' && $isAdmin) {
+            $version = is_string($args['version'] ?? null) && $args['version'] !== '' ? $args['version'] : 'v1.0.0';
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => [
+                    'description' => 'Preview and apply a full-project ZIP release upgrade with rollback snapshot.',
+                    'messages' => [
+                        [
+                            'role' => 'user',
+                            'content' => [
+                                'type' => 'text',
+                                'text' => sprintf(
+                                    'Run papihost_upgrade_project_zip or papihost_upgrade_project_from_url with dry_run: true for version "%s". Verify added/modified/deleted counts, then execute with dry_run: false and preserve_paths as needed.',
+                                    $version
+                                ),
+                            ],
+                        ],
+                    ],
+                ],
+            ];
+        }
+
+        if ($name === 'inspect-member-workspace') {
+            $memberId = $isAdmin
+                ? (is_string($args['member_id'] ?? null) && $args['member_id'] !== '' ? $args['member_id'] : '<member_id>')
+                : (string) ($scope['member_id'] ?? '');
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => [
+                    'description' => 'Inspect a member virtual workspace (SQLite databases and ZIP VFS).',
+                    'messages' => [
+                        [
+                            'role' => 'user',
+                            'content' => [
+                                'type' => 'text',
+                                'text' => sprintf(
+                                    'Call papihost_whoami, papihost_workspace_status, papihost_workspace_db_list, and papihost_workspace_vfs_list for member "%s" and summarize quota, tables, and stored files.',
+                                    $memberId
+                                ),
+                            ],
+                        ],
+                    ],
+                ],
+            ];
+        }
+
+        return [
+            'jsonrpc' => '2.0',
+            'id' => $id,
+            'error' => ['code' => -32602, 'message' => 'Unknown or restricted prompt: ' . $name],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $context
+     */
+    private function isToolPermitted(string $toolName, array $context): bool
+    {
+        $tier = (string) ($context['tier'] ?? 'member');
+        $scope = is_array($context['scope'] ?? null) ? $context['scope'] : [];
+
+        if ($tier === 'root_admin') {
+            return true;
+        }
+        if ($tier === 'admin') {
+            return !in_array($toolName, self::ROOT_ADMIN_ONLY_TOOLS, true);
+        }
+        if (in_array($toolName, self::MEMBER_ALLOWED_TOOLS, true)) {
+            return true;
+        }
+        if ($toolName === 'papihost_send_email' && (bool) ($scope['allow_email'] ?? false)) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * @param array<string, mixed> $args
+     * @return array{action: string, payload: array<string, mixed>}|null
+     */
+    private function mapToolToAction(string $name, array $args, string $actor): ?array
+    {
+        return match ($name) {
+            'papihost_host_health' => ['action' => 'health', 'payload' => []],
+            'papihost_list_files' => [
+                'action' => 'files.list',
+                'payload' => [
+                    'path' => (string) ($args['path'] ?? ''),
+                    'recursive' => (bool) ($args['recursive'] ?? false),
+                    'max_depth' => (int) ($args['max_depth'] ?? 2),
+                ],
+            ],
+            'papihost_read_file' => [
+                'action' => 'files.read',
+                'payload' => ['path' => (string) ($args['path'] ?? '')],
+            ],
+            'papihost_write_file' => [
+                'action' => 'files.write',
+                'payload' => [
+                    'path' => (string) ($args['path'] ?? ''),
+                    'content' => (string) ($args['content'] ?? ''),
+                    'encoding' => ($args['encoding'] ?? 'utf-8') === 'base64' ? 'base64' : 'utf-8',
+                    'backup' => array_key_exists('backup', $args) ? (bool) $args['backup'] : true,
+                ],
+            ],
+            'papihost_delete_file' => [
+                'action' => 'files.delete',
+                'payload' => [
+                    'path' => (string) ($args['path'] ?? ''),
+                    'recursive' => (bool) ($args['recursive'] ?? false),
+                ],
+            ],
+            'papihost_mkdir' => [
+                'action' => 'files.mkdir',
+                'payload' => ['path' => (string) ($args['path'] ?? '')],
+            ],
+            'papihost_search_files' => [
+                'action' => 'files.search',
+                'payload' => [
+                    'query' => (string) ($args['query'] ?? ''),
+                    'path' => (string) ($args['path'] ?? ''),
+                    'max_results' => (int) ($args['max_results'] ?? 40),
+                ],
+            ],
+            'papihost_deploy_bundle' => [
+                'action' => 'deploy.bundle',
+                'payload' => [
+                    'files' => is_array($args['files'] ?? null) ? $args['files'] : [],
+                    'label' => is_string($args['label'] ?? null) && $args['label'] !== '' ? $args['label'] : 'PHP MCP Deploy',
+                    'clear_opcache' => array_key_exists('clear_opcache', $args) ? (bool) $args['clear_opcache'] : true,
+                ],
+            ],
+            'papihost_stage_zip_chunk' => [
+                'action' => 'deploy.zip.stage',
+                'payload' => $args,
+            ],
+            'papihost_upgrade_project_zip' => [
+                'action' => 'deploy.zip',
+                'payload' => $args,
+            ],
+            'papihost_upgrade_project_from_url' => [
+                'action' => 'deploy.zip.url',
+                'payload' => $args,
+            ],
+            'papihost_list_releases' => [
+                'action' => 'deploy.releases',
+                'payload' => ['limit' => (int) ($args['limit'] ?? 30)],
+            ],
+            'papihost_list_backups' => ['action' => 'backups.list', 'payload' => []],
+            'papihost_rollback' => [
+                'action' => 'backups.rollback',
+                'payload' => ['snapshot_id' => (string) ($args['snapshot_id'] ?? '')],
+            ],
+            'papihost_db_tables' => ['action' => 'db.tables', 'payload' => []],
+            'papihost_db_describe' => [
+                'action' => 'db.describe',
+                'payload' => ['table' => (string) ($args['table'] ?? '')],
+            ],
+            'papihost_db_query' => [
+                'action' => 'db.query',
+                'payload' => [
+                    'sql' => (string) ($args['sql'] ?? ''),
+                    'params' => is_array($args['params'] ?? null) ? $args['params'] : [],
+                    'max_rows' => (int) ($args['max_rows'] ?? 100),
+                ],
+            ],
+            'papihost_tail_logs' => [
+                'action' => 'logs.tail',
+                'payload' => [
+                    'lines' => (int) ($args['lines'] ?? 80),
+                    'source' => ($args['source'] ?? 'php') === 'audit' ? 'audit' : 'php',
+                ],
+            ],
+            'papihost_list_cron' => ['action' => 'cron.list', 'payload' => []],
+            'papihost_run_cron' => [
+                'action' => 'cron.run',
+                'payload' => ['job_id' => (string) ($args['job_id'] ?? '')],
+            ],
+            'papihost_email_policy' => ['action' => 'email.policy', 'payload' => []],
+            'papihost_list_email_logs' => [
+                'action' => 'email.logs',
+                'payload' => ['limit' => (int) ($args['limit'] ?? 50)],
+            ],
+            'papihost_send_email' => [
+                'action' => 'email.send',
+                'payload' => array_merge($args, ['actor' => $actor]),
+            ],
+            'papihost_list_members' => [
+                'action' => 'members.list',
+                'payload' => [
+                    'search' => (string) ($args['search'] ?? ''),
+                    'status' => (string) ($args['status'] ?? ''),
+                ],
+            ],
+            'papihost_get_member' => [
+                'action' => 'members.get',
+                'payload' => ['member_id' => (string) ($args['member_id'] ?? $args['id'] ?? '')],
+            ],
+            'papihost_create_member' => ['action' => 'members.create', 'payload' => $args],
+            'papihost_update_member' => ['action' => 'members.update', 'payload' => $args],
+            'papihost_delete_member' => ['action' => 'members.delete', 'payload' => $args],
+            'papihost_grant_member_admin' => ['action' => 'members.grant_admin', 'payload' => $args],
+            'papihost_revoke_member_admin' => ['action' => 'members.revoke_admin', 'payload' => $args],
+            'papihost_list_php_tokens' => [
+                'action' => 'tokens.list',
+                'payload' => [
+                    'member_id' => (string) ($args['member_id'] ?? ''),
+                    'include_revoked' => (bool) ($args['include_revoked'] ?? false),
+                ],
+            ],
+            'papihost_create_php_token' => [
+                'action' => 'tokens.create',
+                'payload' => array_merge($args, ['actor' => $actor]),
+            ],
+            'papihost_revoke_php_token' => [
+                'action' => 'tokens.revoke',
+                'payload' => $args,
+            ],
+            'papihost_workspace_status' => ['action' => 'workspace.status', 'payload' => $args],
+            'papihost_workspace_db_list' => ['action' => 'workspace.db.list', 'payload' => $args],
+            'papihost_workspace_db_create' => ['action' => 'workspace.db.create', 'payload' => $args],
+            'papihost_workspace_db_drop' => ['action' => 'workspace.db.drop', 'payload' => $args],
+            'papihost_workspace_db_query' => ['action' => 'workspace.db.query', 'payload' => $args],
+            'papihost_workspace_vfs_list' => ['action' => 'workspace.vfs.list', 'payload' => $args],
+            'papihost_workspace_vfs_read' => ['action' => 'workspace.vfs.read', 'payload' => $args],
+            'papihost_workspace_vfs_write' => ['action' => 'workspace.vfs.write', 'payload' => $args],
+            'papihost_workspace_vfs_delete' => ['action' => 'workspace.vfs.delete', 'payload' => $args],
+            'papihost_workspace_vfs_export' => ['action' => 'workspace.vfs.export', 'payload' => $args],
+            'papihost_workspace_vfs_import' => ['action' => 'workspace.vfs.import', 'payload' => $args],
+            default => null,
+        };
+    }
+
+    /**
+     * @param array<string, mixed> $context
+     * @return array<int, array<string, mixed>>
+     */
+    private function getPermittedTools(array $context): array
+    {
+        $all = $this->getAllTools();
+        if (($context['tier'] ?? 'member') === 'root_admin') {
+            return $all;
+        }
+        return array_values(array_filter(
+            $all,
+            fn(array $tool): bool => $this->isToolPermitted((string) $tool['name'], $context)
+        ));
+    }
+
+    /**
+     * @param array<string, mixed> $context
+     * @return array<int, array<string, mixed>>
+     */
+    private function getPermittedPrompts(array $context): array
+    {
+        $prompts = [
+            [
+                'name' => 'deploy-php-site',
+                'description' => 'Safe atomic deployment workflow for this PHP shared host.',
+                'arguments' => [
+                    ['name' => 'release_notes', 'description' => 'Short release label', 'required' => false],
+                ],
+            ],
+            [
+                'name' => 'audit-shared-hosting',
+                'description' => 'Inspect runtime health, PHP logs, site files, and database schema.',
+                'arguments' => [],
+            ],
+            [
+                'name' => 'upgrade-project-from-zip',
+                'description' => 'Dry-run and execute a full-project ZIP release upgrade with rollback snapshot.',
+                'arguments' => [
+                    ['name' => 'version', 'description' => 'Release tag or version string', 'required' => false],
+                ],
+            ],
+            [
+                'name' => 'inspect-member-workspace',
+                'description' => 'Inspect a member virtual workspace (SQLite databases and ZIP VFS).',
+                'arguments' => [
+                    ['name' => 'member_id', 'description' => 'Member ID or slug', 'required' => false],
+                ],
+            ],
+        ];
+
+        if (($context['tier'] ?? 'member') === 'member') {
+            return array_values(array_filter(
+                $prompts,
+                static fn(array $p): bool => $p['name'] === 'inspect-member-workspace'
+            ));
+        }
+
+        return $prompts;
+    }
+
+    /**
+     * Builds an MCP tool definition ensuring empty properties encode as JSON object {}.
+     *
+     * @param array<string, array<string, mixed>> $properties
+     * @param string[] $required
+     * @return array<string, mixed>
+     */
+    private function toolDef(string $name, string $description, array $properties = [], array $required = []): array
+    {
+        $schema = [
+            'type' => 'object',
+            'properties' => count($properties) === 0 ? new \stdClass() : $properties,
+        ];
+        if (count($required) > 0) {
+            $schema['required'] = $required;
+        }
+        return [
+            'name' => $name,
+            'description' => $description,
+            'inputSchema' => $schema,
+        ];
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function getAllTools(): array
+    {
+        return [
+            $this->toolDef('papihost_whoami', 'Inspect your current MCP tier (root_admin, admin, or member), member ID, expiration timestamps, and permitted tool list.'),
+            $this->toolDef('papihost_host_health', 'Check PHP version, extensions, disk space, OPcache, and site_root diagnostics on this host.'),
+            $this->toolDef('papihost_list_files', 'List files and directories inside site_root.', [
+                'path' => ['type' => 'string', 'description' => 'Relative path inside site_root (default root).'],
+                'recursive' => ['type' => 'boolean', 'description' => 'Recurse into subdirectories.'],
+                'max_depth' => ['type' => 'integer', 'description' => 'Maximum recursion depth (0-5).'],
+            ]),
+            $this->toolDef('papihost_read_file', 'Read a file inside site_root (UTF-8 text or base64 for binary files).', [
+                'path' => ['type' => 'string', 'description' => 'Relative file path inside site_root.'],
+            ], ['path']),
+            $this->toolDef('papihost_write_file', 'Atomically create or update a file inside site_root with optional automatic backup.', [
+                'path' => ['type' => 'string', 'description' => 'Relative file path inside site_root.'],
+                'content' => ['type' => 'string', 'description' => 'File contents (UTF-8 string or base64).'],
+                'encoding' => ['type' => 'string', 'enum' => ['utf-8', 'base64']],
+                'backup' => ['type' => 'boolean', 'description' => 'Backup existing file before overwriting (default true).'],
+            ], ['path', 'content']),
+            $this->toolDef('papihost_delete_file', 'Delete a file or directory inside site_root.', [
+                'path' => ['type' => 'string', 'description' => 'Relative path inside site_root.'],
+                'recursive' => ['type' => 'boolean', 'description' => 'Required true for non-empty directories.'],
+            ], ['path']),
+            $this->toolDef('papihost_mkdir', 'Create a directory inside site_root.', [
+                'path' => ['type' => 'string', 'description' => 'Relative directory path to create.'],
+            ], ['path']),
+            $this->toolDef('papihost_search_files', 'Search text across files inside site_root.', [
+                'query' => ['type' => 'string', 'description' => 'Case-insensitive text to search for.'],
+                'path' => ['type' => 'string', 'description' => 'Optional subdirectory scope.'],
+                'max_results' => ['type' => 'integer', 'description' => 'Max matching lines (1-100).'],
+            ], ['query']),
+            $this->toolDef('papihost_deploy_bundle', 'Atomically deploy multiple files with automatic rollback snapshot and OPcache reset.', [
+                'files' => [
+                    'type' => 'array',
+                    'description' => 'Array of {path, content, encoding?} file objects.',
+                    'items' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'path' => ['type' => 'string'],
+                            'content' => ['type' => 'string'],
+                            'encoding' => ['type' => 'string', 'enum' => ['utf-8', 'base64']],
+                        ],
+                        'required' => ['path', 'content'],
+                    ],
+                ],
+                'label' => ['type' => 'string', 'description' => 'Release description label.'],
+                'clear_opcache' => ['type' => 'boolean', 'description' => 'Clear PHP OPcache after deploy (default true).'],
+            ], ['files']),
+            $this->toolDef('papihost_stage_zip_chunk', 'Upload a base64 chunk of a large project ZIP before calling papihost_upgrade_project_zip.', [
+                'upload_id' => ['type' => 'string', 'description' => 'Existing upload_id returned from chunk 0.'],
+                'chunk_index' => ['type' => 'integer', 'description' => 'Zero-based chunk index.'],
+                'total_chunks' => ['type' => 'integer', 'description' => 'Total chunk count.'],
+                'chunk_base64' => ['type' => 'string', 'description' => 'Base64-encoded chunk bytes.'],
+            ], ['chunk_index', 'total_chunks', 'chunk_base64']),
+            $this->toolDef('papihost_upgrade_project_zip', 'Upgrade the managed site from a base64 or staged ZIP archive with dry-run diff and rollback snapshot.', [
+                'zip_base64' => ['type' => 'string', 'description' => 'Base64 ZIP payload (omit if using upload_id).'],
+                'upload_id' => ['type' => 'string', 'description' => 'Staged upload_id from papihost_stage_zip_chunk.'],
+                'version' => ['type' => 'string', 'description' => 'Release version tag.'],
+                'mode' => ['type' => 'string', 'enum' => ['replace', 'overlay']],
+                'strip_root' => ['type' => 'boolean'],
+                'preserve_paths' => ['type' => 'array', 'items' => ['type' => 'string']],
+                'maintenance_mode' => ['type' => 'boolean'],
+                'dry_run' => ['type' => 'boolean'],
+                'clear_opcache' => ['type' => 'boolean'],
+            ]),
+            $this->toolDef('papihost_upgrade_project_from_url', 'Download a release ZIP from an allowlisted HTTPS URL and upgrade the site atomically.', [
+                'url' => ['type' => 'string', 'description' => 'Allowlisted HTTPS ZIP URL (e.g. GitHub/GitLab archive).'],
+                'version' => ['type' => 'string'],
+                'mode' => ['type' => 'string', 'enum' => ['replace', 'overlay']],
+                'strip_root' => ['type' => 'boolean'],
+                'preserve_paths' => ['type' => 'array', 'items' => ['type' => 'string']],
+                'maintenance_mode' => ['type' => 'boolean'],
+                'dry_run' => ['type' => 'boolean'],
+                'clear_opcache' => ['type' => 'boolean'],
+            ], ['url']),
+            $this->toolDef('papihost_list_releases', 'List recorded ZIP release upgrade history.', [
+                'limit' => ['type' => 'integer', 'description' => 'Maximum releases to return (default 30).'],
+            ]),
+            $this->toolDef('papihost_list_backups', 'List available pre-write and pre-deploy rollback snapshots.'),
+            $this->toolDef('papihost_rollback', 'Restore site files to a recorded snapshot_id.', [
+                'snapshot_id' => ['type' => 'string', 'description' => 'Snapshot ID from papihost_list_backups.'],
+            ], ['snapshot_id']),
+            $this->toolDef('papihost_db_tables', 'List tables in the configured PDO database.'),
+            $this->toolDef('papihost_db_describe', 'Inspect columns and indexes of a PDO database table.', [
+                'table' => ['type' => 'string', 'description' => 'Table name.'],
+            ], ['table']),
+            $this->toolDef('papihost_db_query', 'Run a parameterized SQL query against the configured PDO database.', [
+                'sql' => ['type' => 'string', 'description' => 'SQL query using ? or :named placeholders.'],
+                'params' => ['type' => 'array', 'description' => 'Bound parameter values.'],
+                'max_rows' => ['type' => 'integer', 'description' => 'Maximum rows returned (default 100).'],
+            ], ['sql']),
+            $this->toolDef('papihost_tail_logs', 'Read recent PHP error log or PapiHost audit log lines.', [
+                'lines' => ['type' => 'integer', 'description' => 'Number of lines to tail (default 80).'],
+                'source' => ['type' => 'string', 'enum' => ['php', 'audit']],
+            ]),
+            $this->toolDef('papihost_list_cron', 'List allowlisted cron jobs configured on this PHP host.'),
+            $this->toolDef('papihost_run_cron', 'Execute an allowlisted cron job by job_id.', [
+                'job_id' => ['type' => 'string', 'description' => 'Allowlisted cron job identifier.'],
+            ], ['job_id']),
+            $this->toolDef('papihost_email_policy', 'Inspect outbound email transport configuration, rate limits, and allowed domains.'),
+            $this->toolDef('papihost_list_email_logs', 'List recent outbound email delivery audit logs.', [
+                'limit' => ['type' => 'integer', 'description' => 'Maximum log entries to return (default 50).'],
+            ]),
+            $this->toolDef('papihost_send_email', 'Send an outbound email through this PHP host (PHP mail() or configured SMTP relay).', [
+                'to' => ['type' => 'string', 'description' => 'Recipient email address (or comma-separated addresses).'],
+                'subject' => ['type' => 'string', 'description' => 'Email subject line.'],
+                'text' => ['type' => 'string', 'description' => 'Plain-text email body.'],
+                'html' => ['type' => 'string', 'description' => 'Optional HTML email body.'],
+                'cc' => ['type' => 'string'],
+                'bcc' => ['type' => 'string'],
+                'reply_to' => ['type' => 'string'],
+                'from_name' => ['type' => 'string'],
+            ], ['to', 'subject']),
+            $this->toolDef('papihost_list_members', 'List members, effective roles, expirations, and workspace usage statistics.', [
+                'search' => ['type' => 'string'],
+                'status' => ['type' => 'string', 'enum' => ['active', 'suspended', '']],
+            ]),
+            $this->toolDef('papihost_get_member', 'Fetch a member profile, effective role, and workspace summary.', [
+                'member_id' => ['type' => 'string', 'description' => 'Member ID or slug.'],
+            ], ['member_id']),
+            $this->toolDef('papihost_create_member', 'Create a new member and provision their isolated SQLite + ZIP workspace.', [
+                'name' => ['type' => 'string'],
+                'email' => ['type' => 'string'],
+                'id' => ['type' => 'string', 'description' => 'Optional custom lowercase member ID/slug.'],
+                'role' => ['type' => 'string', 'enum' => ['member', 'admin']],
+                'role_expires_at' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC expiration when role is admin.'],
+                'admin_expires_in_hours' => ['type' => 'number'],
+                'admin_expires_in_days' => ['type' => 'number'],
+                'quota_mb' => ['type' => 'integer'],
+            ], ['name', 'email']),
+            $this->toolDef('papihost_update_member', 'Update member status, quota, or profile fields (role changes require root_admin).', [
+                'member_id' => ['type' => 'string'],
+                'name' => ['type' => 'string'],
+                'email' => ['type' => 'string'],
+                'role' => ['type' => 'string', 'enum' => ['member', 'admin']],
+                'role_expires_at' => ['type' => 'string'],
+                'status' => ['type' => 'string', 'enum' => ['active', 'suspended']],
+                'quota_mb' => ['type' => 'integer'],
+            ], ['member_id']),
+            $this->toolDef('papihost_delete_member', 'Delete a member, remove their MCP tokens, and optionally purge their isolated workspace.', [
+                'member_id' => ['type' => 'string'],
+                'purge_workspace' => ['type' => 'boolean'],
+            ], ['member_id']),
+            $this->toolDef('papihost_grant_member_admin', '[root_admin only] Grant a member the admin role with an optional expiration timestamp or duration.', [
+                'member_id' => ['type' => 'string', 'description' => 'Target active member ID.'],
+                'role_expires_at' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC expiration date (omit for permanent).'],
+                'expires_in_hours' => ['type' => 'number', 'description' => 'Optional duration in hours (e.g. 24).'],
+                'expires_in_days' => ['type' => 'number', 'description' => 'Optional duration in days (e.g. 7).'],
+                'reason' => ['type' => 'string', 'description' => 'Optional audit note.'],
+            ], ['member_id']),
+            $this->toolDef('papihost_revoke_member_admin', '[root_admin only] Revoke a member admin role immediately and invalidate their active admin MCP tokens.', [
+                'member_id' => ['type' => 'string', 'description' => 'Target member ID.'],
+            ], ['member_id']),
+            $this->toolDef('papihost_list_php_tokens', 'List SQLite-backed direct PHP MCP tokens (metadata, scope, expiration, and last-used time).', [
+                'member_id' => ['type' => 'string', 'description' => 'Optional member ID filter.'],
+                'include_revoked' => ['type' => 'boolean', 'description' => 'Include revoked tokens (default false).'],
+            ]),
+            $this->toolDef('papihost_create_php_token', 'Mint a direct PHP /mcp Bearer token stored hashed in members.sqlite with an optional expiration date.', [
+                'member_id' => ['type' => 'string', 'description' => 'Member ID (required for member scope; optional for root_admin admin tokens).'],
+                'scope' => ['type' => 'string', 'enum' => ['member', 'admin'], 'description' => 'Token tier (admin requires root_admin).'],
+                'label' => ['type' => 'string', 'description' => 'Friendly token label.'],
+                'allow_email' => ['type' => 'boolean', 'description' => 'Allow papihost_send_email for a member token.'],
+                'expires_at' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC expiration date.'],
+                'expires_in_hours' => ['type' => 'number', 'description' => 'Optional duration in hours.'],
+                'expires_in_days' => ['type' => 'number', 'description' => 'Optional duration in days.'],
+            ]),
+            $this->toolDef('papihost_revoke_php_token', 'Revoke a direct PHP /mcp Bearer token immediately by token_id.', [
+                'token_id' => ['type' => 'string', 'description' => 'Token ID (ptok_...).'],
+            ], ['token_id']),
+            $this->toolDef('papihost_workspace_status', 'Inspect storage usage, databases, and VFS summary for a member workspace.', [
+                'member_id' => ['type' => 'string'],
+            ], ['member_id']),
+            $this->toolDef('papihost_workspace_db_list', 'List SQLite databases inside a member workspace.', [
+                'member_id' => ['type' => 'string'],
+            ], ['member_id']),
+            $this->toolDef('papihost_workspace_db_create', 'Create a named SQLite database inside a member workspace.', [
+                'member_id' => ['type' => 'string'],
+                'db_name' => ['type' => 'string'],
+            ], ['member_id', 'db_name']),
+            $this->toolDef('papihost_workspace_db_drop', 'Drop a named SQLite database inside a member workspace.', [
+                'member_id' => ['type' => 'string'],
+                'db_name' => ['type' => 'string'],
+            ], ['member_id', 'db_name']),
+            $this->toolDef('papihost_workspace_db_query', 'List tables, describe schema, or run parameterized SQL on a member SQLite database.', [
+                'member_id' => ['type' => 'string'],
+                'db_name' => ['type' => 'string'],
+                'mode' => ['type' => 'string', 'enum' => ['tables', 'describe', 'query']],
+                'table' => ['type' => 'string'],
+                'sql' => ['type' => 'string'],
+                'params' => ['type' => 'array'],
+                'max_rows' => ['type' => 'integer'],
+            ], ['member_id']),
+            $this->toolDef('papihost_workspace_vfs_list', 'List files stored inside a member ZIP virtual filesystem.', [
+                'member_id' => ['type' => 'string'],
+                'prefix' => ['type' => 'string'],
+                'search' => ['type' => 'string'],
+            ], ['member_id']),
+            $this->toolDef('papihost_workspace_vfs_read', 'Read a file from a member ZIP virtual filesystem.', [
+                'member_id' => ['type' => 'string'],
+                'path' => ['type' => 'string'],
+            ], ['member_id', 'path']),
+            $this->toolDef('papihost_workspace_vfs_write', 'Write or update a file inside a member ZIP virtual filesystem.', [
+                'member_id' => ['type' => 'string'],
+                'path' => ['type' => 'string'],
+                'content' => ['type' => 'string'],
+                'encoding' => ['type' => 'string', 'enum' => ['utf-8', 'base64']],
+            ], ['member_id', 'path', 'content']),
+            $this->toolDef('papihost_workspace_vfs_delete', 'Delete a file or prefix inside a member ZIP virtual filesystem.', [
+                'member_id' => ['type' => 'string'],
+                'path' => ['type' => 'string'],
+                'recursive' => ['type' => 'boolean'],
+            ], ['member_id', 'path']),
+            $this->toolDef('papihost_workspace_vfs_export', 'Export a member ZIP virtual filesystem as base64.', [
+                'member_id' => ['type' => 'string'],
+            ], ['member_id']),
+            $this->toolDef('papihost_workspace_vfs_import', 'Import a base64 ZIP archive into a member virtual filesystem.', [
+                'member_id' => ['type' => 'string'],
+                'zip_base64' => ['type' => 'string'],
+                'mode' => ['type' => 'string', 'enum' => ['replace', 'merge']],
+            ], ['member_id', 'zip_base64']),
+        ];
+    }
+
+    /**
+     * @param mixed $data
+     * @return array{content: array<int, array{type: string, text: string}>, isError: bool}
+     */
+    private function toolResult(mixed $data, bool $isError = false): array
+    {
+        $text = is_string($data)
+            ? $data
+            : (string) json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+        return [
+            'content' => [
+                [
+                    'type' => 'text',
+                    'text' => $text,
+                ],
+            ],
+            'isError' => $isError,
+        ];
+    }
+
+    /**
+     * @param array<int|string, mixed> $payload
+     */
+    private function sendJson(int $status, array $payload): never
+    {
+        header('Content-Type: application/json; charset=utf-8');
+        http_response_code($status);
+        echo json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+}
