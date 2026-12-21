@@ -5,7 +5,11 @@ import {
   parseCompactEnvConfig,
   resolvePapiHostEnv,
 } from './envConfig';
-import { encodeCompactConfigToken } from '../../components/papihost/types';
+import {
+  buildCompactConfigPayload,
+  decodeCompactConfigToken,
+  encodeCompactConfigToken,
+} from '../../components/papihost/types';
 
 test('encodes and parses phcfg_ base64url compact config with single host', () => {
   const token = encodeCompactEnvConfig({
@@ -133,4 +137,50 @@ test('supports field aliases and surfaces safe diagnostic messages on invalid co
   const badRes = resolvePapiHostEnv({ PAPIHOST_CONFIG: '{"host":{"url":"not-a-url","key":"pk_1234","secret":"12345678"}}' });
   assert.equal(badRes.compactDiagnostic.status, 'invalid');
   assert.ok(badRes.compactDiagnostic.error?.includes('host.url'));
+});
+
+test('browser decodeCompactConfigToken decodes phcfg_ and JSON and re-encodes cleanly', () => {
+  const originalToken = encodeCompactConfigToken({
+    admin: 'adm-utf8-é-1234',
+    mcp: 'ph_mcp_browser_decode_test',
+    hosts: [
+      {
+        name: 'Primary Shared Host',
+        url: 'https://example.com/api.php',
+        key: 'pk_example1234',
+        secret: '0123456789abcdef0123456789abcdef',
+        env: 'staging',
+        ro: true,
+      },
+    ],
+  });
+
+  const decoded = decodeCompactConfigToken(`"${originalToken}"`);
+  assert.equal(decoded.ok, true);
+  assert.equal(decoded.format, 'phcfg');
+  assert.ok(decoded.config);
+  assert.equal(decoded.config.admin, 'adm-utf8-é-1234');
+  assert.equal(decoded.config.mcp, 'ph_mcp_browser_decode_test');
+  assert.equal(decoded.config.hosts.length, 1);
+  assert.equal(decoded.config.hosts[0].env, 'staging');
+  assert.equal(decoded.config.hosts[0].ro, true);
+
+  // Simulate editing admin passcode and re-exporting
+  const updatedPayload = buildCompactConfigPayload({
+    ...decoded.config,
+    admin: 'new-rotated-passcode-99',
+  });
+  const reencoded = encodeCompactConfigToken(updatedPayload);
+  const resolved = resolvePapiHostEnv({ PAPIHOST_CONFIG: reencoded });
+  assert.equal(resolved.compactConfigActive, true);
+  assert.equal(resolved.adminPasscode, 'new-rotated-passcode-99');
+  assert.equal(resolved.mcpToken, 'ph_mcp_browser_decode_test');
+  assert.equal(resolved.hosts.length, 1);
+  assert.equal(resolved.hosts[0].readOnly, true);
+  assert.equal(resolved.hosts[0].environment, 'staging');
+
+  // Invalid input fails cleanly
+  const bad = decodeCompactConfigToken('phcfg_not-valid!!!');
+  assert.equal(bad.ok, false);
+  assert.ok(bad.error);
 });

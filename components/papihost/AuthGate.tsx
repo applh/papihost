@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ArrowRight, KeyRound, Lock, Server, ShieldCheck, Terminal } from 'lucide-react';
+import Link from 'next/link';
+import { ArrowRight, FileCode2, KeyRound, Lock, Server, ShieldCheck, Terminal } from 'lucide-react';
 import { motion } from 'motion/react';
 import type { AuthStatusResponse } from './types';
 
@@ -67,9 +68,18 @@ export default function AuthGate({ authStatus, onAuthenticated }: AuthGateProps)
           <span aria-hidden="true">·</span>
           <span>MCP Streamable HTTP</span>
         </div>
-        <span className="text-xs font-medium text-slate-600 whitespace-nowrap shrink-0">
-          {isBootstrap ? 'Initial Setup' : 'Admin Access'}
-        </span>
+        <div className="flex items-center gap-4 shrink-0">
+          <Link
+            href="/config-tool"
+            className="text-xs font-medium text-blue-600 hover:text-blue-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <FileCode2 className="w-3.5 h-3.5" />
+            <span>Config Tool</span>
+          </Link>
+          <span className="text-xs font-medium text-slate-600 whitespace-nowrap">
+            {isBootstrap ? 'Initial Setup' : 'Admin Access'}
+          </span>
+        </div>
       </header>
 
       <main className="flex-1 flex items-center justify-center px-6 py-12">
@@ -209,9 +219,18 @@ export default function AuthGate({ authStatus, onAuthenticated }: AuthGateProps)
               </button>
             </form>
 
-            <p className="mt-5 text-xs text-slate-500 leading-relaxed">
-              Session tokens are kept strictly in browser memory and never written to local storage.
-            </p>
+            <div className="mt-5 pt-4 border-t border-slate-200 flex flex-col gap-2">
+              <Link
+                href="/config-tool"
+                className="text-xs font-medium text-blue-600 hover:text-blue-700 inline-flex items-center gap-1.5"
+              >
+                <FileCode2 className="w-3.5 h-3.5" />
+                <span>Need to decode or update PAPIHOST_CONFIG? Open Import / Export Tool</span>
+              </Link>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Session tokens are kept strictly in browser memory and never written to local storage.
+              </p>
+            </div>
           </section>
         </motion.div>
       </main>

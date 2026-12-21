@@ -202,3 +202,179 @@ export function encodeCompactConfigToken(payload: Record<string, unknown>): stri
   const b64url = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   return `phcfg_${b64url}`;
 }
+
+export interface EditableCompactHost {
+  id: string;
+  name: string;
+  url: string;
+  key: string;
+  secret: string;
+  env: 'production' | 'staging' | 'development';
+  provider: string;
+  ro: boolean;
+}
+
+export interface EditableCompactConfig {
+  admin: string;
+  mcp: string;
+  key: string;
+  hosts: EditableCompactHost[];
+}
+
+export interface DecodedCompactConfigResult {
+  ok: boolean;
+  format?: 'phcfg' | 'json' | 'base64';
+  config?: EditableCompactConfig;
+  error?: string;
+}
+
+function decodeBase64Utf8(payload: string): string {
+  const normalized = payload.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  const padded = normalized + '='.repeat(padLen);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+}
+
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function normalizeEditableHost(raw: unknown): EditableCompactHost | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const h = raw as Record<string, unknown>;
+  const rawEnv = asString(h.env ?? h.environment).trim();
+  const env: 'production' | 'staging' | 'development' =
+    rawEnv === 'staging' || rawEnv === 'development' ? rawEnv : 'production';
+  const rawRo = h.ro ?? h.read_only ?? h.readOnly;
+  return {
+    id: asString(h.id).trim(),
+    name: asString(h.name).trim(),
+    url: asString(h.url ?? h.endpointUrl ?? h.endpoint).trim(),
+    key: asString(h.key ?? h.api_key ?? h.apiKey).trim(),
+    secret: asString(h.secret ?? h.hmac_secret ?? h.hmacSecret).trim(),
+    env,
+    provider: asString(h.provider).trim(),
+    ro: Boolean(rawRo),
+  };
+}
+
+export function decodeCompactConfigToken(rawInput: string): DecodedCompactConfigResult {
+  let trimmed = (rawInput || '').trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Paste a PAPIHOST_CONFIG value (phcfg_... or JSON) to import.' };
+  }
+
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && !trimmed.startsWith('{"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+
+  let jsonText = '';
+  let format: 'phcfg' | 'json' | 'base64' = 'json';
+
+  if (trimmed.startsWith('{')) {
+    format = 'json';
+    jsonText = trimmed;
+  } else {
+    const isPrefixed = trimmed.startsWith('phcfg_');
+    format = isPrefixed ? 'phcfg' : 'base64';
+    const payload = (isPrefixed ? trimmed.slice('phcfg_'.length) : trimmed).replace(/\s+/g, '');
+    if (!payload) {
+      return { ok: false, error: 'The phcfg_ token payload is empty.' };
+    }
+    try {
+      const decoded = decodeBase64Utf8(payload).trim();
+      if (!decoded.startsWith('{')) {
+        return {
+          ok: false,
+          error: 'Decoded payload is not a JSON object. Check that the full token was copied.',
+        };
+      }
+      jsonText = decoded;
+    } catch {
+      return {
+        ok: false,
+        error: 'Could not decode base64/phcfg_ payload. Check for truncated or invalid characters.',
+      };
+    }
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return { ok: false, error: 'Decoded PAPIHOST_CONFIG payload is not valid JSON.' };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'PAPIHOST_CONFIG must decode to a JSON object.' };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const hosts: EditableCompactHost[] = [];
+
+  if (obj.host !== undefined) {
+    const single = normalizeEditableHost(obj.host);
+    if (single) hosts.push(single);
+  }
+  if (Array.isArray(obj.hosts)) {
+    for (const item of obj.hosts) {
+      const normalized = normalizeEditableHost(item);
+      if (normalized) hosts.push(normalized);
+    }
+  }
+
+  return {
+    ok: true,
+    format,
+    config: {
+      admin: asString(obj.admin ?? obj.adminPasscode ?? obj.admin_passcode).trim(),
+      mcp: asString(obj.mcp ?? obj.mcpToken ?? obj.mcp_token).trim(),
+      key: asString(obj.key ?? obj.encryptionKey ?? obj.encryption_key).trim(),
+      hosts,
+    },
+  };
+}
+
+export function buildCompactConfigPayload(
+  config: EditableCompactConfig
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+  const admin = config.admin.trim();
+  const mcp = config.mcp.trim();
+  const key = config.key.trim();
+
+  if (admin) payload.admin = admin;
+  if (mcp) payload.mcp = mcp;
+  if (key) payload.key = key;
+
+  const hosts = config.hosts
+    .filter((h) => h.url.trim() || h.key.trim() || h.secret.trim() || h.name.trim())
+    .map((h) => {
+      const entry: Record<string, unknown> = {
+        ...(h.id.trim() ? { id: h.id.trim() } : {}),
+        ...(h.name.trim() ? { name: h.name.trim() } : {}),
+        url: h.url.trim(),
+        key: h.key.trim(),
+        secret: h.secret.trim(),
+        ...(h.env !== 'production' ? { env: h.env } : {}),
+        ...(h.provider.trim() ? { provider: h.provider.trim() } : {}),
+        ...(h.ro ? { ro: true } : {}),
+      };
+      return entry;
+    });
+
+  if (hosts.length > 0) {
+    payload.hosts = hosts;
+  }
+
+  return payload;
+}
+
