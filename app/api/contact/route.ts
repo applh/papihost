@@ -19,17 +19,11 @@ function getClientIp(req: NextRequest): string {
 }
 
 export async function GET() {
-  const config = resolveContactConfig();
   return NextResponse.json(
     {
       ok: true,
       domain: PUBLISHED_DOMAIN,
-      to: config.to,
-      from: config.from,
-      routingSource: {
-        from: config.fromSource,
-        to: config.toSource,
-      },
+      contactFormEnabled: true,
     },
     {
       headers: {
@@ -92,7 +86,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       referenceId: 'APPLH-RECEIVED',
-      to: resolveContactConfig().to,
       message: 'Your inquiry has been received.',
     });
   }
@@ -105,10 +98,8 @@ export async function POST(req: NextRequest) {
       ok: true,
       referenceId: envelope.referenceId,
       receivedAt: envelope.receivedAt,
-      to: envelope.to,
-      from: envelope.from,
       topicLabel: envelope.topicLabel,
-      message: `Thank you, ${envelope.senderName}. Your message has been queued for ${envelope.to}.`,
+      message: `Thank you, ${envelope.senderName}. Your message has been queued for the applh.com studio team.`,
     },
     {
       status: 200,

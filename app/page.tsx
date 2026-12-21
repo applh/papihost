@@ -1,11 +1,9 @@
 import StudioLandingPage from '@/components/landing/StudioLandingPage';
-import { resolveContactConfig } from '@/lib/server/contactConfig';
 import { isSeoIndexingEnabled } from '@/lib/server/seoConfig';
 
 export const dynamic = 'force-dynamic';
 
 export default function HomePage() {
-  const contactConfig = resolveContactConfig();
   const seoEnabled = isSeoIndexingEnabled();
 
   const jsonLd = {
@@ -17,7 +15,6 @@ export default function HomePage() {
         name: 'applh.com',
         alternateName: 'applh AI Startup Studio',
         url: 'https://applh.com/',
-        email: contactConfig.to,
         description:
           'applh.com is an independent AI startup studio building applied AI web products and hands-on learning ecosystems, including fraise.ai.studio and formations.ai.studio.',
         subOrganization: [
@@ -67,10 +64,7 @@ export default function HomePage() {
           }}
         />
       )}
-      <StudioLandingPage
-        contactTo={contactConfig.to}
-        contactFrom={contactConfig.from}
-      />
+      <StudioLandingPage />
     </>
   );
 }

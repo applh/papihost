@@ -24,8 +24,6 @@ if ($seoRoute === 'sitemap') {
 $seoEnabled = $seo->isEnabled();
 
 $mailer = new PapiHost\ContactMailer();
-$addresses = $mailer->resolveAddresses();
-$publicContactEmail = $addresses['to'];
 
 $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 $acceptHeader = (string) ($_SERVER['HTTP_ACCEPT'] ?? '');
@@ -105,7 +103,6 @@ $jsonLd = json_encode([
             'name' => 'applh.com',
             'alternateName' => 'applh AI Startup Studio',
             'url' => 'https://applh.com/',
-            'email' => $publicContactEmail,
             'description' => $pageDescription,
             'subOrganization' => [
                 [
@@ -629,8 +626,10 @@ $jsonLd = json_encode([
             <div class="fact-value">fraise.ai.studio &middot; formations.ai.studio</div>
           </div>
           <div>
-            <div class="fact-label">Direct Contact Desk</div>
-            <div class="fact-value mono"><?php echo $h($publicContactEmail); ?></div>
+            <div class="fact-label">Studio Contact</div>
+            <div class="fact-value">
+              <a class="venture-link" href="#contact">Use Contact Form &rarr;</a>
+            </div>
           </div>
         </div>
       </div>
@@ -727,8 +726,10 @@ $jsonLd = json_encode([
               Reach our studio team directly regarding venture partnerships, <span class="mono">fraise.ai.studio</span> product collaborations, or custom workshops through <span class="mono">formations.ai.studio</span>.
             </p>
             <div style="margin-top: 28px; padding-top: 20px; border-top: 1px solid var(--border); font-size: 14px;">
-              <div class="fact-label">Direct Email</div>
-              <a class="mono venture-link" href="mailto:<?php echo $h($publicContactEmail); ?>"><?php echo $h($publicContactEmail); ?></a>
+              <div class="fact-label">Inquiry Routing</div>
+              <p style="margin: 6px 0 0 0; color: var(--ink-secondary); font-size: 13px;">
+                Use the contact form to reach the <span class="mono">applh.com</span> studio team securely.
+              </p>
             </div>
           </div>
 
@@ -852,7 +853,7 @@ $jsonLd = json_encode([
       <nav class="footer-links" aria-label="Footer links">
         <a href="https://fraise.ai.studio" target="_blank" rel="noopener noreferrer">fraise.ai.studio</a>
         <a href="https://formations.ai.studio" target="_blank" rel="noopener noreferrer">formations.ai.studio</a>
-        <a href="mailto:<?php echo $h($publicContactEmail); ?>"><?php echo $h($publicContactEmail); ?></a>
+        <a href="#contact">Contact</a>
       </nav>
     </div>
   </footer>

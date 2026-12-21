@@ -80,6 +80,8 @@ test('PHP entry points bootstrap from outside public/ and landing page implement
   assert.ok(indexPhp.content.includes('application/ld+json'));
   assert.ok(indexPhp.content.includes('rel="canonical"'));
   assert.ok(indexPhp.content.includes('PapiHost\\SeoControl'));
+  assert.equal(indexPhp.content.includes('mailto:'), false);
+  assert.equal(indexPhp.content.includes('publicContactEmail'), false);
   assert.ok(robotsTxt && robotsTxt.content.includes('Disallow: /'));
   assert.ok(sitemapXml && sitemapXml.content.includes('<urlset'));
   assert.ok(seoControl && seoControl.content.includes('SEO_INDEXING_ENABLED'));

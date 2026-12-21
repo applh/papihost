@@ -142,7 +142,6 @@ final class ContactMailer
                 'ok' => true,
                 'status' => 200,
                 'referenceId' => 'APPLH-RECEIVED',
-                'to' => $addresses['to'],
                 'message' => 'Thank you. Your inquiry has been received.',
             ];
         }
@@ -218,7 +217,7 @@ final class ContactMailer
             return [
                 'ok' => false,
                 'status' => 502,
-                'message' => 'Mail delivery is currently unavailable on this server. Please email ' . $addresses['to'] . ' directly.',
+                'message' => 'Mail delivery is currently unavailable on this server. Please try again later.',
             ];
         }
 
@@ -226,8 +225,7 @@ final class ContactMailer
             'ok' => true,
             'status' => 200,
             'referenceId' => $referenceId,
-            'to' => $addresses['to'],
-            'message' => sprintf('Thank you, %s. Your message has been sent to %s.', $name, $addresses['to']),
+            'message' => sprintf('Thank you, %s. Your message has been sent to the applh.com studio team.', $name),
         ];
     }
 

@@ -2,15 +2,10 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { ArrowUpRight, Mail } from 'lucide-react';
+import { ArrowUpRight } from 'lucide-react';
 import type { ContactTopicId } from '@/lib/contactTopics';
 import ContactForm from './ContactForm';
 import StudioImage from './StudioImage';
-
-interface StudioLandingPageProps {
-  contactTo: string;
-  contactFrom: string;
-}
 
 const ECOSYSTEM_VENTURES: Array<{
   id: ContactTopicId;
@@ -83,10 +78,7 @@ const APPROACH_PRINCIPLES = [
   },
 ];
 
-export default function StudioLandingPage({
-  contactTo,
-  contactFrom,
-}: StudioLandingPageProps) {
+export default function StudioLandingPage() {
   const [selectedTopic, setSelectedTopic] = useState<ContactTopicId>('studio');
 
   function handleSelectVentureInquiry(topic: ContactTopicId) {
@@ -237,13 +229,13 @@ export default function StudioLandingPage({
               </dd>
             </div>
             <div>
-              <dt className="text-xs font-medium text-slate-500">Direct Contact Desk</dt>
-              <dd className="mt-1.5 font-mono text-sm font-semibold text-slate-900">
+              <dt className="text-xs font-medium text-slate-500">Studio Contact</dt>
+              <dd className="mt-1.5 text-sm font-semibold text-slate-900">
                 <a
-                  href={`mailto:${contactTo}`}
+                  href="#contact"
                   className="hover:text-blue-700 hover:underline underline-offset-4 transition-colors"
                 >
-                  {contactTo}
+                  Use Contact Form &rarr;
                 </a>
               </dd>
             </div>
@@ -411,34 +403,18 @@ export default function StudioLandingPage({
                   </p>
                 </div>
 
-                <div className="pt-6 border-t border-slate-200 space-y-4 text-sm">
-                  <div>
-                    <div className="text-xs font-medium text-slate-500">Direct Email</div>
-                    <a
-                      href={`mailto:${contactTo}`}
-                      className="mt-1 font-mono font-semibold text-blue-700 hover:text-blue-900 hover:underline underline-offset-4 inline-flex items-center gap-2"
-                    >
-                      <Mail className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span>{contactTo}</span>
-                    </a>
-                  </div>
-
-                  <div>
-                    <div className="text-xs font-medium text-slate-500">Configured Mail Routing</div>
-                    <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                      Sender (<span className="font-mono text-slate-800">{contactFrom}</span>) and
-                      recipient (<span className="font-mono text-slate-800">{contactTo}</span>)
-                      resolve from environment variables or{' '}
-                      <span className="font-mono text-slate-800">config.php</span>, defaulting to{' '}
-                      <span className="font-mono text-slate-800">contact@applh.com</span>.
-                    </p>
-                  </div>
+                <div className="pt-6 border-t border-slate-200 space-y-3 text-sm">
+                  <div className="text-xs font-medium text-slate-500">Inquiry Routing</div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Submit your message using the contact form and select the relevant ecosystem
+                    focus. Inquiries are delivered securely to the{' '}
+                    <span className="font-mono text-slate-800">applh.com</span> studio team.
+                  </p>
                 </div>
               </div>
 
               <div className="lg:col-span-7">
                 <ContactForm
-                  recipientEmail={contactTo}
                   selectedTopic={selectedTopic}
                   onTopicChange={setSelectedTopic}
                 />
@@ -477,10 +453,10 @@ export default function StudioLandingPage({
               formations.ai.studio
             </a>
             <a
-              href={`mailto:${contactTo}`}
-              className="font-mono text-xs text-slate-700 hover:text-slate-950 hover:underline underline-offset-4"
+              href="#contact"
+              className="text-xs text-slate-700 hover:text-slate-950 hover:underline underline-offset-4"
             >
-              {contactTo}
+              Contact
             </a>
             <Link
               href="/console"

@@ -5,7 +5,6 @@ import { ArrowRight, CheckCircle2, AlertCircle } from 'lucide-react';
 import { CONTACT_TOPICS, type ContactTopicId } from '@/lib/contactTopics';
 
 interface ContactFormProps {
-  recipientEmail: string;
   selectedTopic: ContactTopicId;
   onTopicChange: (topic: ContactTopicId) => void;
 }
@@ -19,14 +18,12 @@ interface FieldErrors {
 
 interface SubmissionSuccess {
   referenceId: string;
-  to: string;
   message: string;
   topicLabel: string;
   submittedTopic: ContactTopicId;
 }
 
 export default function ContactForm({
-  recipientEmail,
   selectedTopic,
   onTopicChange,
 }: ContactFormProps) {
@@ -98,15 +95,14 @@ export default function ContactForm({
         setFormError(
           typeof data.error === 'string'
             ? data.error
-            : `Unable to submit your message right now. You can also write directly to ${recipientEmail}.`
+            : 'Unable to submit your message right now. Please try again in a moment.'
         );
         return;
       }
 
       setSuccess({
         referenceId: String(data.referenceId || 'APPLH-RECEIVED'),
-        to: String(data.to || recipientEmail),
-        message: String(data.message || `Your inquiry has been queued for ${recipientEmail}.`),
+        message: String(data.message || 'Your inquiry has been queued for our studio team.'),
         topicLabel: String(
           data.topicLabel ||
             CONTACT_TOPICS.find((t) => t.id === selectedTopic)?.label ||
@@ -120,9 +116,7 @@ export default function ContactForm({
       setMessage('');
       setWebsite('');
     } catch {
-      setFormError(
-        `Network error while sending your message. Please try again or email ${recipientEmail} directly.`
-      );
+      setFormError('Network error while sending your message. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -153,10 +147,6 @@ export default function ContactForm({
             </dd>
           </div>
           <div>
-            <dt className="text-slate-500">Routed Destination</dt>
-            <dd className="mt-1 font-mono font-medium text-slate-900">{activeSuccess.to}</dd>
-          </div>
-          <div className="sm:col-span-2">
             <dt className="text-slate-500">Ecosystem Focus</dt>
             <dd className="mt-1 font-medium text-slate-900">{activeSuccess.topicLabel}</dd>
           </div>
@@ -337,7 +327,7 @@ export default function ContactForm({
           </p>
         ) : (
           <p id="contact-message-hint" className="mt-1.5 text-xs text-slate-500">
-            Delivered to <span className="font-mono text-slate-700">{recipientEmail}</span> via studio mail routing.
+            Routed directly to the applh.com studio team.
           </p>
         )}
       </div>
