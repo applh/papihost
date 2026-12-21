@@ -78,7 +78,11 @@ const APPROACH_PRINCIPLES = [
   },
 ];
 
-export default function StudioLandingPage() {
+interface StudioLandingPageProps {
+  currentYear: number;
+}
+
+export default function StudioLandingPage({ currentYear }: StudioLandingPageProps) {
   const [selectedTopic, setSelectedTopic] = useState<ContactTopicId>('studio');
 
   function handleSelectVentureInquiry(topic: ContactTopicId) {
@@ -432,7 +436,7 @@ export default function StudioLandingPage() {
             <span aria-hidden="true">·</span>
             <span>AI Startup Studio</span>
             <span aria-hidden="true">·</span>
-            <span>&copy; {new Date().getUTCFullYear()}</span>
+            <span>&copy; {currentYear}</span>
           </div>
 
           <nav aria-label="Footer navigation" className="flex flex-wrap items-center gap-5">

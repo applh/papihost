@@ -5,6 +5,7 @@ export const dynamic = 'force-dynamic';
 
 export default function HomePage() {
   const seoEnabled = isSeoIndexingEnabled();
+  const currentYear = new Date().getUTCFullYear();
 
   const jsonLd = {
     '@context': 'https://schema.org',
@@ -64,7 +65,7 @@ export default function HomePage() {
           }}
         />
       )}
-      <StudioLandingPage />
+      <StudioLandingPage currentYear={currentYear} />
     </>
   );
 }

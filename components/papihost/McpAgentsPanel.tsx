@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useSyncExternalStore } from 'react';
 import {
   Check,
   Copy,
@@ -92,10 +92,12 @@ export default function McpAgentsPanel({
     body: string;
   } | null>(null);
 
-  const origin =
-    typeof window !== 'undefined' && window.location.origin
-      ? window.location.origin
-      : 'https://your-papihost-url.run.app';
+  const origin = useSyncExternalStore(
+    () => () => {},
+    () => window.location.origin || 'https://your-papihost-url.run.app',
+    () => 'https://your-papihost-url.run.app'
+  );
+
   const mcpUrl = `${origin}/api/mcp`;
   const displayToken = newlyCreatedToken || '<YOUR_MCP_BEARER_TOKEN>';
 
