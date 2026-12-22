@@ -1,0 +1,36 @@
+# PapiHost Public Cache Directory Hardening (IONOS Apache 2.4 Safe)
+# Strictly disables script/CGI execution, blocks dotfiles and executable extensions,
+# and prevents MIME-type sniffing for cached static assets and HTML pages.
+
+Options -ExecCGI -Indexes
+
+# Strip PHP/CGI handlers so cached files can never execute as server-side code
+RemoveHandler .php .php3 .php4 .php5 .php7 .php8 .phtml .phar .pht .phps .cgi .pl .py .sh
+RemoveType .php .php3 .php4 .php5 .php7 .php8 .phtml .phar .pht .phps .cgi .pl .py .sh
+
+# Deny direct access to all hidden dotfiles (.htaccess, .env, etc.)
+<FilesMatch "^\.">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+# Defense-in-depth: block any script or config file (including double extensions like .php.jpg)
+<FilesMatch "\.(?:php[0-9]?|phtml|phar|pht|phps|cgi|pl|py|sh|inc|ini)(?:\.|$)">
+  SetHandler default-handler
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+</IfModule>

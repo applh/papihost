@@ -3,7 +3,7 @@
 > **Instructions**: Attach this file at the start of every Google AI Studio conversation and replace the latest sprint section with the handoff block generated at the end of each conversation.
 
 ## Current Status
-- **Active Phase**: Ready to start **Sprint 1**
+- **Active Phase**: **Sprint 1 Complete** — Ready to start **Sprint 2**
 - **Target Runtime**: PHP 8.1+ on IONOS Shared Hosting (Apache 2.4, `pdo_sqlite`, `zip`, `fileinfo`, OPcache; zero Composer dependencies)
 - **Next Conversation Mode**: **Build / Code Mode** (Thinking: Medium, Temperature: `0.2`)
 
@@ -32,7 +32,7 @@
 
 ## Completed Sprints Log
 
-- [ ] **Sprint 1**: Core Foundations (`CacheConfig`, `CacheException*`, `SafePath`, `DomainRegistry`, `public/cache/public/.htaccess`)
+- [x] **Sprint 1**: Core Foundations (`CacheConfig`, `CacheException*`, `SafePath`, `DomainRegistry`, `public/cache/public/.htaccess`, `tests/sprint1_test.php`)
 - [ ] **Sprint 2**: SQLite Hybrid Store (`CacheEntry`, `CacheStore` with `<= 64 KB` BLOB / `> 64 KB` disk + `flock()`)
 - [ ] **Sprint 3**: Secure Lazy ZIP Extractor (`ZipCacheExtractor` + `WorkspaceManager` invalidation hook)
 - [ ] **Sprint 4**: HTTP Responder (`WorkspaceAccessInterface`, `MemberWorkspaceAccess`, `HttpFileResponder` with `304` & `206 Range`)
@@ -43,4 +43,38 @@
 
 ## Public API Signatures (Update After Each Sprint)
 
-_None yet — populate after completing Sprint 1._
+### Sprint 1 — Files Created
+- `php-src/src/Cache/CacheConfig.php`
+- `php-src/src/Cache/CacheException.php`
+- `php-src/src/Cache/CacheSecurityException.php`
+- `php-src/src/Cache/CacheNotFoundException.php`
+- `php-src/src/Cache/SafePath.php`
+- `php-src/src/Cache/DomainRegistry.php`
+- `php-src/public/cache/public/.htaccess`
+- `php-src/tests/sprint1_test.php`
+
+### Sprint 1 — Public Signatures (`namespace PapiHost\Cache`)
+- `class CacheException extends \RuntimeException`
+- `final class CacheSecurityException extends CacheException`
+- `final class CacheNotFoundException extends CacheException`
+- `final class CacheConfig`:
+  - Readonly properties: `bool $enabled`, `string $storageDir`, `string $publicCacheDir`, `string $domainsCacheFile`, `string $workspacesDir`, `bool $publicBypassEnabled`, `string $sqliteJournalMode` (`'DELETE'`|`'WAL'`), `int $blobThresholdBytes` (`65536`), `int $maxDiskBytes` (`524288000`), `int $maxDiskFiles` (`10000`), `int $maxSingleEntryBytes` (`157286400`), `int $touchThrottleSec` (`300`), `int $probabilisticGcPercent` (`1`), `int $publicDefaultTtlSec` (`3600`), `string $privateCacheControl`, `array $domains`
+  - `public function __construct(array $config = [])`
+  - `public static function fromArray(array $config = []): self`
+  - `public function sqlitePath(): string`
+  - `public function locksDir(): string`
+  - `public function privateDir(): string`
+  - `public function domainsCachePath(): string`
+  - `public function toArray(): array`
+- `final class SafePath`:
+  - `public static function sanitizeHost(string $rawHost): string`
+  - `public static function normalizeZipEntry(string $rawPath): string`
+  - `public static function normalizePublicUri(string $rawUri): string`
+  - `public static function shardedRelativePath(string $cacheKey): string`
+- `final class DomainRegistry`:
+  - `public function __construct(CacheConfig $config, ?string $cacheFile = null)`
+  - `public function resolveHost(string $rawHost): ?array`
+  - `public function rebuild(array $domains): void`
+  - `public function all(): array`
+  - `public function cacheFilePath(): string`
+  - `public function clearMemoryCache(): void`

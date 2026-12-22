@@ -10,12 +10,13 @@ import {
   readPhpSrcFile,
 } from './phpSrc';
 
-test('public/ document root contains ONLY minimal index.php and .htaccess front controller', () => {
+test('public/ document root contains ONLY minimal index.php, .htaccess front controller, and hardened public cache .htaccess', () => {
   const files = listPhpSrcFiles();
   const publicPaths = files.filter((f) => f.exposure === 'public').map((f) => f.path);
 
   assert.deepEqual(publicPaths, [
     'public/.htaccess',
+    'public/cache/public/.htaccess',
     'public/index.php',
   ]);
 });
@@ -32,6 +33,12 @@ test('confidential and internal files are organized outside public/ and legacy r
     'config/.htaccess',
     'config/config.example.php',
     'src/Application.php',
+    'src/Cache/CacheConfig.php',
+    'src/Cache/CacheException.php',
+    'src/Cache/CacheNotFoundException.php',
+    'src/Cache/CacheSecurityException.php',
+    'src/Cache/DomainRegistry.php',
+    'src/Cache/SafePath.php',
     'src/ContactMailer.php',
     'src/DatabaseManager.php',
     'src/Deployer.php',
@@ -46,6 +53,7 @@ test('confidential and internal files are organized outside public/ and legacy r
     'src/SystemInspector.php',
     'src/WorkspaceManager.php',
     'storage/.htaccess',
+    'tests/sprint1_test.php',
   ];
 
   for (const rel of expectedPrivate) {
@@ -288,4 +296,61 @@ test('PHP runtime implements 3-tier RBAC, expiring admin roles, papihost_whoami,
   assert.ok(mcpServer.content.includes("'papihost_create_php_token'"));
   assert.ok(mcpServer.content.includes("'papihost_revoke_php_token'"));
 });
+
+test('Sprint 1 PHP Cache subsystem files declare strict types, PapiHost\\Cache namespace, and security safeguards', () => {
+  const cacheConfig = readPhpSrcFile('src/Cache/CacheConfig.php');
+  const cacheException = readPhpSrcFile('src/Cache/CacheException.php');
+  const cacheSecurityException = readPhpSrcFile('src/Cache/CacheSecurityException.php');
+  const cacheNotFoundException = readPhpSrcFile('src/Cache/CacheNotFoundException.php');
+  const safePath = readPhpSrcFile('src/Cache/SafePath.php');
+  const domainRegistry = readPhpSrcFile('src/Cache/DomainRegistry.php');
+  const publicCacheHtaccess = readPhpSrcFile('public/cache/public/.htaccess');
+  const sprint1Test = readPhpSrcFile('tests/sprint1_test.php');
+
+  for (const phpFile of [
+    cacheConfig,
+    cacheException,
+    cacheSecurityException,
+    cacheNotFoundException,
+    safePath,
+    domainRegistry,
+  ]) {
+    assert.ok(phpFile);
+    assert.ok(phpFile.content.includes('declare(strict_types=1);'));
+    assert.ok(phpFile.content.includes('namespace PapiHost\\Cache;'));
+  }
+
+  assert.ok(cacheConfig);
+  assert.ok(cacheConfig.content.includes("DEFAULT_SQLITE_JOURNAL_MODE = 'DELETE'"));
+  assert.ok(cacheConfig.content.includes('DEFAULT_BLOB_THRESHOLD_BYTES = 65536'));
+  assert.ok(cacheConfig.content.includes('DEFAULT_MAX_DISK_BYTES = 524288000'));
+  assert.ok(cacheConfig.content.includes('DEFAULT_MAX_DISK_FILES = 10000'));
+  assert.ok(cacheConfig.content.includes('DEFAULT_MAX_SINGLE_ENTRY_BYTES = 157286400'));
+  assert.ok(cacheConfig.content.includes('DEFAULT_TOUCH_THROTTLE_SEC = 300'));
+  assert.ok(cacheConfig.content.includes('PAPIHOST_STORAGE_DIR'));
+  assert.ok(cacheConfig.content.includes('PAPIHOST_PUBLIC_DIR'));
+  assert.ok(cacheConfig.content.includes('PAPIHOST_CONFIG_DIR'));
+
+  assert.ok(safePath);
+  assert.ok(safePath.content.includes('function sanitizeHost('));
+  assert.ok(safePath.content.includes('function normalizeZipEntry('));
+  assert.ok(safePath.content.includes('function normalizePublicUri('));
+  assert.ok(safePath.content.includes('function shardedRelativePath('));
+
+  assert.ok(domainRegistry);
+  assert.ok(domainRegistry.content.includes('function resolveHost('));
+  assert.ok(domainRegistry.content.includes('function rebuild('));
+  assert.ok(domainRegistry.content.includes('opcache_invalidate('));
+  assert.ok(domainRegistry.content.includes('rename('));
+
+  assert.ok(publicCacheHtaccess);
+  assert.ok(publicCacheHtaccess.content.includes('Options -ExecCGI'));
+  assert.ok(publicCacheHtaccess.content.includes('RemoveHandler .php'));
+  assert.ok(publicCacheHtaccess.content.includes('X-Content-Type-Options "nosniff"'));
+  assert.equal(publicCacheHtaccess.content.includes('php_flag'), false);
+
+  assert.ok(sprint1Test);
+  assert.ok(sprint1Test.content.includes("PHP_SAPI !== 'cli'"));
+});
+
 
