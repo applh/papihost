@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -51,6 +51,19 @@ interface WorkspaceMediaPlayerProps {
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
+const emptySubscribe = () => () => {};
+
+function getPipSupportedSnapshot(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(
+    (document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled
+  );
+}
+
+function getPipSupportedServerSnapshot(): boolean {
+  return false;
+}
+
 export default function WorkspaceMediaPlayer({
   item,
   loading = false,
@@ -64,31 +77,68 @@ export default function WorkspaceMediaPlayer({
   emptyTitle = 'Select a media file to preview or play',
   emptyDescription = 'Supports images, MP4/WebM videos, MP3/WAV audio, and PDF documents.',
 }: WorkspaceMediaPlayerProps) {
-  const [zoomMode, setZoomMode] = useState<'fit' | 'custom'>('fit');
-  const [zoomPercent, setZoomPercent] = useState<number>(100);
-  const [imageDims, setImageDims] = useState<{ width: number; height: number } | null>(null);
-  const [imageFailed, setImageFailed] = useState(false);
+  const itemKey = `${item?.path ?? ''}|${item?.blobUrl ?? ''}`;
+  const [imageViewState, setImageViewState] = useState<{
+    key: string;
+    zoomMode: 'fit' | 'custom';
+    zoomPercent: number;
+    imageDims: { width: number; height: number } | null;
+    imageFailed: boolean;
+  }>({
+    key: itemKey,
+    zoomMode: 'fit',
+    zoomPercent: 100,
+    imageDims: null,
+    imageFailed: false,
+  });
+
+  const isCurrentImageState = imageViewState.key === itemKey;
+  const zoomMode = isCurrentImageState ? imageViewState.zoomMode : 'fit';
+  const zoomPercent = isCurrentImageState ? imageViewState.zoomPercent : 100;
+  const imageDims = isCurrentImageState ? imageViewState.imageDims : null;
+  const imageFailed = isCurrentImageState ? imageViewState.imageFailed : false;
+
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [loopEnabled, setLoopEnabled] = useState<boolean>(false);
   const [autoAdvance, setAutoAdvance] = useState<boolean>(true);
   const [theaterMode, setTheaterMode] = useState<boolean>(false);
-  const [pipSupported, setPipSupported] = useState<boolean>(false);
+
+  const pipSupported = useSyncExternalStore(
+    emptySubscribe,
+    getPipSupportedSnapshot,
+    getPipSupportedServerSnapshot
+  );
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  useEffect(() => {
-    setPipSupported(
-      typeof document !== 'undefined' && Boolean((document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled)
-    );
-  }, []);
-
-  useEffect(() => {
-    setZoomMode('fit');
-    setZoomPercent(100);
-    setImageDims(null);
-    setImageFailed(false);
-  }, [item?.path, item?.blobUrl]);
+  function updateImageView(
+    updater: (current: {
+      zoomMode: 'fit' | 'custom';
+      zoomPercent: number;
+      imageDims: { width: number; height: number } | null;
+      imageFailed: boolean;
+    }) => Partial<{
+      zoomMode: 'fit' | 'custom';
+      zoomPercent: number;
+      imageDims: { width: number; height: number } | null;
+      imageFailed: boolean;
+    }>
+  ) {
+    setImageViewState((prev) => {
+      const base =
+        prev.key === itemKey
+          ? prev
+          : {
+              key: itemKey,
+              zoomMode: 'fit' as const,
+              zoomPercent: 100,
+              imageDims: null,
+              imageFailed: false,
+            };
+      return { ...base, ...updater(base), key: itemKey };
+    });
+  }
 
   useEffect(() => {
     if (videoRef.current) {
@@ -139,8 +189,10 @@ export default function WorkspaceMediaPlayer({
   }
 
   function handleStepZoom(delta: number) {
-    setZoomMode('custom');
-    setZoomPercent((prev) => Math.max(25, Math.min(300, prev + delta)));
+    updateImageView((curr) => ({
+      zoomMode: 'custom',
+      zoomPercent: Math.max(25, Math.min(300, curr.zoomPercent + delta)),
+    }));
   }
 
   if (loading) {
@@ -184,10 +236,12 @@ export default function WorkspaceMediaPlayer({
                 onLoad={(e) => {
                   const target = e.currentTarget;
                   if (target.naturalWidth && target.naturalHeight) {
-                    setImageDims({ width: target.naturalWidth, height: target.naturalHeight });
+                    updateImageView(() => ({
+                      imageDims: { width: target.naturalWidth, height: target.naturalHeight },
+                    }));
                   }
                 }}
-                onError={() => setImageFailed(true)}
+                onError={() => updateImageView(() => ({ imageFailed: true }))}
                 style={
                   zoomMode === 'custom'
                     ? { width: `${zoomPercent}%`, maxWidth: 'none', height: 'auto' }
@@ -234,10 +288,12 @@ export default function WorkspaceMediaPlayer({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setZoomMode('fit');
-                  setZoomPercent(100);
-                }}
+                onClick={() =>
+                  updateImageView(() => ({
+                    zoomMode: 'fit',
+                    zoomPercent: 100,
+                  }))
+                }
                 className={`h-7 px-2.5 text-xs font-medium rounded-md border whitespace-nowrap ${
                   zoomMode === 'fit'
                     ? 'bg-blue-600 border-blue-600 text-white'
@@ -248,10 +304,12 @@ export default function WorkspaceMediaPlayer({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setZoomMode('custom');
-                  setZoomPercent(100);
-                }}
+                onClick={() =>
+                  updateImageView(() => ({
+                    zoomMode: 'custom',
+                    zoomPercent: 100,
+                  }))
+                }
                 className={`h-7 px-2.5 text-xs font-mono tabular-nums font-medium rounded-md border whitespace-nowrap ${
                   zoomMode === 'custom'
                     ? 'bg-slate-900 border-slate-900 text-white'

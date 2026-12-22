@@ -75,6 +75,13 @@ const CATEGORY_TABS: Array<{ id: MediaFilterCategory; label: string }> = [
 const MAX_LOCAL_ZIP_ENTRIES = 500;
 const MAX_LOCAL_ZIP_FILE_BYTES = 50 * 1024 * 1024;
 
+let localMediaIdCounter = 0;
+
+function nextLocalMediaId(prefix: string): string {
+  localMediaIdCounter += 1;
+  return `${prefix}_${localMediaIdCounter}`;
+}
+
 function renderFileIcon(path: string) {
   const { kind } = classifyWorkspaceFile(path);
   switch (kind) {
@@ -117,11 +124,12 @@ export default function PublishedMediaPlayer({
   const [notice, setNotice] = useState<string | null>(null);
 
   // Remote Workspace auth + selection state
-  const [token, setToken] = useState<string | null>(consoleToken);
+  const [standaloneToken, setStandaloneToken] = useState<string | null>(null);
+  const [expiredConsoleToken, setExpiredConsoleToken] = useState<string | null>(null);
   const [passcode, setPasscode] = useState('');
   const [unlocking, setUnlocking] = useState(false);
-  const [hosts, setHosts] = useState<HostItem[]>(consoleHost ? [consoleHost] : []);
-  const [selectedHostId, setSelectedHostId] = useState<string>(consoleHost?.id || '');
+  const [standaloneHosts, setStandaloneHosts] = useState<HostItem[]>([]);
+  const [standaloneHostId, setStandaloneHostId] = useState<string>('');
   const [members, setMembers] = useState<MemberRecord[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<string>(initialMemberId);
   const [quota, setQuota] = useState<WorkspaceQuotaMetrics | null>(null);
@@ -156,18 +164,15 @@ export default function PublishedMediaPlayer({
     };
   }, []);
 
-  useEffect(() => {
-    if (consoleToken) {
-      setToken(consoleToken);
-    }
-  }, [consoleToken]);
+  const token =
+    consoleToken && consoleToken !== expiredConsoleToken ? consoleToken : standaloneToken;
 
-  useEffect(() => {
-    if (consoleHost) {
-      setHosts([consoleHost]);
-      setSelectedHostId(consoleHost.id);
-    }
-  }, [consoleHost]);
+  const hosts = useMemo(
+    () => (consoleHost ? [consoleHost] : standaloneHosts),
+    [consoleHost, standaloneHosts]
+  );
+
+  const selectedHostId = consoleHost ? consoleHost.id : standaloneHostId;
 
   const activeHost = useMemo(
     () => hosts.find((h) => h.id === selectedHostId) || hosts[0] || null,
@@ -188,12 +193,15 @@ export default function PublishedMediaPlayer({
         body: JSON.stringify({ action, payload }),
       });
       if (res.status === 401) {
-        setToken(null);
+        if (consoleToken) {
+          setExpiredConsoleToken(consoleToken);
+        }
+        setStandaloneToken(null);
         return { ok: false, error: 'Session expired. Please sign in again.' };
       }
       return res.json();
     },
-    [token, activeHost]
+    [token, activeHost, consoleToken]
   );
 
   // Fetch hosts when standalone user signs in
@@ -205,13 +213,13 @@ export default function PublishedMediaPlayer({
       .then((data) => {
         if (cancelled) return;
         if (data?.unauthorized) {
-          setToken(null);
+          setStandaloneToken(null);
           return;
         }
         if (data?.ok) {
           const list = (data.hosts as HostItem[]) || [];
-          setHosts(list);
-          setSelectedHostId((curr) =>
+          setStandaloneHosts(list);
+          setStandaloneHostId((curr) =>
             curr && list.some((h) => h.id === curr) ? curr : list[0]?.id || ''
           );
         }
@@ -304,7 +312,7 @@ export default function PublishedMediaPlayer({
         setError(data.error || 'Invalid admin passcode.');
         return;
       }
-      setToken(data.token);
+      setStandaloneToken(data.token);
       setPasscode('');
       setNotice('Connected to PapiHost workspace control plane.');
     } catch {
@@ -525,7 +533,7 @@ export default function PublishedMediaPlayer({
         const blob = new Blob([file], { type: meta.mimeType });
         const blobUrl = URL.createObjectURL(blob);
         added.push({
-          id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          id: nextLocalMediaId('local'),
           path: file.name,
           size: file.size,
           mimeType: meta.mimeType,
@@ -593,7 +601,7 @@ export default function PublishedMediaPlayer({
       const blobUrl = URL.createObjectURL(blob);
 
       items.push({
-        id: `zip_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        id: nextLocalMediaId('zip'),
         path: normalized,
         size: bytes.byteLength,
         mimeType: meta.mimeType,
@@ -823,7 +831,7 @@ export default function PublishedMediaPlayer({
                 aria-label="Select PHP host"
                 value={selectedHostId}
                 onChange={(e) => {
-                  setSelectedHostId(e.target.value);
+                  setStandaloneHostId(e.target.value);
                   setSelectedRemotePath('');
                   setRemoteMediaItem(null);
                 }}
