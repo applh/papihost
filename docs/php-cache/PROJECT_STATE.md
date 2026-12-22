@@ -207,3 +207,15 @@
   - `public function gcLockPath(): string`
   - `public function run(bool $acquireLock = true): array`
   - `public function maybeRun(): ?array`
+
+---
+
+### Post-Deployment Observability & Load-Testing Toolkit (Files Created / Modified)
+- `php-src/bin/jobs/cache_stats.php` *(created — strictly read-only CLI/API/cron observability job using SQLite `PRAGMA query_only = ON`; reports BLOB vs disk counts/bytes/shares, dual-quota byte & inode utilization %, oldest/newest `last_accessed_at`, orphan/lock estimates, and per-domain public static file counts)*
+- `php-src/tests/load_benchmark.php` *(created — standalone IONOS-profile CLI load benchmark with `proc_open` parallel workers testing concurrent ZIP extraction stampede/warm hits, SQLite `DELETE` `busy_timeout` contention for `touch_throttle_sec=0` vs `300`, 206 Range streaming MB/s & peak RAM under 256 MB cap, and dual-quota 10,000-inode GC latency with `p50/p95/p99` timings)*
+- `php-src/bin/verify_ttfb.sh` *(created — zero-dependency Bash/curl/awk script measuring Cold MISS vs Warm Apache HIT TTFB delta & speedup across configured domains, verifying `/cache/` 404 guard, and analyzing Apache access logs for HIT/MISS `%D` latency)*
+- `php-src/tests/observability_test.php` *(created — CLI verification suite covering read-only `cache_stats.php`, `Application::dispatchAction('cache.stats')`, `config.example.php` wiring, and `load_benchmark.php --scale=quick --json`)*
+- `php-src/src/Application.php` *(modified — added read-only `'cache.stats'` API action skipping eager `CacheStore` creation)*
+- `php-src/config/config.example.php` *(modified — registered `'cache_stats'` in `'cron_jobs'`)*
+- `docs/php-cache/IONOS_DEPLOYMENT.md` *(modified — added Section 9 post-deployment observability, benchmarking, and TTFB verification runbook & corrected `index.sqlite` path)*
+

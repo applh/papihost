@@ -18,7 +18,10 @@ Never point the document root to `php-src/`. All configuration, SQLite indexes, 
 php-src/
 ├── bin/
 │   ├── cron.php                   # CLI cron entrypoint (private)
-│   └── jobs/cache_gc.php          # Exclusive-locked LRU GC job (private)
+│   ├── verify_ttfb.sh             # Cold MISS vs Apache HIT TTFB & log analyzer
+│   └── jobs/
+│       ├── cache_gc.php           # Exclusive-locked LRU GC job (private)
+│       └── cache_stats.php        # Read-only cache observability CLI/API job (private)
 ├── config/
 │   ├── config.php                 # Live secrets & domain registry (private, 0640)
 │   └── domains.cache.php          # Auto-compiled OPcache host map (private, 0640)
@@ -34,7 +37,7 @@ php-src/
 └── storage/                       # Private storage (deny-all .htaccess fallback)
     ├── .htaccess
     ├── cache/
-    │   ├── cache.sqlite           # Hybrid metadata + <= 64 KB BLOB store (DELETE journal)
+    │   ├── index.sqlite           # Hybrid metadata + <= 64 KB BLOB store (DELETE journal)
     │   ├── locks/                 # Per-key flock() + cache_gc.lock
     │   └── private/               # Sharded > 64 KB .bin payloads (00/..ff/)
     └── workspaces/
@@ -61,10 +64,10 @@ chmod 750 bin bin/jobs config src storage storage/cache storage/cache/locks stor
 # Private config & SQLite files (if already created)
 chmod 640 config/config.php 2>/dev/null || true
 chmod 640 config/domains.cache.php 2>/dev/null || true
-chmod 640 storage/cache/cache.sqlite 2>/dev/null || true
+chmod 640 storage/cache/index.sqlite 2>/dev/null || true
 
-# Executable CLI cron scripts
-chmod 750 bin/cron.php bin/jobs/cache_gc.php
+# Executable CLI cron & observability scripts
+chmod 750 bin/cron.php bin/verify_ttfb.sh bin/jobs/cache_gc.php bin/jobs/cache_stats.php
 
 # Public web root & static bypass cache (Apache must traverse & read)
 chmod 755 public public/cache public/cache/public
@@ -74,7 +77,7 @@ chmod 644 public/.htaccess public/index.php public/.user.ini public/cache/public
 | Path | Mode | Rationale |
 |---|---|---|
 | `config/`, `storage/`, `storage/cache/*`, `storage/workspaces/` | `0750` | Prevents world traversal; PHP CGI runs under your IONOS account UID |
-| `config/config.php`, `storage/cache/cache.sqlite`, `storage/cache/private/*/*.bin` | `0640` | Protects bearer tokens, HMAC secrets, and private workspace payloads |
+| `config/config.php`, `storage/cache/index.sqlite`, `storage/cache/private/*/*.bin` | `0640` | Protects bearer tokens, HMAC secrets, and private workspace payloads |
 | `public/`, `public/cache/`, `public/cache/public/` | `0755` | Required for Apache 2.4 `%{DOCUMENT_ROOT}` static bypass checks |
 | `public/.htaccess`, `public/cache/public/.htaccess`, cached static files | `0644` | World-readable by Apache static file handler; never executable |
 
@@ -158,6 +161,7 @@ Copy `php-src/config/config.example.php` to `php-src/config/config.php` and veri
 ],
 'cron_jobs' => [
     'cache_gc' => PAPIHOST_BIN_DIR . '/jobs/cache_gc.php',
+    'cache_stats' => PAPIHOST_BIN_DIR . '/jobs/cache_stats.php',
 ],
 ```
 
@@ -341,3 +345,56 @@ curl -sS -D - -o /dev/null \
 | `206 Partial Content` body length mismatch | `mod_deflate` or `zlib.output_compression` compressed a byte range | Confirm `zlib.output_compression = Off` in `public/.user.ini` and `SetEnvIfNoCase Request_URI "^/workspace/" no-gzip` in `public/.htaccess` |
 | `SQLITE_BUSY` under burst traffic | `sqlite_journal_mode` changed to `WAL` on network storage, or lock dir not writable | Keep `'sqlite_journal_mode' => 'DELETE'` and verify `storage/cache/locks` is `0750` and writable |
 | Changes to `config['domains']` not reflected immediately | `config/domains.cache.php` needs rebuild | Delete `config/domains.cache.php` (auto-rebuilt on next request) or call `DomainRegistry::rebuild($config['domains'])` |
+
+---
+
+## 9. Post-Deployment Observability, Load Benchmarking & TTFB Verification
+
+### (a) Read-Only Cache Stats (`php-src/bin/jobs/cache_stats.php`)
+
+Inspect cache hit-tier breakdown (SQLite BLOB vs sharded disk count/bytes), dual-quota inode utilization %, oldest/newest `last_accessed_at`, orphan/stale lock estimates, and per-domain public static file counts without ever writing to SQLite or acquiring write locks (`PRAGMA query_only = ON`):
+
+```bash
+# JSON report (default — pipe to monitoring or jq)
+php /path/to/php-src/bin/jobs/cache_stats.php
+
+# Human-readable terminal summary
+php /path/to/php-src/bin/jobs/cache_stats.php --summary
+
+# Via PapiHost cron runner or signed REST API (/api/cache.stats works even in read_only=true mode)
+php /path/to/php-src/bin/cron.php cache_stats
+```
+
+### (b) Standalone IONOS Load & Contention Benchmark (`php-src/tests/load_benchmark.php`)
+
+Exercises concurrent workspace ZIP extractions (`flock()` stampede coalescing + warm hits), SQLite `DELETE`-mode `busy_timeout` contention (`touch_throttle_sec = 0` vs `300`), HTTP `206` Range streaming throughput, and dual-quota GC latency under IONOS-realistic limits (256 MB RAM ceiling, 10,000 disk inodes) in an isolated temp workspace:
+
+```bash
+# Standard benchmark (8 workers, 16 MB Range asset, 1,250 disk inodes)
+php /path/to/php-src/tests/load_benchmark.php
+
+# Full IONOS-scale stress profile (12 workers, 32 MB Range asset, 10,250 disk inodes vs 10,000 cap)
+php /path/to/php-src/tests/load_benchmark.php --scale=ionos
+
+# Quick smoke check in JSON format
+php /path/to/php-src/tests/load_benchmark.php --scale=quick --json
+
+# Verify observability & benchmark test suite
+php /path/to/php-src/tests/observability_test.php
+```
+
+### (c) Cold MISS vs Apache Zero-PHP HIT TTFB Verification (`php-src/bin/verify_ttfb.sh`)
+
+Measures TTFB (`time_starttransfer`) delta between a cold PHP `MISS` and repeated Apache 2.4 `HIT` responses across all configured domains, and verifies direct external `/cache/public/` probes return `HTTP 404`:
+
+```bash
+# Auto-discover domains from config/domains.cache.php and purge local cache before Cold MISS (over IONOS SSH)
+bash /path/to/php-src/bin/verify_ttfb.sh --purge-local --runs=10
+
+# Measure specific live domains remotely (with JSON output)
+bash /path/to/php-src/bin/verify_ttfb.sh --domains="example.com,blog.example.com" --runs=10 --json
+
+# Analyze Apache 2.4 access logs containing %{X-PapiHost-Cache}o and %D microseconds
+bash /path/to/php-src/bin/verify_ttfb.sh --apache-log=/path/to/access.log
+```
+

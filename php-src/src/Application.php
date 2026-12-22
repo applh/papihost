@@ -88,7 +88,11 @@ final class Application
         $system = new SystemInspector($security, $config);
         $mail = new MailService($config);
         $cacheStore = null;
-        if (extension_loaded('pdo_sqlite') && (($config['cache']['enabled'] ?? true) !== false)) {
+        if (
+            $action !== 'cache.stats'
+            && extension_loaded('pdo_sqlite')
+            && (($config['cache']['enabled'] ?? true) !== false)
+        ) {
             try {
                 $cacheStore = new Cache\CacheStore(Cache\CacheConfig::fromArray($config));
             } catch (\Throwable) {
@@ -99,11 +103,12 @@ final class Application
         $workspaces = new WorkspaceManager($security, $config, $cacheStore);
         $members = new MemberManager($security, $config);
 
-        return $this->dispatch($action, $body, $files, $deployer, $database, $system, $mail, $members, $workspaces);
+        return $this->dispatch($action, $body, $files, $deployer, $database, $system, $mail, $members, $workspaces, $config);
     }
 
     /**
      * @param array<string, mixed> $body
+     * @param array<string, mixed> $config
      * @return array<string, mixed>
      */
     private function dispatch(
@@ -115,10 +120,18 @@ final class Application
         SystemInspector $system,
         MailService $mail,
         MemberManager $members,
-        WorkspaceManager $workspaces
+        WorkspaceManager $workspaces,
+        array $config
     ): array {
         return match ($action) {
             'health' => $system->getHealth(),
+
+            'cache.stats' => (static function (array $cfg): array {
+                $papihostCacheStatsConfig = $cfg;
+                /** @var mixed $stats */
+                $stats = include PAPIHOST_BIN_DIR . '/jobs/cache_stats.php';
+                return is_array($stats) ? $stats : ['ok' => false, 'error' => 'Unable to collect cache stats.'];
+            })($config),
 
             'files.list' => [
                 'path' => (string) ($body['path'] ?? $_GET['path'] ?? ''),

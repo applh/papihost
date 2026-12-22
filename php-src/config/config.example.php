@@ -69,6 +69,7 @@ return [
     // Example: 'cache_cleanup' => $baseDir . '/jobs/cleanup.php'
     'cron_jobs' => [
         'cache_gc' => $baseDir . '/bin/jobs/cache_gc.php',
+        'cache_stats' => $baseDir . '/bin/jobs/cache_stats.php',
     ],
 
     // Contact form routing for applh.com (reads server env vars or defaults to contact@applh.com)
