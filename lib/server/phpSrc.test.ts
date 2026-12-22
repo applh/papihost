@@ -83,10 +83,14 @@ test('public/index.php is minimal and FrontController + LandingPage handle all r
   assert.ok(indexPhp.content.includes('(new PapiHost\\FrontController())->handle();'));
   assert.ok(indexPhp.content.split('\n').length <= 12, 'public/index.php should stay minimal');
 
-  // FrontController routes /mcp, /api.php, /api/<action>, /robots.txt, /sitemap.xml, and /
+  // FrontController routes /mcp, /api, /api/<action>, /robots.txt, /sitemap.xml, and / without legacy .php aliases
   assert.ok(frontController);
   assert.ok(frontController.content.includes('(new McpServer())->handleHttpRequest();'));
   assert.ok(frontController.content.includes('(new Application())->handleHttpRequest('));
+  assert.ok(frontController.content.includes("$path === '/mcp'"));
+  assert.ok(frontController.content.includes("$path === '/api'"));
+  assert.equal(frontController.content.includes('/api.php'), false);
+  assert.equal(frontController.content.includes('/mcp.php'), false);
   assert.ok(frontController.content.includes('(new SeoControl())->sendRobotsTxt();'));
   assert.ok(frontController.content.includes('(new SeoControl())->sendSitemapXml();'));
   assert.ok(frontController.content.includes('(new LandingPage())->render();'));
@@ -108,6 +112,8 @@ test('public/index.php is minimal and FrontController + LandingPage handle all r
   assert.ok(mcpServerPhp.content.includes('papihost_host_health'));
   assert.ok(seoControl && seoControl.content.includes('SEO_INDEXING_ENABLED'));
   assert.ok(seoControl.content.includes('noindex, nofollow'));
+  assert.equal(seoControl.content.includes('/api.php'), false);
+  assert.ok(seoControl.content.includes('Disallow: /api\\nDisallow: /api/\\nDisallow: /mcp'));
   assert.ok(contactMailer && contactMailer.content.includes("DEFAULT_EMAIL = 'contact@applh.com'"));
   assert.ok(contactMailer.content.includes('CONTACT_FROM_EMAIL'));
   assert.ok(contactMailer.content.includes('CONTACT_TO_EMAIL'));

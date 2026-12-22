@@ -74,6 +74,7 @@ export default function HostsPanel({
     hostName: string;
     ok: boolean;
     latencyMs?: number;
+    transport?: 'mcp' | 'api';
     error?: string;
     data?: HostHealthData;
   } | null>(null);
@@ -142,6 +143,7 @@ export default function HostsPanel({
         hostName: host.name,
         ok: Boolean(data.ok),
         latencyMs: data.latencyMs,
+        transport: data.transport === 'mcp' || data.transport === 'api' ? data.transport : undefined,
         error: data.error,
         data: data.data as HostHealthData | undefined,
       });
@@ -247,7 +249,7 @@ export default function HostsPanel({
         <div>
           <h1 className="font-display text-xl font-bold text-slate-900">PHP Shared Hosts</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Register shared hosting servers running the <span className="font-mono text-xs">php-src</span> agent and verify signed HTTPS connectivity.
+            Register shared hosting servers running the <span className="font-mono text-xs">php-src</span> agent. Regular host tools run over <span className="font-mono text-xs">/mcp</span> and agent self-upgrades run over signed <span className="font-mono text-xs">/api/agent.upgrade</span>.
           </p>
         </div>
         <button
@@ -295,7 +297,7 @@ export default function HostsPanel({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                PHP Agent Endpoint URL (root domain or <span className="font-mono">/api.php</span>)
+                PHP Host Base URL (resolves <span className="font-mono">/mcp</span> &amp; <span className="font-mono">/api/&lt;action&gt;</span>)
               </label>
               <input
                 type="url"
@@ -719,7 +721,11 @@ export default function HostsPanel({
                 Health Diagnostics — {healthResult.hostName}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-                {healthResult.ok ? 'Verified HMAC-SHA256 handshake' : 'Connection probe failed'}
+                {healthResult.ok
+                  ? healthResult.transport === 'mcp'
+                    ? 'Verified via PHP /mcp (Streamable HTTP)'
+                    : 'Verified via signed /api/health (HMAC-SHA256)'
+                  : 'Connection probe failed'}
                 {healthResult.latencyMs !== undefined ? ` · ${healthResult.latencyMs} ms` : ''}
               </p>
             </div>

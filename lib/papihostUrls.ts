@@ -2,13 +2,13 @@
  * Shared canonical URL normalizers for PapiHost PHP hosts.
  *
  * Works identically in browser components and Node.js server routes so that
- * any host URL shape (`https://applh.com`, `https://applh.com/api.php`,
- * `https://applh.com/api`, `https://applh.com/api/health`,
- * `https://applh.com/index.php`, `https://applh.com/mcp`, or a subdirectory
- * installation like `https://example.com/sub/api.php`) resolves cleanly to:
+ * any host URL shape (`https://applh.com`, `https://applh.com/api`,
+ * `https://applh.com/api/health`, `https://applh.com/index.php`,
+ * `https://applh.com/mcp`, legacy `https://applh.com/api.php`, or a
+ * subdirectory installation like `https://example.com/sub`) resolves cleanly to:
  *   - Base site URL: `https://applh.com`
  *   - Direct PHP MCP URL: `https://applh.com/mcp`
- *   - Signed PHP API action URL: `https://applh.com/api.php?action=<action>`
+ *   - Signed PHP API action URL: `https://applh.com/api/<action>`
  */
 
 const KNOWN_LEAF_SUFFIXES = [
@@ -33,7 +33,7 @@ function stripKnownLeafPathname(pathname: string): string {
 
 /**
  * Normalizes any PapiHost host URL to its clean base URL (no trailing slash,
- * no `/api.php`, `/api/<action>`, `/mcp`, `/index.php`, or routing query params).
+ * no `/api`, `/api/<action>`, `/mcp`, `/index.php`, legacy `.php` aliases, or routing query params).
  */
 export function deriveBaseSiteUrl(endpointUrl: string): string {
   const trimmed = (endpointUrl || '').trim();
@@ -63,18 +63,16 @@ export function deriveDirectMcpUrl(endpointUrl: string): string {
 
 /**
  * Builds the canonical signed PHP Agent API action URL:
- *   `<base>/api.php?action=<action>`
+ *   `<base>/api/<action>`
  *
- * Routed transparently by the 2-file `public/index.php` + `.htaccess`
- * FrontController and also backward-compatible with older hosts that still
- * serve a standalone `api.php` file.
+ * Routed cleanly by `public/index.php` -> `FrontController` without any
+ * legacy `api.php` file or virtual alias.
  */
 export function buildPhpApiActionUrl(endpointUrl: string, action: string): string {
   const parsed = new URL(endpointUrl.trim());
   const basePath = stripKnownLeafPathname(parsed.pathname);
-  parsed.pathname = `${basePath}/api.php`;
+  parsed.pathname = `${basePath}/api/${encodeURIComponent(action.trim())}`;
+  parsed.search = '';
   parsed.hash = '';
-  parsed.searchParams.delete('__route');
-  parsed.searchParams.set('action', action);
   return parsed.toString();
 }

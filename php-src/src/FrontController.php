@@ -16,11 +16,11 @@ final class FrontController
         $explicitSeo = strtolower(trim((string) ($_GET['__seo'] ?? '')));
         $path = $this->resolvePath();
 
-        if ($explicitRoute === 'mcp' || $path === '/mcp' || $path === '/mcp.php') {
+        if ($explicitRoute === 'mcp' || $path === '/mcp') {
             (new McpServer())->handleHttpRequest();
         }
 
-        if ($explicitRoute === 'api' || $path === '/api.php') {
+        if ($explicitRoute === 'api' || $path === '/api') {
             (new Application())->handleHttpRequest();
         }
 

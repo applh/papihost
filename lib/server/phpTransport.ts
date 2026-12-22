@@ -1,0 +1,480 @@
+import crypto from 'crypto';
+import { buildPhpApiActionUrl, deriveDirectMcpUrl } from '../papihostUrls';
+
+export const PHP_MCP_PROTOCOL_VERSION = '2025-03-26';
+
+/**
+ * 1-to-1 mapping from the 44 regular PapiHost actions to native PHP `/mcp` tools.
+ * Note: `agent.upgrade` is intentionally excluded — self-upgrading runtime PHP
+ * files always executes strictly over the HMAC-SHA256 `/api/agent.upgrade` route.
+ */
+export const ACTION_TO_PHP_MCP_TOOL: Readonly<Record<string, string>> = Object.freeze({
+  health: 'papihost_host_health',
+  'files.list': 'papihost_list_files',
+  'files.read': 'papihost_read_file',
+  'files.write': 'papihost_write_file',
+  'files.delete': 'papihost_delete_file',
+  'files.mkdir': 'papihost_mkdir',
+  'files.search': 'papihost_search_files',
+  'deploy.bundle': 'papihost_deploy_bundle',
+  'deploy.zip.stage': 'papihost_stage_zip_chunk',
+  'deploy.zip': 'papihost_upgrade_project_zip',
+  'deploy.zip.url': 'papihost_upgrade_project_from_url',
+  'deploy.releases': 'papihost_list_releases',
+  'backups.list': 'papihost_list_backups',
+  'backups.rollback': 'papihost_rollback',
+  'db.tables': 'papihost_db_tables',
+  'db.describe': 'papihost_db_describe',
+  'db.query': 'papihost_db_query',
+  'logs.tail': 'papihost_tail_logs',
+  'cron.list': 'papihost_list_cron',
+  'cron.run': 'papihost_run_cron',
+  'email.policy': 'papihost_email_policy',
+  'email.logs': 'papihost_list_email_logs',
+  'email.send': 'papihost_send_email',
+  'members.list': 'papihost_list_members',
+  'members.get': 'papihost_get_member',
+  'members.create': 'papihost_create_member',
+  'members.update': 'papihost_update_member',
+  'members.delete': 'papihost_delete_member',
+  'members.grant_admin': 'papihost_grant_member_admin',
+  'members.revoke_admin': 'papihost_revoke_member_admin',
+  'tokens.list': 'papihost_list_php_tokens',
+  'tokens.create': 'papihost_create_php_token',
+  'tokens.revoke': 'papihost_revoke_php_token',
+  'workspace.status': 'papihost_workspace_status',
+  'workspace.db.list': 'papihost_workspace_db_list',
+  'workspace.db.create': 'papihost_workspace_db_create',
+  'workspace.db.drop': 'papihost_workspace_db_drop',
+  'workspace.db.query': 'papihost_workspace_db_query',
+  'workspace.vfs.list': 'papihost_workspace_vfs_list',
+  'workspace.vfs.read': 'papihost_workspace_vfs_read',
+  'workspace.vfs.write': 'papihost_workspace_vfs_write',
+  'workspace.vfs.delete': 'papihost_workspace_vfs_delete',
+  'workspace.vfs.export': 'papihost_workspace_vfs_export',
+  'workspace.vfs.import': 'papihost_workspace_vfs_import',
+});
+
+export type PhpTransportKind = 'mcp' | 'api';
+
+export interface PhpTransportResponse {
+  ok: boolean;
+  action: string;
+  data?: unknown;
+  error?: string;
+  httpStatus: number;
+  latencyMs: number;
+  transport: PhpTransportKind;
+}
+
+type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+export function getPhpMcpToolName(action: string): string | null {
+  return Object.prototype.hasOwnProperty.call(ACTION_TO_PHP_MCP_TOOL, action)
+    ? ACTION_TO_PHP_MCP_TOOL[action]
+    : null;
+}
+
+export function buildSignedHeaders(
+  method: string,
+  action: string,
+  rawBody: string,
+  apiKey: string,
+  hmacSecret: string
+): Record<string, string> {
+  const timestamp = Math.floor(Date.now() / 1000).toString();
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const bodyHash = crypto.createHash('sha256').update(rawBody, 'utf8').digest('hex');
+  const canonical = [method.toUpperCase(), action, timestamp, nonce, bodyHash].join('\n');
+  const signature = crypto
+    .createHmac('sha256', hmacSecret)
+    .update(canonical, 'utf8')
+    .digest('hex');
+
+  return {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'User-Agent': 'PapiHost-ControlPlane/1.0',
+    'X-PapiHost-Key': apiKey,
+    'X-PapiHost-Timestamp': timestamp,
+    'X-PapiHost-Nonce': nonce,
+    'X-PapiHost-Signature': signature,
+  };
+}
+
+function redactSecret(text: string, secret: string): string {
+  const clean = secret.trim();
+  if (!text || clean.length < 4) return text;
+  return text.split(clean).join('[REDACTED]');
+}
+
+interface McpAttemptResult {
+  response: PhpTransportResponse;
+  shouldFallbackToSignedApi: boolean;
+}
+
+export async function executePhpMcpAction(options: {
+  mcpUrl: string;
+  bearerToken: string;
+  action: string;
+  toolName: string;
+  payload: Record<string, unknown>;
+  timeoutMs: number;
+  fetchImpl?: FetchLike;
+}): Promise<McpAttemptResult> {
+  const {
+    mcpUrl,
+    bearerToken,
+    action,
+    toolName,
+    payload,
+    timeoutMs,
+    fetchImpl = fetch,
+  } = options;
+
+  const cleanToken = bearerToken.trim();
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const rpcBody = JSON.stringify({
+      jsonrpc: '2.0',
+      id: Date.now(),
+      method: 'tools/call',
+      params: {
+        name: toolName,
+        arguments: payload,
+      },
+    });
+
+    const res = await fetchImpl(mcpUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cleanToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'MCP-Protocol-Version': PHP_MCP_PROTOCOL_VERSION,
+        'User-Agent': 'PapiHost-ControlPlane/1.0',
+      },
+      body: rpcBody,
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+
+    const latencyMs = Date.now() - startedAt;
+
+    if (res.status >= 300 && res.status < 400) {
+      return {
+        shouldFallbackToSignedApi: false,
+        response: {
+          ok: false,
+          action,
+          error: `Target PHP /mcp endpoint returned redirect (${res.status}). Configure the final canonical URL directly.`,
+          httpStatus: res.status,
+          latencyMs,
+          transport: 'mcp',
+        },
+      };
+    }
+
+    // If a secondary host uses a different PHP MCP token or does not expose /mcp,
+    // allow the caller to fall back cleanly to HMAC-signed /api/<action>.
+    if (res.status === 401 || res.status === 404 || res.status === 405) {
+      return {
+        shouldFallbackToSignedApi: true,
+        response: {
+          ok: false,
+          action,
+          error: `PHP /mcp returned HTTP ${res.status}.`,
+          httpStatus: res.status,
+          latencyMs,
+          transport: 'mcp',
+        },
+      };
+    }
+
+    const rawText = redactSecret(await res.text(), cleanToken);
+    let rpc: {
+      result?: {
+        content?: Array<{ type?: string; text?: string }>;
+        isError?: boolean;
+      };
+      error?: { code?: number; message?: string };
+    };
+
+    try {
+      rpc = JSON.parse(rawText);
+    } catch {
+      return {
+        shouldFallbackToSignedApi: false,
+        response: {
+          ok: false,
+          action,
+          error: `PHP /mcp endpoint returned non-JSON response (HTTP ${res.status}). Verify public/index.php and .htaccess are uploaded and PHP 8.1+ is active.`,
+          httpStatus: res.status,
+          latencyMs,
+          transport: 'mcp',
+        },
+      };
+    }
+
+    if (rpc.error) {
+      return {
+        shouldFallbackToSignedApi: false,
+        response: {
+          ok: false,
+          action,
+          error: redactSecret(rpc.error.message || `MCP error (HTTP ${res.status})`, cleanToken),
+          httpStatus: res.ok ? 422 : res.status,
+          latencyMs,
+          transport: 'mcp',
+        },
+      };
+    }
+
+    const firstText = rpc.result?.content?.find((c) => typeof c.text === 'string')?.text ?? '';
+    let unwrapped: unknown = firstText;
+    if (firstText.trim().length > 0) {
+      try {
+        unwrapped = JSON.parse(firstText);
+      } catch {
+        unwrapped = firstText;
+      }
+    } else {
+      unwrapped = {};
+    }
+
+    if (rpc.result?.isError) {
+      const errObj =
+        unwrapped && typeof unwrapped === 'object' && !Array.isArray(unwrapped)
+          ? (unwrapped as { error?: unknown })
+          : null;
+      const errMsg =
+        typeof errObj?.error === 'string' && errObj.error.trim().length > 0
+          ? errObj.error
+          : typeof unwrapped === 'string' && unwrapped.trim().length > 0
+            ? unwrapped
+            : `MCP tool ${toolName} returned an error.`;
+      return {
+        shouldFallbackToSignedApi: false,
+        response: {
+          ok: false,
+          action,
+          error: redactSecret(errMsg, cleanToken),
+          httpStatus: 422,
+          latencyMs,
+          transport: 'mcp',
+        },
+      };
+    }
+
+    if (!res.ok) {
+      return {
+        shouldFallbackToSignedApi: false,
+        response: {
+          ok: false,
+          action,
+          error: `PHP /mcp returned HTTP ${res.status}.`,
+          httpStatus: res.status,
+          latencyMs,
+          transport: 'mcp',
+        },
+      };
+    }
+
+    return {
+      shouldFallbackToSignedApi: false,
+      response: {
+        ok: true,
+        action,
+        data: unwrapped,
+        httpStatus: res.status,
+        latencyMs,
+        transport: 'mcp',
+      },
+    };
+  } catch (err) {
+    const latencyMs = Date.now() - startedAt;
+    const message =
+      err instanceof Error && err.name === 'AbortError'
+        ? `Request timed out after ${Math.round(timeoutMs / 1000)} seconds.`
+        : err instanceof Error
+          ? redactSecret(err.message, cleanToken)
+          : 'Unknown connection error.';
+
+    return {
+      shouldFallbackToSignedApi: false,
+      response: {
+        ok: false,
+        action,
+        error: message,
+        httpStatus: 502,
+        latencyMs,
+        transport: 'mcp',
+      },
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function executePhpSignedApiAction(options: {
+  targetUrl: string;
+  action: string;
+  payload: Record<string, unknown>;
+  apiKey: string;
+  hmacSecret: string;
+  timeoutMs: number;
+  fetchImpl?: FetchLike;
+}): Promise<PhpTransportResponse> {
+  const {
+    targetUrl,
+    action,
+    payload,
+    apiKey,
+    hmacSecret,
+    timeoutMs,
+    fetchImpl = fetch,
+  } = options;
+
+  const method = 'POST';
+  const rawBody = JSON.stringify(payload);
+  const headers = buildSignedHeaders(method, action, rawBody, apiKey, hmacSecret);
+
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetchImpl(targetUrl, {
+      method,
+      headers,
+      body: rawBody,
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+
+    const latencyMs = Date.now() - startedAt;
+
+    if (res.status >= 300 && res.status < 400) {
+      return {
+        ok: false,
+        action,
+        error: `Target PHP endpoint returned redirect (${res.status}). Configure the final canonical URL directly.`,
+        httpStatus: res.status,
+        latencyMs,
+        transport: 'api',
+      };
+    }
+
+    const text = await res.text();
+    let parsed: { ok?: boolean; data?: unknown; error?: string; action?: string };
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return {
+        ok: false,
+        action,
+        error: `PHP endpoint returned non-JSON response (HTTP ${res.status}). Verify public/index.php and .htaccess are uploaded and PHP 8.1+ is active.`,
+        httpStatus: res.status,
+        latencyMs,
+        transport: 'api',
+      };
+    }
+
+    const ok = res.ok && parsed.ok === true;
+    return {
+      ok,
+      action: parsed.action || action,
+      data: parsed.data,
+      error: ok ? undefined : parsed.error || `HTTP ${res.status}`,
+      httpStatus: res.status,
+      latencyMs,
+      transport: 'api',
+    };
+  } catch (err) {
+    const latencyMs = Date.now() - startedAt;
+    const message =
+      err instanceof Error && err.name === 'AbortError'
+        ? `Request timed out after ${Math.round(timeoutMs / 1000)} seconds.`
+        : err instanceof Error
+          ? err.message
+          : 'Unknown connection error.';
+
+    return {
+      ok: false,
+      action,
+      error: message,
+      httpStatus: 502,
+      latencyMs,
+      transport: 'api',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Dual-transport dispatcher for PHP shared hosts:
+ *  - Regular host actions (44 native tools) -> `POST <base>/mcp` via MCP Streamable HTTP
+ *    when a server-side MCP Bearer token is available (falling back to signed `/api/<action>`
+ *    if no MCP token is configured or if a secondary host returns HTTP 401/404/405).
+ *  - `agent.upgrade` -> ALWAYS `POST <base>/api/agent.upgrade` via HMAC-SHA256.
+ */
+export async function dispatchPhpHostRequest(options: {
+  endpointUrl: string;
+  action: string;
+  payload: Record<string, unknown>;
+  apiKey: string;
+  hmacSecret: string;
+  mcpToken?: string;
+  timeoutMs: number;
+  validateUrl: (url: string) => Promise<void>;
+  fetchImpl?: FetchLike;
+}): Promise<PhpTransportResponse> {
+  const {
+    endpointUrl,
+    action,
+    payload,
+    apiKey,
+    hmacSecret,
+    mcpToken = '',
+    timeoutMs,
+    validateUrl,
+    fetchImpl = fetch,
+  } = options;
+
+  const toolName = getPhpMcpToolName(action);
+  const cleanMcpToken = mcpToken.trim();
+  const hasSignedCreds = apiKey.trim().length > 0 && hmacSecret.trim().length > 0;
+
+  if (toolName && cleanMcpToken.length > 0) {
+    const mcpUrl = deriveDirectMcpUrl(endpointUrl);
+    await validateUrl(mcpUrl);
+    const attempt = await executePhpMcpAction({
+      mcpUrl,
+      bearerToken: cleanMcpToken,
+      action,
+      toolName,
+      payload,
+      timeoutMs,
+      fetchImpl,
+    });
+    if (!attempt.shouldFallbackToSignedApi || !hasSignedCreds) {
+      return attempt.response;
+    }
+  }
+
+  const targetUrl = buildPhpApiActionUrl(endpointUrl, action);
+  await validateUrl(targetUrl);
+  return executePhpSignedApiAction({
+    targetUrl,
+    action,
+    payload,
+    apiKey,
+    hmacSecret,
+    timeoutMs,
+    fetchImpl,
+  });
+}

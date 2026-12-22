@@ -9,7 +9,7 @@ declare(strict_types=1);
  *   php /path/to/papihost/bin/cron.php <job_id>
  *
  * For authenticated HTTP cron execution, send a signed POST request to:
- *   /api.php?action=cron.run
+ *   /api/cron.run
  */
 
 if (PHP_SAPI !== 'cli') {

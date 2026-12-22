@@ -214,11 +214,11 @@ export default function OverviewPanel({
               Connect target endpoint securely
             </h2>
             <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
-              Add your server&apos;s HTTPS URL (e.g.{' '}
-              <span className="font-mono text-xs">https://applh.com</span> or{' '}
-              <span className="font-mono text-xs">/api.php</span>) and credentials. PapiHost
-              encrypts secrets at rest and signs every outbound request with HMAC-SHA256 and replay
-              nonces.
+              Add your server&apos;s HTTPS base URL (e.g.{' '}
+              <span className="font-mono text-xs">https://applh.com</span>) and credentials.
+              PapiHost encrypts secrets at rest, calls{' '}
+              <span className="font-mono text-xs">/mcp</span> for host tools, and signs{' '}
+              <span className="font-mono text-xs">/api/agent.upgrade</span> with HMAC-SHA256.
             </p>
           </div>
           <button

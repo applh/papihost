@@ -1,12 +1,17 @@
-import crypto from 'crypto';
 import {
   getHostCredentials,
   recordActivity,
   updateHostStatus,
   type DecryptedHostCredentials,
 } from './hosts';
+import {
+  buildSignedHeaders,
+  dispatchPhpHostRequest,
+  type PhpTransportKind,
+} from './phpTransport';
 import { validateOutboundTargetUrl } from './security';
-import { buildPhpApiActionUrl } from '@/lib/papihostUrls';
+
+export { buildSignedHeaders };
 
 export const ALLOWED_PHP_ACTIONS = new Set([
   'health',
@@ -88,35 +93,12 @@ export interface PhpAgentResponse {
   error?: string;
   httpStatus: number;
   latencyMs: number;
+  transport?: PhpTransportKind;
 }
 
-export function buildSignedHeaders(
-  method: string,
-  action: string,
-  rawBody: string,
-  apiKey: string,
-  hmacSecret: string
-): Record<string, string> {
-  const timestamp = Math.floor(Date.now() / 1000).toString();
-  const nonce = crypto.randomBytes(16).toString('hex');
-  const bodyHash = crypto.createHash('sha256').update(rawBody, 'utf8').digest('hex');
-  const canonical = [method.toUpperCase(), action, timestamp, nonce, bodyHash].join('\n');
-  const signature = crypto
-    .createHmac('sha256', hmacSecret)
-    .update(canonical, 'utf8')
-    .digest('hex');
-
-  return {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-    'User-Agent': 'PapiHost-ControlPlane/1.0',
-    'X-PapiHost-Key': apiKey,
-    'X-PapiHost-Timestamp': timestamp,
-    'X-PapiHost-Nonce': nonce,
-    'X-PapiHost-Signature': signature,
-  };
+function getDirectPhpMcpToken(): string {
+  return (process.env.PAPIHOST_MCP_TOKEN || '').trim();
 }
-
 
 export async function callPhpAgentByCredentials(
   creds: DecryptedHostCredentials,
@@ -132,15 +114,6 @@ export async function callPhpAgentByCredentials(
     throw new Error(`Host "${creds.name}" is marked read-only in PapiHost.`);
   }
 
-  const targetUrl = buildPhpApiActionUrl(creds.endpointUrl, action);
-  await validateOutboundTargetUrl(targetUrl);
-
-  const method = 'POST';
-  const rawBody = JSON.stringify(payload);
-  const headers = buildSignedHeaders(method, action, rawBody, creds.apiKey, creds.hmacSecret);
-
-  const startedAt = Date.now();
-  const controller = new AbortController();
   const isLongRunning =
     action === 'deploy.zip' ||
     action === 'deploy.zip.stage' ||
@@ -148,97 +121,42 @@ export async function callPhpAgentByCredentials(
     action === 'agent.upgrade' ||
     action === 'backups.rollback';
   const timeoutMs = isLongRunning ? 60000 : 15000;
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
-  try {
-    const res = await fetch(targetUrl, {
-      method,
-      headers,
-      body: rawBody,
-      redirect: 'manual',
-      signal: controller.signal,
+  const result = await dispatchPhpHostRequest({
+    endpointUrl: creds.endpointUrl,
+    action,
+    payload,
+    apiKey: creds.apiKey,
+    hmacSecret: creds.hmacSecret,
+    mcpToken: getDirectPhpMcpToken(),
+    timeoutMs,
+    validateUrl: async (url) => {
+      await validateOutboundTargetUrl(url);
+    },
+  });
+
+  if (action === 'health') {
+    const healthData = result.data as { php_version?: string } | undefined;
+    updateHostStatus(creds.id, {
+      lastStatus: result.ok ? 'online' : 'error',
+      lastPhpVersion: result.ok ? healthData?.php_version : undefined,
+      lastError: result.ok ? undefined : result.error || `HTTP ${result.httpStatus}`,
     });
-
-    const latencyMs = Date.now() - startedAt;
-
-    if (res.status >= 300 && res.status < 400) {
-      throw new Error(
-        `Target PHP endpoint returned redirect (${res.status}). Configure the final canonical URL directly.`
-      );
-    }
-
-    const text = await res.text();
-    let parsed: { ok?: boolean; data?: unknown; error?: string; action?: string };
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new Error(
-        `PHP endpoint returned non-JSON response (HTTP ${res.status}). Verify public/index.php and .htaccess are uploaded and PHP 8.1+ is active.`
-      );
-    }
-
-    const ok = res.ok && parsed.ok === true;
-    if (action === 'health') {
-      const healthData = parsed.data as { php_version?: string } | undefined;
-      updateHostStatus(creds.id, {
-        lastStatus: ok ? 'online' : 'error',
-        lastPhpVersion: healthData?.php_version,
-        lastError: ok ? undefined : parsed.error || `HTTP ${res.status}`,
-      });
-    }
-
-    recordActivity({
-      actor,
-      hostId: creds.id,
-      hostName: creds.name,
-      action,
-      status: ok ? 'ok' : 'error',
-      detail: ok ? `Completed in ${latencyMs} ms` : parsed.error || `HTTP ${res.status}`,
-    });
-
-    return {
-      ok,
-      action: parsed.action || action,
-      data: parsed.data,
-      error: ok ? undefined : parsed.error || `HTTP ${res.status}`,
-      httpStatus: res.status,
-      latencyMs,
-    };
-  } catch (err) {
-    const latencyMs = Date.now() - startedAt;
-    const message =
-      err instanceof Error && err.name === 'AbortError'
-        ? `Request timed out after ${Math.round(timeoutMs / 1000)} seconds.`
-        : err instanceof Error
-          ? err.message
-          : 'Unknown connection error.';
-
-    if (action === 'health') {
-      updateHostStatus(creds.id, {
-        lastStatus: 'error',
-        lastError: message,
-      });
-    }
-
-    recordActivity({
-      actor,
-      hostId: creds.id,
-      hostName: creds.name,
-      action,
-      status: 'error',
-      detail: message,
-    });
-
-    return {
-      ok: false,
-      action,
-      error: message,
-      httpStatus: 502,
-      latencyMs,
-    };
-  } finally {
-    clearTimeout(timeout);
   }
+
+  const transportLabel = result.transport === 'mcp' ? '/mcp' : `/api/${action}`;
+  recordActivity({
+    actor,
+    hostId: creds.id,
+    hostName: creds.name,
+    action,
+    status: result.ok ? 'ok' : 'error',
+    detail: result.ok
+      ? `Completed in ${result.latencyMs} ms via ${transportLabel}`
+      : `${result.error || `HTTP ${result.httpStatus}`} (${transportLabel})`,
+  });
+
+  return result;
 }
 
 export async function callPhpAgent(

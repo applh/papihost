@@ -14,7 +14,7 @@ php-src/
 │   ├── config.example.php     # Configuration template
 │   └── config.php             # Live secrets & credentials (generated or copied on server)
 ├── src/                       # Core PSR-4 classes (outside public/)
-│   ├── Application.php        # Signed REST API kernel & shared action router (/api.php, /api/<action>)
+│   ├── Application.php        # Signed REST API kernel & shared action router (/api, /api/<action>)
 │   ├── ContactMailer.php      # CSRF-protected contact form validator & mailer
 │   ├── DatabaseManager.php    # Parameterized PDO inspector & query runner
 │   ├── Deployer.php           # Atomic bundle deploy, full-project ZIP upgrades & rollback
@@ -72,7 +72,7 @@ Any standard MCP client (Gemini CLI, Claude Desktop, Cursor, VS Code, MCP Inspec
 2. Point your domain or management subdomain's **DocumentRoot** to `/home/youruser/papihost/public` (in cPanel Domains, Plesk Hosting Settings, or Nginx `root`).
 3. Copy `config/config.example.php` to `config/config.php` (or use the PapiHost dashboard's pre-configured ZIP download, which places `config/config.php` outside `public/`).
 4. Set `site_root` and `mcp.token` in `config/config.php` (or set `PAPIHOST_MCP_TOKEN` in your hosting environment).
-5. Connect any standard MCP client directly to `https://your-domain.example/mcp`, or optionally register `https://your-domain.example/api.php` in the PapiHost **Hosts** panel.
+5. Connect any standard MCP client directly to `https://your-domain.example/mcp`, or register `https://your-domain.example` in the PapiHost **Hosts** panel.
 
 ## CLI Cron Usage
 
@@ -82,13 +82,13 @@ Because `bin/cron.php` sits outside `public/` and enforces `PHP_SAPI === 'cli'`,
 php /home/youruser/papihost/bin/cron.php <job_id>
 ```
 
-For remote authenticated execution over HTTPS, send a signed request to `/api.php?action=cron.run` or invoke `papihost_run_cron` over `/mcp`.
+For remote authenticated execution over HTTPS, send a signed request to `/api/cron.run` or invoke `papihost_run_cron` over `/mcp`.
 
 ## Security Architecture
 
 - **DocumentRoot Isolation**: Only `public/index.php` (6 lines) and a minimal `public/.htaccess` reside in `public/`. All application code, routing (`FrontController`), landing page markup (`LandingPage`), config (`config/config.php`), CLI scripts (`bin/`), and runtime storage (`storage/`) live outside the document root, with defense-in-depth `.htaccess` deny rules in `config/` and `storage/`.
 - **Native MCP Bearer Auth & Origin Guard**: `/mcp` requires constant-time Bearer token validation (`mcp.token`, scoped `mcp.tokens`, or `PAPIHOST_MCP_TOKEN`), enforces rate limiting and audit logging, and blocks unauthorized cross-origin requests.
-- **HMAC-SHA256 Signed REST API**: Every `/api.php` call is signed over `METHOD`, `action`, `timestamp`, `nonce`, and `sha256(body)`.
+- **HMAC-SHA256 Signed REST API**: Every `/api/<action>` call (such as `/api/agent.upgrade`) is signed over `METHOD`, `action`, `timestamp`, `nonce`, and `sha256(body)`.
 - **Replay Protection**: Rejects timestamps older than 5 minutes and deduplicates nonces in `storage/data/nonces.json`.
 - **Strict Path Confinement**: Resolves canonical paths via `realpath()`, blocks directory traversal and sensitive filenames (`config.php`, `.env`, `.htpasswd`), and prevents access to PapiHost's own private directories even if `site_root` is a parent folder.
 - **Automatic Backups**: File edits, multi-file bundles, and full-project ZIP upgrades snapshot existing files into `storage/backups/` for one-click rollback (including cleaning up newly created files on ZIP upgrade rollback).

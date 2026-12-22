@@ -5,7 +5,7 @@ namespace PapiHost;
 
 /**
  * Central HTTP request kernel for the PapiHost PHP agent.
- * Invoked via public/index.php -> FrontController for /api.php and /api/<action>.
+ * Invoked via public/index.php -> FrontController for /api and /api/<action>.
  */
 final class Application
 {
@@ -70,7 +70,7 @@ final class Application
 
     /**
      * Executes any supported PapiHost action directly against local PHP services.
-     * Shared by both the HMAC REST controller (/api.php, /api/<action>) and the native MCP server (/mcp).
+     * Shared by both the HMAC REST controller (/api, /api/<action>) and the native MCP server (/mcp).
      *
      * @param array<string, mixed> $body
      * @param array<string, mixed> $config

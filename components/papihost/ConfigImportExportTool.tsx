@@ -66,7 +66,7 @@ function validateEditableConfig(config: EditableCompactConfig): string[] {
         warnings.push(`${label}: Endpoint URL must start with https:// or http://.`);
       }
     } catch {
-      warnings.push(`${label}: Endpoint URL must be a valid URL (e.g. https://example.com/api.php).`);
+      warnings.push(`${label}: Endpoint URL must be a valid URL (e.g. https://applh.com).`);
     }
     if (h.key.trim().length < 4) {
       warnings.push(`${label}: API key must be at least 4 characters.`);
@@ -546,7 +546,7 @@ export default function ConfigImportExportTool() {
                             type="url"
                             value={host.url}
                             onChange={(e) => updateHost(idx, { url: e.target.value })}
-                            placeholder="https://example.com/api.php"
+                            placeholder="https://applh.com"
                             className="w-full h-9 px-3 font-mono text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
                           />
                         </div>

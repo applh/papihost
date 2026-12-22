@@ -65,7 +65,7 @@ return [
     // Optional explicit PHP error log path (defaults to php.ini error_log if empty)
     'error_log_path' => '',
 
-    // Allowlisted scheduled PHP scripts invokable via bin/cron.php (CLI) or /api.php?action=cron.run
+    // Allowlisted scheduled PHP scripts invokable via bin/cron.php (CLI), /api/cron.run, or /mcp
     // Example: 'cache_cleanup' => $baseDir . '/jobs/cleanup.php'
     'cron_jobs' => [],
 
@@ -119,7 +119,7 @@ return [
         ],
     ],
 
-    // Direct PHP MCP Streamable HTTP endpoint (/mcp and /mcp.php)
+    // Direct PHP MCP Streamable HTTP endpoint (/mcp)
     // Allows any standard MCP client to connect directly with Authorization: Bearer <token>.
     'mcp' => [
         'enabled' => true,
