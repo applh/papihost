@@ -3,7 +3,7 @@
 > **Instructions**: Attach this file at the start of every Google AI Studio conversation and replace the latest sprint section with the handoff block generated at the end of each conversation.
 
 ## Current Status
-- **Active Phase**: **Sprint 3 Complete** — Ready to start **Sprint 4**
+- **Active Phase**: **Sprint 4 Complete** — Ready to start **Sprint 5**
 - **Target Runtime**: PHP 8.1+ on IONOS Shared Hosting (Apache 2.4, `pdo_sqlite`, `zip`, `fileinfo`, OPcache; zero Composer dependencies)
 - **Next Conversation Mode**: **Build / Code Mode** (Thinking: Medium, Temperature: `0.2`)
 
@@ -35,7 +35,7 @@
 - [x] **Sprint 1**: Core Foundations (`CacheConfig`, `CacheException*`, `SafePath`, `DomainRegistry`, `public/cache/public/.htaccess`, `tests/sprint1_test.php`)
 - [x] **Sprint 2**: SQLite Hybrid Store (`CacheEntry`, `CacheStore` with `<= 64 KB` BLOB / `> 64 KB` disk + `flock()`, `tests/sprint2_test.php`)
 - [x] **Sprint 3**: Secure Lazy ZIP Extractor (`ZipCacheExtractor` + `WorkspaceManager` invalidation hook, `tests/sprint3_test.php`)
-- [ ] **Sprint 4**: HTTP Responder (`WorkspaceAccessInterface`, `MemberWorkspaceAccess`, `HttpFileResponder` with `304` & `206 Range`)
+- [x] **Sprint 4**: HTTP Responder (`WorkspaceAccessInterface`, `MemberWorkspaceAccess`, `HttpFileResponder` with `304` & `206 Range`, `tests/sprint4_test.php`)
 - [ ] **Sprint 5**: Multi-Domain Public Cache (`PublicPageCache`, `FrontController` Stage-1 integration, `public/.htaccess` bypass, `config.example.php`)
 - [ ] **Sprint 6**: LRU Garbage Collector (`CacheGarbageCollector`, `bin/jobs/cache_gc.php`, Security Audit, `IONOS_DEPLOYMENT.md`)
 
@@ -123,4 +123,34 @@
   - `public static function detectMimeType(string $entryPath, ?string $sampleBytes = null, ?string $filePath = null): string`
 - `final class PapiHost\WorkspaceManager` *(backward-compatible update)*:
   - `public function __construct(Security $security, array $config, ?CacheStore $cacheStore = null)`
+
+### Sprint 4 — Files Created
+- `php-src/src/Cache/WorkspaceAccessInterface.php`
+- `php-src/src/Cache/MemberWorkspaceAccess.php`
+- `php-src/src/Cache/HttpFileResponder.php`
+- `php-src/tests/sprint4_test.php`
+
+### Sprint 4 — Public Signatures (`namespace PapiHost\Cache`)
+- `interface WorkspaceAccessInterface`:
+  - `public function authorize(string $memberId, string $entryPath): bool`
+- `final class MemberWorkspaceAccess implements WorkspaceAccessInterface`:
+  - `public function __construct(array $config, ?array $server = null, bool $allowSessionAuth = true, bool $autoStartSessionWhenCookiePresent = true, bool $allowEnvToken = true)`
+  - `public function authorize(string $memberId, string $entryPath): bool`
+  - `public function isTokenAuthorizedForMember(string $bearerToken, string $memberId): bool`
+  - `public static function extractBearerToken(?array $server = null): string`
+- `final class HttpFileResponder`:
+  - Constant: `STREAM_CHUNK_BYTES = 65536`
+  - `public function __construct(CacheStore $store, ?CacheConfig $config = null, ?callable $clock = null)`
+  - `public static function matchesIfNoneMatch(?string $header, string $etag): bool`
+  - `public static function matchesIfModifiedSince(?string $header, int $lastModifiedTimestamp): bool`
+  - `public static function parseByteRange(?string $header, int $totalSize): ?array` *(returns `['start' => ?int, 'end' => ?int, 'unsatisfiable' => bool]` or `null`)*
+  - `public static function isActiveContentMime(string $mimeType): bool`
+  - `public static function normalizeEtag(string $etag): string`
+  - `public static function buildAttachmentDisposition(string $filename): string`
+  - `public static function buildForbiddenHeaders(): array`
+  - `public function prepareResponse(CacheEntry $entry, bool $isPrivate, ?string $downloadName = null, bool $allowInlineActiveContent = false, ?array $server = null): array`
+  - `public function streamEntryBytes(CacheEntry $entry, int $start, int $end, $outputStream = null, bool $checkConnectionAborted = true): int`
+  - `public function respond(CacheEntry $entry, bool $isPrivate, ?string $downloadName = null, bool $allowInlineActiveContent = false): never`
+  - `public static function respondForbidden(string $message = '403 Forbidden'): never`
+
 
