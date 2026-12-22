@@ -8,7 +8,15 @@ export type NavSection =
   | 'workspaces'
   | 'media-player'
   | 'php-src'
-  | 'mcp';
+  | 'mcp'
+  | 'mcp-docs';
+
+export interface McpInspectorDraft {
+  mode: 'direct-php' | 'control-plane';
+  method: string;
+  params: string;
+  label?: string;
+}
 
 export type McpTokenScope =
   | { kind: 'admin' }

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  BookOpen,
   Code2,
   Database,
   Film,
@@ -24,6 +25,7 @@ import EmailsPanel from './EmailsPanel';
 import FilesDeployPanel from './FilesDeployPanel';
 import HostsPanel from './HostsPanel';
 import McpAgentsPanel from './McpAgentsPanel';
+import McpDocsPanel from './McpDocsPanel';
 import MembersPanel from './MembersPanel';
 import OverviewPanel from './OverviewPanel';
 import PhpSrcPanel from './PhpSrcPanel';
@@ -32,6 +34,7 @@ import type {
   ActivityItem,
   AuthStatusResponse,
   HostItem,
+  McpInspectorDraft,
   McpTokenItem,
   NavSection,
   PhpSrcFile,
@@ -48,6 +51,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentTyp
   { id: 'media-player', label: 'Media Player', icon: Film },
   { id: 'php-src', label: 'PHP Agent (php-src)', icon: Code2 },
   { id: 'mcp', label: 'MCP & AI Agents', icon: Plug },
+  { id: 'mcp-docs', label: 'MCP Docs', icon: BookOpen },
 ];
 
 const SECTION_TITLES: Record<NavSection, string> = {
@@ -61,6 +65,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   'media-player': 'Multimedia Player',
   'php-src': 'PHP Agent (php-src)',
   mcp: 'MCP & AI Agents',
+  'mcp-docs': 'PHP MCP Documentation',
 };
 
 export default function PapiHostApp() {
@@ -77,6 +82,7 @@ export default function PapiHostApp() {
     memberId: string;
     label: string;
   } | null>(null);
+  const [mcpInspectorDraft, setMcpInspectorDraft] = useState<McpInspectorDraft | null>(null);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [phpSrcFiles, setPhpSrcFiles] = useState<PhpSrcFile[]>([]);
   const [phpSrcTotalBytes, setPhpSrcTotalBytes] = useState<number>(0);
@@ -532,7 +538,13 @@ export default function PapiHostApp() {
 
             {activeSection === 'mcp' && (
               <McpAgentsPanel
-                key={mcpTokenDraft ? `${mcpTokenDraft.hostId}:${mcpTokenDraft.memberId}` : 'mcp-default'}
+                key={
+                  mcpInspectorDraft
+                    ? `insp:${mcpInspectorDraft.method}:${mcpInspectorDraft.label || ''}`
+                    : mcpTokenDraft
+                      ? `${mcpTokenDraft.hostId}:${mcpTokenDraft.memberId}`
+                      : 'mcp-default'
+                }
                 token={sessionToken}
                 hosts={hosts}
                 activeHost={activeHost}
@@ -541,9 +553,23 @@ export default function PapiHostApp() {
                 directEnvMcpConfigured={directEnvMcpConfigured}
                 directEnvMcpSource={directEnvMcpSource}
                 initialTokenDraft={mcpTokenDraft}
+                initialInspectorDraft={mcpInspectorDraft}
                 onClearTokenDraft={() => setMcpTokenDraft(null)}
+                onClearInspectorDraft={() => setMcpInspectorDraft(null)}
+                onOpenDocs={() => handleNavigate('mcp-docs')}
                 onRefreshTokens={refreshMcpTokens}
                 onRefreshActivity={refreshHosts}
+              />
+            )}
+
+            {activeSection === 'mcp-docs' && (
+              <McpDocsPanel
+                activeHost={activeHost}
+                onNavigate={handleNavigate}
+                onOpenInInspector={(draft) => {
+                  setMcpInspectorDraft(draft);
+                  handleNavigate('mcp');
+                }}
               />
             )}
           </motion.div>

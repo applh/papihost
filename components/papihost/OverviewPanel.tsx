@@ -243,14 +243,24 @@ export default function OverviewPanel({
               file, release, and database operations.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('mcp')}
-            className="mt-5 text-xs font-medium text-blue-700 hover:text-blue-800 inline-flex items-center gap-1.5 whitespace-nowrap self-start"
-          >
-            <span>Open MCP &amp; Playground</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="mt-5 flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              onClick={() => onNavigate('mcp')}
+              className="text-xs font-medium text-blue-700 hover:text-blue-800 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <span>Open MCP &amp; Playground</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('mcp-docs')}
+              className="text-xs font-medium text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <span>Read MCP Docs</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </section>
 

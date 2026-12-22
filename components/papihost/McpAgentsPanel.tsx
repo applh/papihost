@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState, useSyncExternalStore } from 'react';
 import {
+  BookOpen,
   Check,
   CheckCircle2,
   Copy,
@@ -15,7 +16,7 @@ import {
 } from 'lucide-react';
 import { deriveDirectMcpUrl } from '@/lib/papihostUrls';
 import type { DirectMcpProbeSummary } from '@/lib/server/directMcpProbe';
-import type { HostItem, McpTokenItem } from './types';
+import type { HostItem, McpInspectorDraft, McpTokenItem } from './types';
 import { formatShortTime } from './types';
 
 interface McpTokenDraft {
@@ -33,7 +34,10 @@ interface McpAgentsPanelProps {
   directEnvMcpConfigured: boolean;
   directEnvMcpSource: 'PAPIHOST_MCP_TOKEN' | 'PAPIHOST_CONFIG.mcp' | null;
   initialTokenDraft?: McpTokenDraft | null;
+  initialInspectorDraft?: McpInspectorDraft | null;
   onClearTokenDraft?: () => void;
+  onClearInspectorDraft?: () => void;
+  onOpenDocs?: () => void;
   onRefreshTokens: () => Promise<void>;
   onRefreshActivity?: () => Promise<void>;
 }
@@ -198,12 +202,15 @@ export default function McpAgentsPanel({
   directEnvMcpConfigured,
   directEnvMcpSource,
   initialTokenDraft,
+  initialInspectorDraft,
   onClearTokenDraft,
+  onClearInspectorDraft,
+  onOpenDocs,
   onRefreshTokens,
   onRefreshActivity,
 }: McpAgentsPanelProps) {
   const [endpointMode, setEndpointMode] = useState<'direct-php' | 'control-plane'>(
-    hosts.length > 0 ? 'direct-php' : 'control-plane'
+    initialInspectorDraft?.mode ?? (hosts.length > 0 ? 'direct-php' : 'control-plane')
   );
   const [clientTab, setClientTab] = useState<'aistudio' | 'mcp-json' | 'gemini-cli' | 'curl'>(
     'mcp-json'
@@ -242,8 +249,8 @@ export default function McpAgentsPanel({
 
   // Live MCP Inspector state
   const [selectedPreset, setSelectedPreset] = useState<string>('tools/list');
-  const [rpcMethod, setRpcMethod] = useState<string>('tools/list');
-  const [rpcParams, setRpcParams] = useState<string>('{}');
+  const [rpcMethod, setRpcMethod] = useState<string>(initialInspectorDraft?.method || 'tools/list');
+  const [rpcParams, setRpcParams] = useState<string>(initialInspectorDraft?.params || '{}');
   const [runningRpc, setRunningRpc] = useState(false);
   const [rpcOutput, setRpcOutput] = useState<{
     status: number;
@@ -607,14 +614,47 @@ ${JSON.stringify(
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-xl font-bold text-slate-900">
-          MCP Server &amp; AI Agent Connections
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Streamable HTTP Model Context Protocol server (<span className="font-mono text-xs">2025-03-26</span>) with live direct PHP <span className="font-mono text-xs">/mcp</span> verification and per-member workspace token scoping.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+        <div>
+          <h1 className="font-display text-xl font-bold text-slate-900">
+            MCP Server &amp; AI Agent Connections
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Streamable HTTP Model Context Protocol server (<span className="font-mono text-xs">2025-03-26</span>) with live direct PHP <span className="font-mono text-xs">/mcp</span> verification and per-member workspace token scoping.
+          </p>
+        </div>
+        {onOpenDocs && (
+          <button
+            type="button"
+            onClick={onOpenDocs}
+            className="h-9 px-3.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-blue-600" />
+            <span>Full Integration Docs</span>
+          </button>
+        )}
       </div>
+
+      {initialInspectorDraft && (
+        <div className="bg-blue-50/70 border border-blue-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-900">
+          <span>
+            Loaded{' '}
+            <span className="font-mono font-medium">
+              {initialInspectorDraft.label || initialInspectorDraft.method}
+            </span>{' '}
+            from MCP Docs into the Live JSON-RPC Inspector below.
+          </span>
+          {onClearInspectorDraft && (
+            <button
+              type="button"
+              onClick={onClearInspectorDraft}
+              className="text-blue-700 hover:text-blue-900 font-medium whitespace-nowrap"
+            >
+              Dismiss
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Live Endpoint Bar */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-4">

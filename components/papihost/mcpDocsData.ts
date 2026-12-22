@@ -1,0 +1,1676 @@
+export type McpToolCategory =
+  | 'identity'
+  | 'files'
+  | 'deploy'
+  | 'database'
+  | 'ops'
+  | 'members'
+  | 'workspaces';
+
+export type McpAuthTier = 'member' | 'admin' | 'root_admin';
+
+export interface McpToolParamDoc {
+  name: string;
+  type: string;
+  required?: boolean;
+  description: string;
+}
+
+export interface McpToolDoc {
+  name: string;
+  category: McpToolCategory;
+  minTier: McpAuthTier;
+  mutates: boolean;
+  emailOptIn?: boolean;
+  summary: string;
+  params: McpToolParamDoc[];
+  sampleArgs: Record<string, unknown>;
+}
+
+export interface McpResourceDoc {
+  uri: string;
+  name: string;
+  mimeType: string;
+  minTier: McpAuthTier;
+  description: string;
+}
+
+export interface McpPromptDoc {
+  name: string;
+  minTier: McpAuthTier;
+  arguments: Array<{ name: string; required: boolean; description: string }>;
+  description: string;
+}
+
+export interface McpUseCaseStep {
+  title: string;
+  tool: string;
+  detail: string;
+}
+
+export interface McpUseCaseDoc {
+  id: string;
+  title: string;
+  audience: string;
+  minTier: McpAuthTier;
+  summary: string;
+  mechanism: string;
+  benefit: string;
+  tools: string[];
+  steps: McpUseCaseStep[];
+  codeLanguage: string;
+  codeFilename: string;
+  inspectorPreset: {
+    method: string;
+    params: Record<string, unknown>;
+  };
+  buildCode: (ctx: { mcpUrl: string; memberId: string }) => string;
+}
+
+export interface McpErrorRow {
+  httpStatus: string;
+  rpcCode: string;
+  cause: string;
+  resolution: string;
+}
+
+export const MCP_CATEGORY_LABELS: Record<McpToolCategory, string> = {
+  identity: 'Identity & Health',
+  files: 'Files & Search',
+  deploy: 'Deploy & Rollback',
+  database: 'Database',
+  ops: 'Logs, Cron & Email',
+  members: 'Members & Tokens',
+  workspaces: 'Member Workspaces',
+};
+
+export const PHP_MCP_TOOLS: McpToolDoc[] = [
+  // Identity & Health
+  {
+    name: 'papihost_whoami',
+    category: 'identity',
+    minTier: 'member',
+    mutates: false,
+    summary: 'Inspect current MCP tier (root_admin, admin, member), member ID, expiration timestamps, read_only flag, and permitted tool list.',
+    params: [],
+    sampleArgs: {},
+  },
+  {
+    name: 'papihost_host_health',
+    category: 'identity',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'Return PHP version, loaded extensions, disk quota, OPcache status, memory limits, and site_root writability.',
+    params: [],
+    sampleArgs: {},
+  },
+
+  // Files & Search
+  {
+    name: 'papihost_list_files',
+    category: 'files',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'List files and directories inside the confined site_root.',
+    params: [
+      { name: 'path', type: 'string', description: 'Relative path inside site_root (default root).' },
+      { name: 'recursive', type: 'boolean', description: 'Traverse subdirectories recursively.' },
+      { name: 'max_depth', type: 'integer', description: 'Maximum recursion depth (0-5, default 2).' },
+    ],
+    sampleArgs: { path: '', recursive: false, max_depth: 2 },
+  },
+  {
+    name: 'papihost_read_file',
+    category: 'files',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'Read a file inside site_root (UTF-8 text or base64 for binary assets).',
+    params: [{ name: 'path', type: 'string', required: true, description: 'Relative file path inside site_root.' }],
+    sampleArgs: { path: 'index.html' },
+  },
+  {
+    name: 'papihost_write_file',
+    category: 'files',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Atomically create or overwrite a file inside site_root with optional automatic pre-write backup.',
+    params: [
+      { name: 'path', type: 'string', required: true, description: 'Relative file path inside site_root.' },
+      { name: 'content', type: 'string', required: true, description: 'File payload as UTF-8 or base64.' },
+      { name: 'encoding', type: '"utf-8" | "base64"', description: 'Content encoding (default utf-8).' },
+      { name: 'backup', type: 'boolean', description: 'Snapshot existing file before overwrite (default true).' },
+    ],
+    sampleArgs: { path: 'hello.txt', content: 'Updated via PHP MCP', encoding: 'utf-8', backup: true },
+  },
+  {
+    name: 'papihost_delete_file',
+    category: 'files',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Delete a file or directory inside site_root.',
+    params: [
+      { name: 'path', type: 'string', required: true, description: 'Relative target path.' },
+      { name: 'recursive', type: 'boolean', description: 'Required true to remove non-empty directories.' },
+    ],
+    sampleArgs: { path: 'tmp/preview.html', recursive: false },
+  },
+  {
+    name: 'papihost_mkdir',
+    category: 'files',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Create a directory (and missing parents) inside site_root.',
+    params: [{ name: 'path', type: 'string', required: true, description: 'Relative directory path.' }],
+    sampleArgs: { path: 'assets/releases' },
+  },
+  {
+    name: 'papihost_search_files',
+    category: 'files',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'Case-insensitive text search across files inside site_root.',
+    params: [
+      { name: 'query', type: 'string', required: true, description: 'Text substring to search for.' },
+      { name: 'path', type: 'string', description: 'Optional subdirectory scope.' },
+      { name: 'max_results', type: 'integer', description: 'Maximum matching lines (1-100, default 40).' },
+    ],
+    sampleArgs: { query: 'TODO', path: '', max_results: 25 },
+  },
+
+  // Deploy & Rollback
+  {
+    name: 'papihost_deploy_bundle',
+    category: 'deploy',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Atomically deploy multiple files in one call with automatic rollback snapshot and OPcache reset.',
+    params: [
+      { name: 'files', type: 'Array<{path, content, encoding?}>', required: true, description: 'List of files to write.' },
+      { name: 'label', type: 'string', description: 'Release label recorded in history.' },
+      { name: 'clear_opcache', type: 'boolean', description: 'Invalidate PHP OPcache after deploy (default true).' },
+    ],
+    sampleArgs: {
+      label: 'Landing copy update',
+      clear_opcache: true,
+      files: [{ path: 'index.html', content: '<!doctype html><h1>Live</h1>' }],
+    },
+  },
+  {
+    name: 'papihost_stage_zip_chunk',
+    category: 'deploy',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Upload a base64 chunk of a large project ZIP before triggering papihost_upgrade_project_zip.',
+    params: [
+      { name: 'upload_id', type: 'string', description: 'Existing upload_id returned from chunk 0.' },
+      { name: 'chunk_index', type: 'integer', required: true, description: 'Zero-based chunk index.' },
+      { name: 'total_chunks', type: 'integer', required: true, description: 'Total number of chunks.' },
+      { name: 'chunk_base64', type: 'string', required: true, description: 'Base64-encoded chunk bytes.' },
+    ],
+    sampleArgs: { chunk_index: 0, total_chunks: 1, chunk_base64: '<BASE64_CHUNK>' },
+  },
+  {
+    name: 'papihost_upgrade_project_zip',
+    category: 'deploy',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Upgrade the managed site from a base64 or staged ZIP archive with dry-run diff and rollback snapshot.',
+    params: [
+      { name: 'zip_base64', type: 'string', description: 'Inline base64 ZIP (omit when using upload_id).' },
+      { name: 'upload_id', type: 'string', description: 'Staged upload_id from papihost_stage_zip_chunk.' },
+      { name: 'version', type: 'string', description: 'Release version tag.' },
+      { name: 'mode', type: '"replace" | "overlay"', description: 'Replace syncs deletions; overlay only adds/updates.' },
+      { name: 'strip_root', type: 'boolean', description: 'Strip single top-level folder inside ZIP.' },
+      { name: 'preserve_paths', type: 'string[]', description: 'Relative paths preserved during replace upgrades.' },
+      { name: 'maintenance_mode', type: 'boolean', description: 'Toggle temporary maintenance file during swap.' },
+      { name: 'dry_run', type: 'boolean', description: 'Compute added/modified/deleted diff without writing.' },
+      { name: 'clear_opcache', type: 'boolean', description: 'Reset PHP OPcache after deploy.' },
+    ],
+    sampleArgs: { upload_id: 'upl_example', version: 'v2.4.0', mode: 'replace', strip_root: true, dry_run: true },
+  },
+  {
+    name: 'papihost_upgrade_project_from_url',
+    category: 'deploy',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Download a release ZIP from an allowlisted HTTPS host (GitHub/GitLab) and upgrade atomically.',
+    params: [
+      { name: 'url', type: 'string', required: true, description: 'Allowlisted HTTPS archive URL.' },
+      { name: 'version', type: 'string', description: 'Release tag or commit SHA.' },
+      { name: 'mode', type: '"replace" | "overlay"', description: 'Upgrade mode.' },
+      { name: 'strip_root', type: 'boolean', description: 'Strip archive top-level folder.' },
+      { name: 'preserve_paths', type: 'string[]', description: 'Paths preserved during replace mode.' },
+      { name: 'dry_run', type: 'boolean', description: 'Preview diff before modifying files.' },
+      { name: 'clear_opcache', type: 'boolean', description: 'Reset PHP OPcache after upgrade.' },
+    ],
+    sampleArgs: {
+      url: 'https://github.com/org/repo/archive/refs/tags/v1.4.0.zip',
+      version: 'v1.4.0',
+      mode: 'replace',
+      strip_root: true,
+      preserve_paths: ['uploads'],
+      dry_run: true,
+    },
+  },
+  {
+    name: 'papihost_list_releases',
+    category: 'deploy',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'List recorded ZIP release upgrade history and snapshot IDs.',
+    params: [{ name: 'limit', type: 'integer', description: 'Max releases to return (default 30).' }],
+    sampleArgs: { limit: 20 },
+  },
+  {
+    name: 'papihost_list_backups',
+    category: 'deploy',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'List available pre-write and pre-deploy rollback snapshots.',
+    params: [],
+    sampleArgs: {},
+  },
+  {
+    name: 'papihost_rollback',
+    category: 'deploy',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Restore site_root files to a recorded snapshot_id and clean up files added by that release.',
+    params: [{ name: 'snapshot_id', type: 'string', required: true, description: 'Snapshot ID from papihost_list_backups.' }],
+    sampleArgs: { snapshot_id: 'snap_20260410_142200' },
+  },
+
+  // Database
+  {
+    name: 'papihost_db_tables',
+    category: 'database',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'List tables in the configured host PDO database (SQLite or MySQL/MariaDB).',
+    params: [],
+    sampleArgs: {},
+  },
+  {
+    name: 'papihost_db_describe',
+    category: 'database',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'Inspect column definitions and indexes of a PDO database table.',
+    params: [{ name: 'table', type: 'string', required: true, description: 'Target table name.' }],
+    sampleArgs: { table: 'users' },
+  },
+  {
+    name: 'papihost_db_query',
+    category: 'database',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'Execute a parameterized SQL query via PDO (writes require allow_db_writes: true in config.php).',
+    params: [
+      { name: 'sql', type: 'string', required: true, description: 'SQL query using ? or :named placeholders.' },
+      { name: 'params', type: 'array', description: 'Bound parameter values.' },
+      { name: 'max_rows', type: 'integer', description: 'Row cap for SELECT queries (default 100).' },
+    ],
+    sampleArgs: { sql: 'SELECT id, email FROM users WHERE active = ? LIMIT 10', params: [1], max_rows: 10 },
+  },
+
+  // Logs, Cron & Email
+  {
+    name: 'papihost_tail_logs',
+    category: 'ops',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'Tail recent lines from the PHP error log or PapiHost JSONL audit log.',
+    params: [
+      { name: 'lines', type: 'integer', description: 'Lines to return (default 80).' },
+      { name: 'source', type: '"php" | "audit"', description: 'Log source (default php).' },
+    ],
+    sampleArgs: { lines: 60, source: 'audit' },
+  },
+  {
+    name: 'papihost_list_cron',
+    category: 'ops',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'List allowlisted cron scripts configured in config.php cron_jobs.',
+    params: [],
+    sampleArgs: {},
+  },
+  {
+    name: 'papihost_run_cron',
+    category: 'ops',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Execute an allowlisted PHP cron job by job_id (e.g. cache_gc, cache_stats).',
+    params: [{ name: 'job_id', type: 'string', required: true, description: 'Allowlisted cron job identifier.' }],
+    sampleArgs: { job_id: 'cache_stats' },
+  },
+  {
+    name: 'papihost_email_policy',
+    category: 'ops',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'Inspect outbound mail transport (PHP mail or SMTP), hourly rate limit remaining, and allowed recipient domains.',
+    params: [],
+    sampleArgs: {},
+  },
+  {
+    name: 'papihost_list_email_logs',
+    category: 'ops',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'List recent outbound email audit logs.',
+    params: [{ name: 'limit', type: 'integer', description: 'Max log entries (default 50).' }],
+    sampleArgs: { limit: 25 },
+  },
+  {
+    name: 'papihost_send_email',
+    category: 'ops',
+    minTier: 'admin',
+    mutates: false,
+    emailOptIn: true,
+    summary: 'Send outbound email via PHP mail() or configured SMTP relay. Also permitted for member tokens with allow_email: true.',
+    params: [
+      { name: 'to', type: 'string', required: true, description: 'Recipient address (or comma-separated list).' },
+      { name: 'subject', type: 'string', required: true, description: 'Email subject line.' },
+      { name: 'text', type: 'string', description: 'Plain-text body.' },
+      { name: 'html', type: 'string', description: 'Optional HTML body.' },
+      { name: 'cc / bcc / reply_to / from_name', type: 'string', description: 'Optional delivery headers.' },
+    ],
+    sampleArgs: {
+      to: 'ops@example.com',
+      subject: 'Nightly health report',
+      text: 'All checks passed on shared host.',
+    },
+  },
+
+  // Members & Tokens
+  {
+    name: 'papihost_list_members',
+    category: 'members',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'List members, effective roles, expirations, and isolated workspace quota usage.',
+    params: [
+      { name: 'search', type: 'string', description: 'Optional name/email/ID filter.' },
+      { name: 'status', type: '"active" | "suspended" | ""', description: 'Optional status filter.' },
+    ],
+    sampleArgs: { search: '', status: 'active' },
+  },
+  {
+    name: 'papihost_get_member',
+    category: 'members',
+    minTier: 'member',
+    mutates: false,
+    summary: 'Fetch a member profile, effective role, and workspace summary (member tier is pinned to own member_id).',
+    params: [{ name: 'member_id', type: 'string', required: true, description: 'Member ID or slug.' }],
+    sampleArgs: { member_id: 'ada-dev' },
+  },
+  {
+    name: 'papihost_create_member',
+    category: 'members',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Create a member and provision their isolated SQLite + ZIP workspace (creating admin role requires root_admin).',
+    params: [
+      { name: 'name', type: 'string', required: true, description: 'Display name.' },
+      { name: 'email', type: 'string', required: true, description: 'Member email.' },
+      { name: 'id', type: 'string', description: 'Optional lowercase slug.' },
+      { name: 'role', type: '"member" | "admin"', description: 'Initial role (admin requires root_admin).' },
+      { name: 'quota_mb', type: 'integer', description: 'Workspace storage quota in MB.' },
+    ],
+    sampleArgs: { id: 'acme-tenant', name: 'Acme Workspace', email: 'team@acme.example', quota_mb: 50 },
+  },
+  {
+    name: 'papihost_update_member',
+    category: 'members',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Update member status, quota, name, or email (role changes require root_admin).',
+    params: [
+      { name: 'member_id', type: 'string', required: true, description: 'Target member ID.' },
+      { name: 'status', type: '"active" | "suspended"', description: 'Account status.' },
+      { name: 'quota_mb', type: 'integer', description: 'Updated workspace quota in MB.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', quota_mb: 100 },
+  },
+  {
+    name: 'papihost_delete_member',
+    category: 'members',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Delete a member, invalidate their PHP MCP tokens, and optionally purge their workspace.',
+    params: [
+      { name: 'member_id', type: 'string', required: true, description: 'Target member ID.' },
+      { name: 'purge_workspace', type: 'boolean', description: 'Also delete SQLite DBs and ZIP archive.' },
+    ],
+    sampleArgs: { member_id: 'temp-user', purge_workspace: false },
+  },
+  {
+    name: 'papihost_grant_member_admin',
+    category: 'members',
+    minTier: 'root_admin',
+    mutates: true,
+    summary: '[root_admin only] Grant an active member the admin role with an optional expiration timestamp or duration.',
+    params: [
+      { name: 'member_id', type: 'string', required: true, description: 'Target active member ID.' },
+      { name: 'expires_in_hours', type: 'number', description: 'Optional JIT duration in hours (e.g. 4).' },
+      { name: 'expires_in_days', type: 'number', description: 'Optional duration in days.' },
+      { name: 'role_expires_at', type: 'string', description: 'Explicit ISO-8601 UTC timestamp.' },
+      { name: 'reason', type: 'string', description: 'Audit note explaining the grant.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', expires_in_hours: 4, reason: 'Release window maintenance' },
+  },
+  {
+    name: 'papihost_revoke_member_admin',
+    category: 'members',
+    minTier: 'root_admin',
+    mutates: true,
+    summary: '[root_admin only] Revoke a member admin role immediately and invalidate their active admin MCP tokens.',
+    params: [{ name: 'member_id', type: 'string', required: true, description: 'Target member ID.' }],
+    sampleArgs: { member_id: 'ada-dev' },
+  },
+  {
+    name: 'papihost_list_php_tokens',
+    category: 'members',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'List SQLite-backed direct PHP /mcp tokens (metadata, scope, expiration, last_used_at).',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Filter by member ID.' },
+      { name: 'include_revoked', type: 'boolean', description: 'Include revoked tokens (default false).' },
+    ],
+    sampleArgs: { include_revoked: false },
+  },
+  {
+    name: 'papihost_create_php_token',
+    category: 'members',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Mint a hashed direct PHP /mcp Bearer token stored in members.sqlite (admin scope requires root_admin).',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Required for member scope.' },
+      { name: 'scope', type: '"member" | "admin"', description: 'Token tier (default member).' },
+      { name: 'label', type: 'string', description: 'Human-readable token label.' },
+      { name: 'allow_email', type: 'boolean', description: 'Permit papihost_send_email for member token.' },
+      { name: 'expires_in_hours / expires_in_days / expires_at', type: 'number | string', description: 'Optional expiration.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', scope: 'member', label: 'External App Sync', allow_email: false, expires_in_days: 30 },
+  },
+  {
+    name: 'papihost_revoke_php_token',
+    category: 'members',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Revoke a direct PHP /mcp token immediately by token_id (delegated admins can revoke member tokens only).',
+    params: [{ name: 'token_id', type: 'string', required: true, description: 'Token ID (ptok_...).' }],
+    sampleArgs: { token_id: 'ptok_example123' },
+  },
+
+  // Member Workspaces
+  {
+    name: 'papihost_workspace_status',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary: 'Inspect storage quota, database count, and ZIP virtual filesystem summary for a member.',
+    params: [{ name: 'member_id', type: 'string', required: true, description: 'Member ID (pinned automatically for member tier).' }],
+    sampleArgs: { member_id: 'ada-dev' },
+  },
+  {
+    name: 'papihost_workspace_db_list',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary: 'List named SQLite databases inside a member workspace.',
+    params: [{ name: 'member_id', type: 'string', required: true, description: 'Member ID.' }],
+    sampleArgs: { member_id: 'ada-dev' },
+  },
+  {
+    name: 'papihost_workspace_db_create',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary: 'Create a named isolated SQLite database inside a member workspace.',
+    params: [
+      { name: 'member_id', type: 'string', required: true, description: 'Member ID.' },
+      { name: 'db_name', type: 'string', required: true, description: 'Database name (e.g. crm).' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', db_name: 'crm' },
+  },
+  {
+    name: 'papihost_workspace_db_drop',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary: 'Drop a named SQLite database inside a member workspace.',
+    params: [
+      { name: 'member_id', type: 'string', required: true, description: 'Member ID.' },
+      { name: 'db_name', type: 'string', required: true, description: 'Database name.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', db_name: 'scratch' },
+  },
+  {
+    name: 'papihost_workspace_db_query',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary: 'List tables, describe schema, or run parameterized SQL on a member SQLite database.',
+    params: [
+      { name: 'member_id', type: 'string', required: true, description: 'Member ID.' },
+      { name: 'db_name', type: 'string', description: 'Database name (default main).' },
+      { name: 'mode', type: '"tables" | "describe" | "query"', description: 'Operation mode.' },
+      { name: 'table', type: 'string', description: 'Table name when mode is describe.' },
+      { name: 'sql', type: 'string', description: 'Parameterized SQL statement when mode is query.' },
+      { name: 'params', type: 'array', description: 'Bound parameter values.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', db_name: 'main', mode: 'tables' },
+  },
+  {
+    name: 'papihost_workspace_vfs_list',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary: 'List files stored inside a member ZIP virtual filesystem.',
+    params: [
+      { name: 'member_id', type: 'string', required: true, description: 'Member ID.' },
+      { name: 'prefix', type: 'string', description: 'Optional path prefix filter.' },
+      { name: 'search', type: 'string', description: 'Optional filename substring filter.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', prefix: '' },
+  },
+  {
+    name: 'papihost_workspace_vfs_read',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary: 'Read a file entry from a member ZIP virtual filesystem.',
+    params: [
+      { name: 'member_id', type: 'string', required: true, description: 'Member ID.' },
+      { name: 'path', type: 'string', required: true, description: 'Path inside the ZIP archive.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', path: 'notes/welcome.md' },
+  },
+  {
+    name: 'papihost_workspace_vfs_write',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary: 'Write or update a file inside a member ZIP virtual filesystem.',
+    params: [
+      { name: 'member_id', type: 'string', required: true, description: 'Member ID.' },
+      { name: 'path', type: 'string', required: true, description: 'Destination path inside ZIP.' },
+      { name: 'content', type: 'string', required: true, description: 'UTF-8 text or base64 binary payload.' },
+      { name: 'encoding', type: '"utf-8" | "base64"', description: 'Encoding (default utf-8).' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', path: 'notes/welcome.md', content: '# Workspace Ready', encoding: 'utf-8' },
+  },
+  {
+    name: 'papihost_workspace_vfs_delete',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary: 'Delete a file or directory prefix inside a member ZIP virtual filesystem.',
+    params: [
+      { name: 'member_id', type: 'string', required: true, description: 'Member ID.' },
+      { name: 'path', type: 'string', required: true, description: 'Path or folder prefix.' },
+      { name: 'recursive', type: 'boolean', description: 'Delete all entries matching the prefix.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', path: 'drafts/', recursive: true },
+  },
+  {
+    name: 'papihost_workspace_vfs_export',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary: 'Export the member entire ZIP virtual filesystem as a base64 archive.',
+    params: [{ name: 'member_id', type: 'string', required: true, description: 'Member ID.' }],
+    sampleArgs: { member_id: 'ada-dev' },
+  },
+  {
+    name: 'papihost_workspace_vfs_import',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary: 'Import a base64 ZIP archive into a member virtual filesystem (replace or merge mode).',
+    params: [
+      { name: 'member_id', type: 'string', required: true, description: 'Member ID.' },
+      { name: 'zip_base64', type: 'string', required: true, description: 'Base64-encoded ZIP payload.' },
+      { name: 'mode', type: '"replace" | "merge"', description: 'Merge with existing files or replace archive.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', zip_base64: '<BASE64_ZIP>', mode: 'merge' },
+  },
+];
+
+export const PHP_MCP_RESOURCES: McpResourceDoc[] = [
+  {
+    uri: 'papihost://health',
+    name: 'Host Runtime Health',
+    mimeType: 'application/json',
+    minTier: 'admin',
+    description: 'Live PHP runtime version, loaded extensions, disk quota, OPcache state, and site_root diagnostics.',
+  },
+  {
+    uri: 'papihost://files',
+    name: 'Site Root File Listing',
+    mimeType: 'application/json',
+    minTier: 'admin',
+    description: 'Top-level files and directories inside the managed site_root.',
+  },
+];
+
+export const PHP_MCP_PROMPTS: McpPromptDoc[] = [
+  {
+    name: 'deploy-php-site',
+    minTier: 'admin',
+    arguments: [{ name: 'release_notes', required: false, description: 'Short release description label.' }],
+    description: 'Guides an agent through health verification, atomic bundle deployment, and saving the rollback snapshot_id.',
+  },
+  {
+    name: 'audit-shared-hosting',
+    minTier: 'admin',
+    arguments: [],
+    description: 'Chains papihost_host_health, papihost_tail_logs, papihost_list_files, and papihost_db_tables for a full audit.',
+  },
+  {
+    name: 'upgrade-project-from-zip',
+    minTier: 'admin',
+    arguments: [{ name: 'version', required: false, description: 'Release tag or version string (e.g. v1.2.0).' }],
+    description: 'Runs a dry-run diff first, verifies added/modified/deleted counts, then applies the ZIP upgrade safely.',
+  },
+  {
+    name: 'inspect-member-workspace',
+    minTier: 'member',
+    arguments: [{ name: 'member_id', required: false, description: 'Member ID or slug (ignored/pinned for member tier).' }],
+    description: 'Calls papihost_whoami, workspace status, SQLite database list, and ZIP VFS listing to summarize a workspace.',
+  },
+];
+
+export const MCP_ERROR_ROWS: McpErrorRow[] = [
+  {
+    httpStatus: '401',
+    rpcCode: '-32001',
+    cause: 'Missing, expired, revoked, or invalid Authorization: Bearer token — or Apache CGI/FastCGI stripped the Authorization header.',
+    resolution: 'Verify the Bearer token matches mcp.token / PAPIHOST_MCP_TOKEN / members.sqlite, and confirm public/.htaccess keeps RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}].',
+  },
+  {
+    httpStatus: '403',
+    rpcCode: '-32001',
+    cause: 'Origin header failed DNS-rebinding/CORS check, or client IP is absent from config.php allowed_ips.',
+    resolution: 'Call /mcp from a backend server (no Origin header) or add the exact browser origin (https://app.example.com, never "*") to mcp.allowed_origins.',
+  },
+  {
+    httpStatus: '404',
+    rpcCode: '—',
+    cause: 'mcp.enabled is false in config/config.php, or Apache mod_rewrite is disabled on the shared host.',
+    resolution: 'Set mcp.enabled => true or connect via the rewrite-free fallback URL: /index.php?__route=mcp.',
+  },
+  {
+    httpStatus: '405',
+    rpcCode: '—',
+    cause: 'Client issued GET /mcp with Accept: text/event-stream only (SSE stream negotiation).',
+    resolution: 'Normal per MCP Streamable HTTP spec: the PHP server runs statelessly and expects JSON-RPC requests over HTTP POST.',
+  },
+  {
+    httpStatus: '429',
+    rpcCode: '-32001',
+    cause: 'Token exceeded rate_limit_per_min (default 120 requests/minute).',
+    resolution: 'Batch multiple JSON-RPC calls into one POST array, throttle retries with exponential backoff, or raise rate_limit_per_min in config.php.',
+  },
+  {
+    httpStatus: '503',
+    rpcCode: '-32000',
+    cause: 'Fail-closed guard: neither mcp.token, PAPIHOST_MCP_TOKEN, nor active SQLite tokens are configured.',
+    resolution: 'Configure a 16+ character token in config/config.php (mcp.token) or set PAPIHOST_MCP_TOKEN in the hosting environment.',
+  },
+  {
+    httpStatus: '200 (isError: true)',
+    rpcCode: 'Tool Result',
+    cause: 'Tool denied for current tier, host is in read_only mode, allow_db_writes is false, or member_id mismatch.',
+    resolution: 'Inspect result.content[0].text for the exact error JSON and run papihost_whoami to inspect active tier, read_only state, and allowed_tools.',
+  },
+];
+
+export type QuickstartLang = 'typescript' | 'mcp-sdk' | 'python' | 'php' | 'ai-clients' | 'curl';
+
+export function generateQuickstartSnippets(mcpUrl: string, memberId: string): Record<QuickstartLang, { filename: string; language: string; code: string }> {
+  const safeMember = memberId.trim() || 'ada-dev';
+
+  return {
+    typescript: {
+      filename: 'lib/phpMcpClient.ts',
+      language: 'TypeScript (Node / Next.js / Edge)',
+      code: `// Server-side client for connecting an external TypeScript app to PHP MCP (/mcp)
+// Store PHP_MCP_URL and PHP_MCP_TOKEN in your external app's server environment only.
+
+export interface JsonRpcResponse<T = unknown> {
+  jsonrpc: '2.0';
+  id: number | string | null;
+  result?: T;
+  error?: { code: number; message: string };
+}
+
+export class PhpMcpClient {
+  private reqId = 0;
+
+  constructor(
+    private readonly endpointUrl: string,
+    private readonly bearerToken: string,
+    private readonly protocolVersion = '2025-03-26'
+  ) {}
+
+  async rpc<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    const res = await fetch(this.endpointUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'MCP-Protocol-Version': this.protocolVersion,
+        Authorization: \`Bearer \${this.bearerToken}\`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: ++this.reqId,
+        method,
+        params,
+      }),
+      signal: AbortSignal.timeout(25_000),
+    });
+
+    const payload = (await res.json()) as JsonRpcResponse<T>;
+    if (!res.ok || payload.error) {
+      throw new Error(payload.error?.message || \`PHP MCP HTTP \${res.status}\`);
+    }
+    return payload.result as T;
+  }
+
+  async initialize(appName = 'external-app', appVersion = '1.0.0') {
+    const init = await this.rpc('initialize', {
+      protocolVersion: this.protocolVersion,
+      capabilities: {},
+      clientInfo: { name: appName, version: appVersion },
+    });
+
+    // Notify server (returns HTTP 202 Accepted with empty body)
+    await fetch(this.endpointUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'MCP-Protocol-Version': this.protocolVersion,
+        Authorization: \`Bearer \${this.bearerToken}\`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    });
+
+    return init;
+  }
+
+  async callTool<T = Record<string, unknown>>(
+    name: string,
+    args: Record<string, unknown> = {}
+  ): Promise<T> {
+    const result = await this.rpc<{
+      content: Array<{ type: string; text: string }>;
+      isError?: boolean;
+    }>('tools/call', { name, arguments: args });
+
+    const text = result.content?.[0]?.text ?? '{}';
+    const parsed = JSON.parse(text) as T & { error?: string };
+    if (result.isError) {
+      throw new Error(parsed.error || \`Tool \${name} returned an error.\`);
+    }
+    return parsed;
+  }
+}
+
+// Example usage in a server route or background worker:
+const mcp = new PhpMcpClient(
+  process.env.PHP_MCP_URL ?? '${mcpUrl}',
+  process.env.PHP_MCP_TOKEN!
+);
+
+await mcp.initialize('my-external-app', '1.0.0');
+const identity = await mcp.callTool('papihost_whoami');
+const workspace = await mcp.callTool('papihost_workspace_status', { member_id: '${safeMember}' });
+console.log({ identity, workspace });`,
+    },
+
+    'mcp-sdk': {
+      filename: 'src/connectMcpSdk.ts',
+      language: 'TypeScript (@modelcontextprotocol/sdk)',
+      code: `// Connect using the official MCP TypeScript SDK (Streamable HTTP transport)
+// npm install @modelcontextprotocol/sdk
+
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+export async function createPhpMcpSdkClient() {
+  const endpoint = new URL(process.env.PHP_MCP_URL ?? '${mcpUrl}');
+  const token = process.env.PHP_MCP_TOKEN;
+  if (!token) {
+    throw new Error('Set PHP_MCP_TOKEN in your server environment.');
+  }
+
+  const transport = new StreamableHTTPClientTransport(endpoint, {
+    requestInit: {
+      headers: {
+        Authorization: \`Bearer \${token}\`,
+        'MCP-Protocol-Version': '2025-03-26',
+      },
+    },
+  });
+
+  const client = new Client(
+    { name: 'external-sdk-app', version: '1.0.0' },
+    { capabilities: {} }
+  );
+
+  await client.connect(transport);
+  return client;
+}
+
+// Example: discover permitted tools and invoke one
+const client = await createPhpMcpSdkClient();
+const { tools } = await client.listTools();
+console.log(\`Connected — \${tools.length} tools permitted for this token\`);
+
+const whoami = await client.callTool({
+  name: 'papihost_whoami',
+  arguments: {},
+});
+console.log(whoami.content);
+await client.close();`,
+    },
+
+    python: {
+      filename: 'php_mcp_client.py',
+      language: 'Python (httpx / FastAPI / Agents)',
+      code: `# pip install httpx
+import json
+import os
+import httpx
+
+
+class PhpMcpClient:
+    def __init__(self, endpoint_url: str, bearer_token: str, protocol_version: str = "2025-03-26"):
+        self.endpoint_url = endpoint_url
+        self.headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": protocol_version,
+            "Authorization": f"Bearer {bearer_token}",
+        }
+        self._id = 0
+
+    async def rpc(self, method: str, params: dict | None = None) -> dict:
+        self._id += 1
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            resp = await client.post(
+                self.endpoint_url,
+                headers=self.headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": self._id,
+                    "method": method,
+                    "params": params or {},
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if "error" in data:
+                raise RuntimeError(f"MCP error {data['error']['code']}: {data['error']['message']}")
+            return data["result"]
+
+    async def call_tool(self, tool_name: str, arguments: dict | None = None) -> dict:
+        result = await self.rpc("tools/call", {"name": tool_name, "arguments": arguments or {}})
+        raw_text = result["content"][0]["text"]
+        parsed = json.loads(raw_text)
+        if result.get("isError"):
+            raise RuntimeError(parsed.get("error", f"Tool {tool_name} failed"))
+        return parsed
+
+
+# Usage inside FastAPI or an async worker:
+async def main():
+    mcp = PhpMcpClient(
+        endpoint_url=os.getenv("PHP_MCP_URL", "${mcpUrl}"),
+        bearer_token=os.environ["PHP_MCP_TOKEN"],
+    )
+    await mcp.rpc("initialize", {
+        "protocolVersion": "2025-03-26",
+        "capabilities": {},
+        "clientInfo": {"name": "python-worker", "version": "1.0.0"},
+    })
+    health = await mcp.call_tool("papihost_host_health")
+    print("PHP version:", health.get("php_version"), "writable:", health.get("site_root_writable"))`,
+    },
+
+    php: {
+      filename: 'PhpMcpClient.php',
+      language: 'PHP 8.1+ (External Laravel / Symfony / WordPress)',
+      code: `<?php
+declare(strict_types=1);
+
+/**
+ * Zero-dependency PHP client to connect one PHP app (Laravel, WordPress, CLI)
+ * to a remote PapiHost PHP MCP server over Streamable HTTP.
+ */
+final class PhpMcpClient
+{
+    private int $reqId = 0;
+
+    public function __construct(
+        private readonly string $endpointUrl,
+        private readonly string $bearerToken,
+        private readonly string $protocolVersion = '2025-03-26'
+    ) {}
+
+    /** @param array<string, mixed> $params */
+    public function rpc(string $method, array $params = []): array
+    {
+        $ch = curl_init($this->endpointUrl);
+        $body = json_encode([
+            'jsonrpc' => '2.0',
+            'id' => ++$this->reqId,
+            'method' => $method,
+            'params' => $params === [] ? new \\stdClass() : $params,
+        ], JSON_THROW_ON_ERROR);
+
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 25,
+            CURLOPT_POSTFIELDS => $body,
+            CURLOPT_HTTPHEADER => [
+                'Content-Type: application/json',
+                'Accept: application/json, text/event-stream',
+                'MCP-Protocol-Version: ' . $this->protocolVersion,
+                'Authorization: Bearer ' . $this->bearerToken,
+            ],
+        ]);
+
+        $raw = curl_exec($ch);
+        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if (!is_string($raw) || $status >= 400) {
+            throw new \\RuntimeException("PHP MCP HTTP error {$status}: " . (string) $raw);
+        }
+
+        $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+        if (isset($decoded['error'])) {
+            throw new \\RuntimeException($decoded['error']['message'] ?? 'MCP RPC error');
+        }
+        return $decoded['result'] ?? [];
+    }
+
+    /** @param array<string, mixed> $args */
+    public function callTool(string $toolName, array $args = []): array
+    {
+        $result = $this->rpc('tools/call', [
+            'name' => $toolName,
+            'arguments' => $args === [] ? new \\stdClass() : $args,
+        ]);
+        $text = (string) ($result['content'][0]['text'] ?? '{}');
+        $data = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
+        if (!empty($result['isError'])) {
+            throw new \\RuntimeException((string) ($data['error'] ?? "Tool {$toolName} failed"));
+        }
+        return $data;
+    }
+}
+
+$mcp = new PhpMcpClient('${mcpUrl}', getenv('PHP_MCP_TOKEN') ?: '');
+$whoami = $mcp->callTool('papihost_whoami');
+$files = $mcp->callTool('papihost_workspace_vfs_list', ['member_id' => '${safeMember}']);`,
+    },
+
+    'ai-clients': {
+      filename: 'mcp.json & ~/.gemini/settings.json',
+      language: 'Cursor / Claude Desktop / VS Code / Gemini CLI',
+      code: `// 1. Standard MCP Config (Cursor .cursor/mcp.json, VS Code, Claude Desktop)
+{
+  "mcpServers": {
+    "papihost-php": {
+      "url": "${mcpUrl}",
+      "transport": "streamable-http",
+      "headers": {
+        "Authorization": "Bearer YOUR_PHP_MCP_TOKEN"
+      }
+    }
+  }
+}
+
+// 2. Gemini CLI (~/.gemini/settings.json)
+{
+  "mcpServers": {
+    "papihost-php": {
+      "httpUrl": "${mcpUrl}",
+      "headers": {
+        "Authorization": "Bearer YOUR_PHP_MCP_TOKEN"
+      }
+    }
+  }
+}
+
+// Note: If Apache mod_rewrite is disabled on your shared host,
+// replace /mcp with /index.php?__route=mcp in the URL above.`,
+    },
+
+    curl: {
+      filename: 'walkthrough.sh',
+      language: 'Shell (cURL Lifecycle + Batch)',
+      code: `export PHP_MCP_URL="${mcpUrl}"
+export PHP_MCP_TOKEN="YOUR_PHP_MCP_TOKEN"
+
+# 1. Inspect server metadata (GET with Accept: application/json)
+curl -sS "$PHP_MCP_URL" \\
+  -H "Accept: application/json" \\
+  -H "Authorization: Bearer $PHP_MCP_TOKEN" | jq
+
+# 2. Protocol handshake (initialize)
+curl -sS -X POST "$PHP_MCP_URL" \\
+  -H "Content-Type: application/json" \\
+  -H "Accept: application/json, text/event-stream" \\
+  -H "MCP-Protocol-Version: 2025-03-26" \\
+  -H "Authorization: Bearer $PHP_MCP_TOKEN" \\
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+      "protocolVersion": "2025-03-26",
+      "capabilities": {},
+      "clientInfo": { "name": "curl-smoke-test", "version": "1.0.0" }
+    }
+  }' | jq
+
+# 3. Send initialized notification (expects HTTP 202 Accepted)
+curl -i -sS -X POST "$PHP_MCP_URL" \\
+  -H "Content-Type: application/json" \\
+  -H "MCP-Protocol-Version: 2025-03-26" \\
+  -H "Authorization: Bearer $PHP_MCP_TOKEN" \\
+  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+
+# 4. Batch call: verify identity + list workspace files in 1 HTTP round-trip
+curl -sS -X POST "$PHP_MCP_URL" \\
+  -H "Content-Type: application/json" \\
+  -H "MCP-Protocol-Version: 2025-03-26" \\
+  -H "Authorization: Bearer $PHP_MCP_TOKEN" \\
+  -d '[
+    {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"papihost_whoami","arguments":{}}},
+    {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"papihost_workspace_status","arguments":{"member_id":"${safeMember}"}}}
+  ]' | jq`,
+    },
+  };
+}
+
+export const MCP_USE_CASES: McpUseCaseDoc[] = [
+  {
+    id: 'cicd-release',
+    title: 'Zero-Downtime CI/CD Release Pipeline with Automatic Rollback',
+    audience: 'DevOps & GitHub Actions',
+    minTier: 'admin',
+    summary:
+      'Deploy tagged GitHub/GitLab releases directly to PHP shared hosting without FTP/SFTP credentials, previewing exact file diffs before swapping and rolling back automatically if a smoke check fails.',
+    mechanism: 'papihost_upgrade_project_from_url (dry_run -> apply) + papihost_rollback',
+    benefit: 'Eliminates brittle FTP syncs, preserves user uploads, resets OPcache atomically, and keeps 1-call rollback snapshots.',
+    tools: [
+      'papihost_host_health',
+      'papihost_upgrade_project_from_url',
+      'papihost_list_releases',
+      'papihost_rollback',
+    ],
+    steps: [
+      {
+        title: 'Pre-flight check',
+        tool: 'papihost_host_health',
+        detail: 'Verify site_root_writable is true and sufficient free disk space exists.',
+      },
+      {
+        title: 'Dry-run diff preview',
+        tool: 'papihost_upgrade_project_from_url',
+        detail: 'Run with dry_run: true against the allowlisted GitHub/GitLab ZIP URL to audit added/modified/deleted counts.',
+      },
+      {
+        title: 'Atomic swap & OPcache clear',
+        tool: 'papihost_upgrade_project_from_url',
+        detail: 'Apply with dry_run: false, preserve_paths: ["uploads"], and clear_opcache: true. Save the returned snapshot_id.',
+      },
+      {
+        title: 'Automated smoke-test rollback',
+        tool: 'papihost_rollback',
+        detail: 'If your public health URL returns non-200, invoke papihost_rollback with the saved snapshot_id immediately.',
+      },
+    ],
+    codeLanguage: 'TypeScript (CI Deploy Script)',
+    codeFilename: 'scripts/deploy-to-php-mcp.ts',
+    inspectorPreset: {
+      method: 'tools/call',
+      params: {
+        name: 'papihost_upgrade_project_from_url',
+        arguments: {
+          url: 'https://github.com/your-org/your-site/archive/refs/tags/v1.4.0.zip',
+          version: 'v1.4.0',
+          mode: 'replace',
+          strip_root: true,
+          preserve_paths: ['uploads', 'media'],
+          dry_run: true,
+          clear_opcache: true,
+        },
+      },
+    },
+    buildCode: ({ mcpUrl }) => `// scripts/deploy-to-php-mcp.ts — run from GitHub Actions on tag push
+const MCP_URL = process.env.PHP_MCP_URL ?? '${mcpUrl}';
+const MCP_TOKEN = process.env.PHP_MCP_TOKEN!;
+const RELEASE_TAG = process.env.GITHUB_REF_NAME ?? 'v1.4.0';
+const ZIP_URL = \`https://github.com/your-org/your-site/archive/refs/tags/\${RELEASE_TAG}.zip\`;
+
+async function callTool(name: string, args: Record<string, unknown> = {}) {
+  const res = await fetch(MCP_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'MCP-Protocol-Version': '2025-03-26',
+      Authorization: \`Bearer \${MCP_TOKEN}\`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: Date.now(),
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  });
+  const json = await res.json();
+  const body = JSON.parse(json.result.content[0].text);
+  if (json.result.isError) throw new Error(body.error);
+  return body;
+}
+
+// 1. Verify writable host
+const health = await callTool('papihost_host_health');
+if (!health.site_root_writable) throw new Error('Host site_root is not writable.');
+
+// 2. Preview file diff safely
+const preview = await callTool('papihost_upgrade_project_from_url', {
+  url: ZIP_URL,
+  version: RELEASE_TAG,
+  mode: 'replace',
+  strip_root: true,
+  preserve_paths: ['uploads', 'media'],
+  dry_run: true,
+});
+console.log('Dry-run diff:', preview.summary);
+
+// 3. Apply upgrade atomically
+const release = await callTool('papihost_upgrade_project_from_url', {
+  url: ZIP_URL,
+  version: RELEASE_TAG,
+  mode: 'replace',
+  strip_root: true,
+  preserve_paths: ['uploads', 'media'],
+  maintenance_mode: true,
+  dry_run: false,
+  clear_opcache: true,
+});
+
+// 4. Smoke test & auto-rollback on failure
+const smoke = await fetch(MCP_URL.replace(/\\/mcp$/, '/'));
+if (!smoke.ok && release.snapshot_id) {
+  await callTool('papihost_rollback', { snapshot_id: release.snapshot_id });
+  throw new Error(\`Smoke test returned \${smoke.status}; rolled back to \${release.snapshot_id}\`);
+}
+console.log('Release live:', release.version, 'snapshot:', release.snapshot_id);`,
+  },
+
+  {
+    id: 'multi-tenant-vault',
+    title: 'Multi-Tenant SaaS Data & Document Vault (Member-Scoped Isolation)',
+    audience: 'External SaaS Backends',
+    minTier: 'member',
+    summary:
+      'Give each customer in an external Next.js or Python SaaS app their own isolated SQLite database and compressed ZIP virtual filesystem on shared PHP hosting, enforced strictly server-side by member-scoped Bearer tokens.',
+    mechanism: 'papihost_workspace_db_query + papihost_workspace_vfs_write (member tier)',
+    benefit: 'Zero cross-tenant leakage: even if an agent guesses another member_id, McpServer.php rejects it with an audit log entry.',
+    tools: [
+      'papihost_workspace_db_create',
+      'papihost_workspace_db_query',
+      'papihost_workspace_vfs_write',
+      'papihost_workspace_vfs_read',
+      'papihost_workspace_vfs_export',
+    ],
+    steps: [
+      {
+        title: 'Provision tenant once (Admin)',
+        tool: 'papihost_create_member',
+        detail: 'Create member record and mint a member-scoped token (ph_pmcp_...) pinned to that tenant.',
+      },
+      {
+        title: 'Initialize tenant SQLite schema',
+        tool: 'papihost_workspace_db_create',
+        detail: 'Create a dedicated SQLite DB (e.g. invoices) and create tables using parameterized queries.',
+      },
+      {
+        title: 'Store artifacts in ZIP VFS',
+        tool: 'papihost_workspace_vfs_write',
+        detail: 'Write JSON reports, Markdown notes, or base64 PDFs directly into the tenant workspace.zip archive.',
+      },
+      {
+        title: 'One-click GDPR data export',
+        tool: 'papihost_workspace_vfs_export',
+        detail: 'Export the customer entire virtual filesystem as a downloadable base64 ZIP bundle.',
+      },
+    ],
+    codeLanguage: 'TypeScript (Next.js API Route)',
+    codeFilename: 'app/api/tenant/notes/route.ts',
+    inspectorPreset: {
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_vfs_write',
+        arguments: {
+          member_id: 'ada-dev',
+          path: 'notes/onboarding.md',
+          content: '# Tenant Workspace\nCreated by external SaaS backend.',
+          encoding: 'utf-8',
+        },
+      },
+    },
+    buildCode: ({ mcpUrl, memberId }) => {
+      const m = memberId.trim() || 'ada-dev';
+      return `// External SaaS route using a member-scoped PHP MCP token (pinned to "${m}")
+// Even if a caller sends another member_id, the PHP MCP server rejects it.
+
+const PHP_MCP_URL = '${mcpUrl}';
+
+async function callTenantMcp(tenantToken: string, tool: string, args: Record<string, unknown>) {
+  const res = await fetch(PHP_MCP_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'MCP-Protocol-Version': '2025-03-26',
+      Authorization: \`Bearer \${tenantToken}\`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: Date.now(),
+      method: 'tools/call',
+      params: { name: tool, arguments: args },
+    }),
+  });
+  const payload = await res.json();
+  const data = JSON.parse(payload.result.content[0].text);
+  if (payload.result.isError) throw new Error(data.error);
+  return data;
+}
+
+export async function saveCustomerNote(tenantToken: string, title: string, markdown: string) {
+  // 1. Store full Markdown document in compressed workspace.zip
+  await callTenantMcp(tenantToken, 'papihost_workspace_vfs_write', {
+    member_id: '${m}',
+    path: \`notes/\${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.md\`,
+    content: markdown,
+    encoding: 'utf-8',
+  });
+
+  // 2. Index metadata in the tenant's isolated SQLite DB (parameterized SQL)
+  await callTenantMcp(tenantToken, 'papihost_workspace_db_query', {
+    member_id: '${m}',
+    db_name: 'main',
+    mode: 'query',
+    sql: 'CREATE TABLE IF NOT EXISTS notes_index (id INTEGER PRIMARY KEY, title TEXT, updated_at TEXT)',
+    params: [],
+  });
+
+  return callTenantMcp(tenantToken, 'papihost_workspace_db_query', {
+    member_id: '${m}',
+    db_name: 'main',
+    mode: 'query',
+    sql: 'INSERT INTO notes_index (title, updated_at) VALUES (?, ?)',
+    params: [title, new Date().toISOString()],
+  });
+}`;
+    },
+  },
+
+  {
+    id: 'ai-ops-triage',
+    title: 'AI Operations & Incident Triage Bot (Read-Only Safe)',
+    audience: 'Slack / Support / AI Agents',
+    minTier: 'admin',
+    summary:
+      'Connect an external incident-response agent or internal support dashboard to inspect PHP runtime health, tail error logs, grep source files, and inspect database schemas—then email an executive summary.',
+    mechanism: 'Batch JSON-RPC (health + logs + db_tables) + read_only config guardrail',
+    benefit: 'Cuts mean-time-to-diagnose from 15 minutes of SSH/cPanel clicking to a single 300 ms JSON-RPC batch call.',
+    tools: [
+      'papihost_host_health',
+      'papihost_tail_logs',
+      'papihost_search_files',
+      'papihost_db_tables',
+      'papihost_send_email',
+    ],
+    steps: [
+      {
+        title: 'Batch diagnostic snapshot',
+        tool: 'papihost_host_health',
+        detail: 'Send a JSON-RPC array combining papihost_host_health, papihost_tail_logs, and papihost_db_tables in 1 HTTP call.',
+      },
+      {
+        title: 'Locate offending code',
+        tool: 'papihost_search_files',
+        detail: 'When a stack trace appears in PHP logs, search site_root for the exception message or symbol.',
+      },
+      {
+        title: 'Dispatch incident digest',
+        tool: 'papihost_send_email',
+        detail: 'Email the structured root-cause summary to your on-call team via the host outbound mail policy.',
+      },
+    ],
+    codeLanguage: 'Python (Ops Triage Worker)',
+    codeFilename: 'ops_triage_agent.py',
+    inspectorPreset: {
+      method: 'tools/call',
+      params: {
+        name: 'papihost_tail_logs',
+        arguments: { lines: 80, source: 'php' },
+      },
+    },
+    buildCode: ({ mcpUrl }) => `# ops_triage_agent.py — Collect full hosting diagnostics in 1 HTTP batch round-trip
+import json, os, httpx
+
+MCP_URL = os.getenv("PHP_MCP_URL", "${mcpUrl}")
+MCP_TOKEN = os.environ["PHP_MCP_TOKEN"]
+
+def collect_incident_bundle() -> dict:
+    # Single JSON-RPC 2.0 batch request (saves rate-limit quota and latency)
+    batch = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+         "params": {"name": "papihost_host_health", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+         "params": {"name": "papihost_tail_logs", "arguments": {"lines": 80, "source": "php"}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+         "params": {"name": "papihost_tail_logs", "arguments": {"lines": 40, "source": "audit"}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+         "params": {"name": "papihost_db_tables", "arguments": {}}},
+    ]
+
+    resp = httpx.post(
+        MCP_URL,
+        headers={
+            "Content-Type": "application/json",
+            "MCP-Protocol-Version": "2025-03-26",
+            "Authorization": f"Bearer {MCP_TOKEN}",
+        },
+        json=batch,
+        timeout=20.0,
+    )
+    resp.raise_for_status()
+    by_id = {item["id"]: json.loads(item["result"]["content"][0]["text"]) for item in resp.json()}
+    return {
+        "health": by_id[1],
+        "php_logs": by_id[2],
+        "audit_logs": by_id[3],
+        "tables": by_id[4],
+    }
+
+bundle = collect_incident_bundle()
+print("PHP:", bundle["health"].get("php_version"), "Tables:", len(bundle["tables"].get("tables", [])))`,
+  },
+
+  {
+    id: 'headless-cms-publish',
+    title: 'Headless CMS & Static Site Publisher with Cache Invalidation',
+    audience: 'CMS / Content Pipelines',
+    minTier: 'admin',
+    summary:
+      'Publish generated static pages, JSON feeds, and sitemaps from an external CMS or editorial app onto fast Apache-cached PHP shared hosting using atomic bundle deploys and allowlisted cache cron jobs.',
+    mechanism: 'papihost_deploy_bundle + papihost_run_cron (cache_gc)',
+    benefit: 'Updates multiple pages and assets atomically in one request, records a rollback snapshot, and refreshes public cache.',
+    tools: ['papihost_deploy_bundle', 'papihost_run_cron', 'papihost_list_backups'],
+    steps: [
+      {
+        title: 'Bundle changed pages & feeds',
+        tool: 'papihost_deploy_bundle',
+        detail: 'Send an array of UTF-8 HTML/JSON files (and base64 images) with a descriptive release label.',
+      },
+      {
+        title: 'Sweep stale cache entries',
+        tool: 'papihost_run_cron',
+        detail: 'Invoke the allowlisted cache_gc or cache_stats job to verify cache hygiene.',
+      },
+      {
+        title: 'Store snapshot ID in CMS',
+        tool: 'papihost_list_backups',
+        detail: 'Link the returned snapshot_id to your CMS revision history for instant one-click revert.',
+      },
+    ],
+    codeLanguage: 'TypeScript (CMS Publish Webhook)',
+    codeFilename: 'lib/publishToSharedHost.ts',
+    inspectorPreset: {
+      method: 'tools/call',
+      params: {
+        name: 'papihost_deploy_bundle',
+        arguments: {
+          label: 'CMS article publish #42',
+          clear_opcache: true,
+          files: [
+            {
+              path: 'blog/mcp-guide.html',
+              content: '<!doctype html><html><body><h1>PHP MCP Guide</h1></body></html>',
+              encoding: 'utf-8',
+            },
+            {
+              path: 'blog/index.json',
+              content: '{"articles":[{"slug":"mcp-guide","title":"PHP MCP Guide"}]}',
+              encoding: 'utf-8',
+            },
+          ],
+        },
+      },
+    },
+    buildCode: ({ mcpUrl }) => `// Publish multiple CMS pages + JSON feed atomically to PHP shared hosting
+export async function publishArticleBundle(slug: string, html: string, indexJson: string) {
+  const res = await fetch('${mcpUrl}', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'MCP-Protocol-Version': '2025-03-26',
+      Authorization: \`Bearer \${process.env.PHP_MCP_TOKEN}\`,
+    },
+    body: JSON.stringify([
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'papihost_deploy_bundle',
+          arguments: {
+            label: \`CMS publish: \${slug}\`,
+            clear_opcache: true,
+            files: [
+              { path: \`blog/\${slug}/index.html\`, content: html, encoding: 'utf-8' },
+              { path: 'blog/feed.json', content: indexJson, encoding: 'utf-8' },
+            ],
+          },
+        },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'papihost_run_cron', arguments: { job_id: 'cache_gc' } },
+      },
+    ]),
+  });
+
+  return res.json();
+}`,
+  },
+
+  {
+    id: 'serverless-email-relay',
+    title: 'Transactional Email Relay for Edge & Serverless Apps',
+    audience: 'Edge Workers / Microservices',
+    minTier: 'member',
+    summary:
+      'Serverless runtimes (Cloudflare Workers, Vercel Edge, static frontends with thin APIs) cannot open raw SMTP sockets. Route transactional emails over HTTPS through your PHP host SMTP/mail() transport with built-in hourly rate limits and domain allowlists.',
+    mechanism: 'papihost_email_policy + papihost_send_email + papihost_list_email_logs',
+    benefit: 'Reuses your existing domain SPF/DKIM/DMARC hosting mailbox with audited delivery logs and hourly abuse caps.',
+    tools: ['papihost_email_policy', 'papihost_send_email', 'papihost_list_email_logs'],
+    steps: [
+      {
+        title: 'Check hourly quota & domain rules',
+        tool: 'papihost_email_policy',
+        detail: 'Verify remaining_this_hour and allowed_domains before dispatching bulk notifications (admin tier).',
+      },
+      {
+        title: 'Send HTML + plain-text email',
+        tool: 'papihost_send_email',
+        detail: 'Works with admin tokens or member tokens explicitly issued with allow_email: true.',
+      },
+      {
+        title: 'Audit delivery receipts',
+        tool: 'papihost_list_email_logs',
+        detail: 'Retrieve message IDs, timestamps, and any SMTP relay errors for support visibility.',
+      },
+    ],
+    codeLanguage: 'TypeScript (Edge / Serverless Function)',
+    codeFilename: 'lib/sendViaPhpMcp.ts',
+    inspectorPreset: {
+      method: 'tools/call',
+      params: {
+        name: 'papihost_email_policy',
+        arguments: {},
+      },
+    },
+    buildCode: ({ mcpUrl }) => `// Send transactional email from an Edge Worker without raw TCP SMTP sockets
+// Works with an Admin token OR a Member token minted with allow_email: true
+
+export async function sendTransactionalEmail(input: {
+  to: string;
+  subject: string;
+  text: string;
+  html?: string;
+  replyTo?: string;
+}) {
+  const res = await fetch('${mcpUrl}', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'MCP-Protocol-Version': '2025-03-26',
+      Authorization: \`Bearer \${process.env.PHP_MCP_EMAIL_TOKEN}\`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: Date.now(),
+      method: 'tools/call',
+      params: {
+        name: 'papihost_send_email',
+        arguments: {
+          to: input.to,
+          subject: input.subject,
+          text: input.text,
+          html: input.html,
+          reply_to: input.replyTo,
+        },
+      },
+    }),
+  });
+
+  const rpc = await res.json();
+  const data = JSON.parse(rpc.result.content[0].text);
+  if (rpc.result.isError) {
+    throw new Error(\`Email rejected: \${data.error}\`);
+  }
+  return data; // { status: 'sent', message_id, transport }
+}`,
+  },
+
+  {
+    id: 'jit-contractor-access',
+    title: 'Just-in-Time (JIT) Expiring Admin Access & Token Lifecycle',
+    audience: 'Security & Platform Automation',
+    minTier: 'root_admin',
+    summary:
+      'Automate temporary elevated access for external contractors, maintenance scripts, or AI coding sessions. Grant an expiring admin role and mint a matching short-lived Bearer token—automatically revoked when the window closes.',
+    mechanism: 'papihost_grant_member_admin + papihost_create_php_token + papihost_revoke_member_admin',
+    benefit: 'Eliminates standing root credentials; delegated admins cannot escalate privileges or mint admin tokens.',
+    tools: [
+      'papihost_grant_member_admin',
+      'papihost_create_php_token',
+      'papihost_list_php_tokens',
+      'papihost_revoke_member_admin',
+    ],
+    steps: [
+      {
+        title: 'Grant time-boxed admin role',
+        tool: 'papihost_grant_member_admin',
+        detail: 'Using root_admin, elevate a member for e.g. expires_in_hours: 4 with an audit reason.',
+      },
+      {
+        title: 'Mint matching expiring Bearer token',
+        tool: 'papihost_create_php_token',
+        detail: 'Create an admin-scoped token (ph_pmcp_...) that expires automatically after 4 hours.',
+      },
+      {
+        title: 'Verify & revoke early on completion',
+        tool: 'papihost_revoke_member_admin',
+        detail: 'Revoking the member admin role immediately invalidates all active admin MCP tokens for that member.',
+      },
+    ],
+    codeLanguage: 'TypeScript (JIT Provisioner)',
+    codeFilename: 'scripts/grant-jit-window.ts',
+    inspectorPreset: {
+      method: 'tools/call',
+      params: {
+        name: 'papihost_list_php_tokens',
+        arguments: { include_revoked: false },
+      },
+    },
+    buildCode: ({ mcpUrl, memberId }) => {
+      const m = memberId.trim() || 'ada-dev';
+      return `// Requires a root_admin token (config.php mcp.token or PAPIHOST_MCP_TOKEN)
+// Grants 4-hour temporary admin access + matching expiring /mcp Bearer token
+
+async function rootRpc(tool: string, args: Record<string, unknown>) {
+  const res = await fetch('${mcpUrl}', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'MCP-Protocol-Version': '2025-03-26',
+      Authorization: \`Bearer \${process.env.PHP_MCP_ROOT_TOKEN}\`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: Date.now(),
+      method: 'tools/call',
+      params: { name: tool, arguments: args },
+    }),
+  });
+  const json = await res.json();
+  const data = JSON.parse(json.result.content[0].text);
+  if (json.result.isError) throw new Error(data.error);
+  return data;
+}
+
+// 1. Elevate member for 4 hours with audit note
+await rootRpc('papihost_grant_member_admin', {
+  member_id: '${m}',
+  expires_in_hours: 4,
+  reason: 'Ticket OPS-412 database migration window',
+});
+
+// 2. Mint an expiring admin token tied to the member
+const minted = await rootRpc('papihost_create_php_token', {
+  member_id: '${m}',
+  scope: 'admin',
+  label: 'OPS-412 JIT Window',
+  expires_in_hours: 4,
+});
+
+// Deliver minted.token securely to the contractor / CI runner (shown once)
+console.log('Issued token ID:', minted.token_id, 'expires:', minted.expires_at);
+
+// 3. Optional early kill-switch (immediately invalidates role + admin tokens):
+// await rootRpc('papihost_revoke_member_admin', { member_id: '${m}' });`;
+    },
+  },
+];
