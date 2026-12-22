@@ -93,3 +93,8 @@ For remote authenticated execution over HTTPS, send a signed request to `/api/cr
 - **Strict Path Confinement**: Resolves canonical paths via `realpath()`, blocks directory traversal and sensitive filenames (`config.php`, `.env`, `.htpasswd`), and prevents access to PapiHost's own private directories even if `site_root` is a parent folder.
 - **Automatic Backups**: File edits, multi-file bundles, and full-project ZIP upgrades snapshot existing files into `storage/backups/` for one-click rollback (including cleaning up newly created files on ZIP upgrade rollback).
 - **Read-Only & DB Write Guards**: Optional `read_only` and `allow_db_writes` flags protect production hosts.
+
+## Cache Subsystem Documentation (IONOS Shared Hosting)
+
+For the planned two-tier caching layer (multi-domain public front-site cache + private workspace ZIP extraction cache), see [`../docs/php-cache/README.md`](../docs/php-cache/README.md).
+
