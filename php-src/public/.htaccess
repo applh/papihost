@@ -1,5 +1,5 @@
-# PapiHost Public Document Root (Minimal Front Controller)
-# Shared-hosting safe (IONOS, OVH, cPanel, Plesk, Hostinger, SiteGround).
+# PapiHost Public Document Root (Minimal Front Controller + Public Cache Bypass)
+# Shared-hosting safe (IONOS Apache 2.4, OVH, cPanel, Plesk, Hostinger, SiteGround).
 
 <FilesMatch "^\.">
   <IfModule mod_authz_core.c>
@@ -18,8 +18,96 @@
   # Pass Authorization header through CGI/FastCGI/PHP-FPM
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
-  # Route all requests to index.php
+  # ---------------------------------------------------------------------------
+  # Tier-1 Public Cache Bypass (0 ms PHP boot on IONOS Apache 2.4)
+  # Applies strictly to GET/HEAD, empty query string, validated lowercase
+  # HTTP_HOST (^[a-z0-9.-]+$, no '..'), and non-system / non-script paths.
+  # ---------------------------------------------------------------------------
+
+  # 1. Static public assets bypass unconditionally (independent of auth cookies)
+  RewriteCond %{REQUEST_METHOD} ^(GET|HEAD)$
+  RewriteCond %{QUERY_STRING} ^$
+  RewriteCond %{HTTP_HOST} ^[a-z0-9.-]+$
+  RewriteCond %{HTTP_HOST} !\.\.
+  RewriteCond %{HTTP_HOST} ^[a-z0-9]
+  RewriteCond %{HTTP_HOST} [a-z0-9]$
+  RewriteCond %{REQUEST_URI} !\.\.
+  RewriteCond %{REQUEST_URI} !/\.
+  RewriteCond %{REQUEST_URI} !\.(?:php[0-9]?|phtml|phar|pht|phps|cgi|pl|py|sh|inc|ini)(?:\.|$) [NC]
+  RewriteCond %{REQUEST_URI} !^/(?:mcp|api(?:/|$)|workspace(?:/|$)|cache(?:/|$)|robots\.txt$|sitemap\.xml$|index\.php$) [NC]
+  RewriteCond %{REQUEST_URI} \.(?:css|js|mjs|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|map|json|txt|xml)$ [NC]
+  RewriteCond %{DOCUMENT_ROOT}/cache/public/%{HTTP_HOST}%{REQUEST_URI} -f
+  RewriteRule ^(.+)$ cache/public/%{HTTP_HOST}/$1 [L]
+
+  # 2. Root '/' HTML bypasses only when no auth/session cookie or Authorization header is present
+  RewriteCond %{REQUEST_METHOD} ^(GET|HEAD)$
+  RewriteCond %{QUERY_STRING} ^$
+  RewriteCond %{HTTP_HOST} ^[a-z0-9.-]+$
+  RewriteCond %{HTTP_HOST} !\.\.
+  RewriteCond %{HTTP_HOST} ^[a-z0-9]
+  RewriteCond %{HTTP_HOST} [a-z0-9]$
+  RewriteCond %{HTTP:Authorization} ^$
+  RewriteCond %{HTTP_COOKIE} !(?:^|;\s*)(?:PHPSESSID|papihost_[a-zA-Z0-9_-]*)= [NC]
+  RewriteCond %{DOCUMENT_ROOT}/cache/public/%{HTTP_HOST}/index.html -f
+  RewriteRule ^$ cache/public/%{HTTP_HOST}/index.html [L]
+
+  # 3. Direct HTML page bypass (e.g. /about.html) when unauthenticated
+  RewriteCond %{REQUEST_METHOD} ^(GET|HEAD)$
+  RewriteCond %{QUERY_STRING} ^$
+  RewriteCond %{HTTP_HOST} ^[a-z0-9.-]+$
+  RewriteCond %{HTTP_HOST} !\.\.
+  RewriteCond %{HTTP_HOST} ^[a-z0-9]
+  RewriteCond %{HTTP_HOST} [a-z0-9]$
+  RewriteCond %{HTTP:Authorization} ^$
+  RewriteCond %{HTTP_COOKIE} !(?:^|;\s*)(?:PHPSESSID|papihost_[a-zA-Z0-9_-]*)= [NC]
+  RewriteCond %{REQUEST_URI} !\.\.
+  RewriteCond %{REQUEST_URI} !/\.
+  RewriteCond %{REQUEST_URI} !\.(?:php[0-9]?|phtml|phar|pht|phps|cgi|pl|py|sh|inc|ini)(?:\.|$) [NC]
+  RewriteCond %{REQUEST_URI} !^/(?:mcp|api(?:/|$)|workspace(?:/|$)|cache(?:/|$)|robots\.txt$|sitemap\.xml$|index\.php$) [NC]
+  RewriteCond %{DOCUMENT_ROOT}/cache/public/%{HTTP_HOST}%{REQUEST_URI} -f
+  RewriteRule ^(.+)$ cache/public/%{HTTP_HOST}/$1 [L]
+
+  # 4. Directory-style HTML route bypass (e.g. /about or /about/ -> /about/index.html) when unauthenticated
+  RewriteCond %{REQUEST_METHOD} ^(GET|HEAD)$
+  RewriteCond %{QUERY_STRING} ^$
+  RewriteCond %{HTTP_HOST} ^[a-z0-9.-]+$
+  RewriteCond %{HTTP_HOST} !\.\.
+  RewriteCond %{HTTP_HOST} ^[a-z0-9]
+  RewriteCond %{HTTP_HOST} [a-z0-9]$
+  RewriteCond %{HTTP:Authorization} ^$
+  RewriteCond %{HTTP_COOKIE} !(?:^|;\s*)(?:PHPSESSID|papihost_[a-zA-Z0-9_-]*)= [NC]
+  RewriteCond %{REQUEST_URI} !\.\.
+  RewriteCond %{REQUEST_URI} !/\.
+  RewriteCond %{REQUEST_URI} !\.(?:php[0-9]?|phtml|phar|pht|phps|cgi|pl|py|sh|inc|ini)(?:\.|$) [NC]
+  RewriteCond %{REQUEST_URI} !^/(?:mcp|api(?:/|$)|workspace(?:/|$)|cache(?:/|$)|robots\.txt$|sitemap\.xml$|index\.php$) [NC]
+  RewriteCond %{DOCUMENT_ROOT}/cache/public/%{HTTP_HOST}/$1/index.html -f
+  RewriteRule ^(.+?)/?$ cache/public/%{HTTP_HOST}/$1/index.html [L]
+
+  # Route all cache misses and dynamic requests to index.php
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteCond %{REQUEST_FILENAME} !-d
   RewriteRule ^ index.php [QSA,L]
+</IfModule>
+
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/plain text/css text/xml
+  AddOutputFilterByType DEFLATE text/javascript application/javascript application/json
+  AddOutputFilterByType DEFLATE application/xml image/svg+xml
+</IfModule>
+
+<IfModule mod_expires.c>
+  ExpiresActive On
+  ExpiresByType text/html "access plus 1 hour"
+  ExpiresByType text/css "access plus 1 month"
+  ExpiresByType application/javascript "access plus 1 month"
+  ExpiresByType text/javascript "access plus 1 month"
+  ExpiresByType image/svg+xml "access plus 1 year"
+  ExpiresByType image/png "access plus 1 year"
+  ExpiresByType image/jpeg "access plus 1 year"
+  ExpiresByType image/webp "access plus 1 year"
+  ExpiresByType image/avif "access plus 1 year"
+  ExpiresByType image/gif "access plus 1 year"
+  ExpiresByType image/x-icon "access plus 1 year"
+  ExpiresByType font/woff2 "access plus 1 year"
+  ExpiresByType font/woff "access plus 1 year"
 </IfModule>

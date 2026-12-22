@@ -3,9 +3,9 @@
 > **Instructions**: Attach this file at the start of every Google AI Studio conversation and replace the latest sprint section with the handoff block generated at the end of each conversation.
 
 ## Current Status
-- **Active Phase**: **Sprint 4 Complete** — Ready to start **Sprint 5**
+- **Active Phase**: **Sprint 5 Complete** — Ready to start **Sprint 6**
 - **Target Runtime**: PHP 8.1+ on IONOS Shared Hosting (Apache 2.4, `pdo_sqlite`, `zip`, `fileinfo`, OPcache; zero Composer dependencies)
-- **Next Conversation Mode**: **Build / Code Mode** (Thinking: Medium, Temperature: `0.2`)
+- **Next Conversation Mode**: **Review & Audit Mode** (Thinking: High, Temperature: `0.2`)
 
 ---
 
@@ -36,7 +36,7 @@
 - [x] **Sprint 2**: SQLite Hybrid Store (`CacheEntry`, `CacheStore` with `<= 64 KB` BLOB / `> 64 KB` disk + `flock()`, `tests/sprint2_test.php`)
 - [x] **Sprint 3**: Secure Lazy ZIP Extractor (`ZipCacheExtractor` + `WorkspaceManager` invalidation hook, `tests/sprint3_test.php`)
 - [x] **Sprint 4**: HTTP Responder (`WorkspaceAccessInterface`, `MemberWorkspaceAccess`, `HttpFileResponder` with `304` & `206 Range`, `tests/sprint4_test.php`)
-- [ ] **Sprint 5**: Multi-Domain Public Cache (`PublicPageCache`, `FrontController` Stage-1 integration, `public/.htaccess` bypass, `config.example.php`)
+- [x] **Sprint 5**: Multi-Domain Public Cache (`PublicPageCache`, `FrontController` Stage-1 integration, `public/.htaccess` bypass, `config.example.php`, `tests/sprint5_test.php`)
 - [ ] **Sprint 6**: LRU Garbage Collector (`CacheGarbageCollector`, `bin/jobs/cache_gc.php`, Security Audit, `IONOS_DEPLOYMENT.md`)
 
 ---
@@ -152,5 +152,34 @@
   - `public function streamEntryBytes(CacheEntry $entry, int $start, int $end, $outputStream = null, bool $checkConnectionAborted = true): int`
   - `public function respond(CacheEntry $entry, bool $isPrivate, ?string $downloadName = null, bool $allowInlineActiveContent = false): never`
   - `public static function respondForbidden(string $message = '403 Forbidden'): never`
+
+### Sprint 5 — Files Created / Modified
+- `php-src/src/Cache/PublicPageCache.php` *(created)*
+- `php-src/src/FrontController.php` *(modified — Stage-1 `/workspace/{member_id}/files/{entry_path}` delivery + multi-domain `DomainRegistry`/`PublicPageCache` front-site handler while preserving prioritized `/mcp`, `/api*`, `/robots.txt`, `/sitemap.xml`, and `LandingPage` fallback)*
+- `php-src/public/.htaccess` *(modified — IONOS Apache 2.4 safe public cache bypass, `<IfModule mod_deflate.c>`, `<IfModule mod_expires.c>`, dotfile deny & `HTTP_AUTHORIZATION` preserved)*
+- `php-src/config/config.example.php` *(modified — added `'cache'`, `'domains'`, and `'cron_jobs' => ['cache_gc' => ...]`)*
+- `php-src/tests/sprint5_test.php` *(created)*
+
+### Sprint 5 — Public Signatures (`namespace PapiHost\Cache` & `PapiHost`)
+- `final class PapiHost\Cache\PublicPageCache`:
+  - `public function __construct(CacheConfig $config, ?string $publicCacheDir = null)`
+  - `public function config(): CacheConfig`
+  - `public function publicCacheDir(): string`
+  - `public function resolveTargetPath(string $host, string $uri): string`
+  - `public function put(string $host, string $uri, string $content): string`
+  - `public function putFromFile(string $host, string $uri, string $sourceFilePath): string`
+  - `public function getFilePath(string $host, string $uri): ?string`
+  - `public function purgePath(string $host, string $uri): bool`
+  - `public function purgeDomain(string $host): int`
+- `final class PapiHost\FrontController` *(backward-compatible update)*:
+  - `public function __construct(?array $config = null, ?array $server = null, ?array $query = null, ?WorkspaceAccessInterface $workspaceAccess = null)`
+  - `public function handle(): never`
+  - `public static function resolveRequestPath(?array $server = null): string`
+  - `public static function resolveRawUriPath(?array $server = null): string`
+  - `public static function matchWorkspaceFileRoute(string $path): ?array`
+  - `public static function matchRoute(string $path, array $query = []): array`
+  - `public function resolveFrontSiteFile(array $domainConfig, string $rawUriPath): ?array`
+  - `public function prepareWorkspaceFileResponse(string $memberId, string $entryPath, ?array $server = null): array`
+  - `public function prepareFrontSiteResponse(string $rawUriPath, ?array $server = null): ?array`
 
 

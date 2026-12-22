@@ -3,64 +3,714 @@ declare(strict_types=1);
 
 namespace PapiHost;
 
+use PapiHost\Cache\CacheConfig;
+use PapiHost\Cache\CacheEntry;
+use PapiHost\Cache\CacheException;
+use PapiHost\Cache\CacheNotFoundException;
+use PapiHost\Cache\CacheSecurityException;
+use PapiHost\Cache\CacheStore;
+use PapiHost\Cache\DomainRegistry;
+use PapiHost\Cache\HttpFileResponder;
+use PapiHost\Cache\MemberWorkspaceAccess;
+use PapiHost\Cache\PublicPageCache;
+use PapiHost\Cache\SafePath;
+use PapiHost\Cache\WorkspaceAccessInterface;
+use PapiHost\Cache\ZipCacheExtractor;
+
 /**
  * Single front controller for all public HTTP requests routed through public/index.php.
  * Keeps public/ strictly limited to index.php and a minimal .htaccess file while
  * eliminating Apache MultiViews basename collisions (/mcp, /api/*) on shared hosts like IONOS.
+ *
+ * Stage-1 routing order:
+ * 1. Prioritized PapiHost system routes: /mcp, /api, /api/<action>, /robots.txt, /sitemap.xml.
+ * 2. Private workspace ZIP delivery: /workspace/{member_id}/files/{entry_path}
+ *    (MemberWorkspaceAccess -> ZipCacheExtractor -> HttpFileResponder with isPrivate: true).
+ * 3. Multi-domain public front-site delivery via DomainRegistry + PublicPageCache
+ *    (serves static files from configured public_root with ETag/304 and populates public cache on miss).
+ * 4. Default fallback: LandingPage for '/' or '/index.php', otherwise 404 Not Found.
  */
 final class FrontController
 {
+    private const STREAM_CHUNK_BYTES = 65536; // 64 KB
+    private const WORKSPACE_FILE_ROUTE_REGEX = '#^/workspace/([^/]+)/files/(.+)$#';
+
+    /** @var array<string, mixed>|null */
+    private readonly ?array $configOverride;
+
+    /** @var array<string, mixed>|null */
+    private readonly ?array $serverOverride;
+
+    /** @var array<string, mixed>|null */
+    private readonly ?array $queryOverride;
+
+    private readonly ?WorkspaceAccessInterface $workspaceAccessOverride;
+
+    /**
+     * @param array<string, mixed>|null $config Optional config override (defaults to PapiHost\loadConfig()).
+     * @param array<string, mixed>|null $server Optional $_SERVER override for deterministic CLI tests.
+     * @param array<string, mixed>|null $query Optional $_GET override for deterministic CLI tests.
+     */
+    public function __construct(
+        ?array $config = null,
+        ?array $server = null,
+        ?array $query = null,
+        ?WorkspaceAccessInterface $workspaceAccess = null
+    ) {
+        $this->configOverride = $config;
+        $this->serverOverride = $server;
+        $this->queryOverride = $query;
+        $this->workspaceAccessOverride = $workspaceAccess;
+    }
+
     public function handle(): never
     {
-        $explicitRoute = strtolower(trim((string) ($_GET['__route'] ?? '')));
-        $explicitSeo = strtolower(trim((string) ($_GET['__seo'] ?? '')));
-        $path = $this->resolvePath();
+        $srv = $this->serverOverride ?? $_SERVER;
+        $query = $this->queryOverride ?? $_GET;
 
-        if ($explicitRoute === 'mcp' || $path === '/mcp') {
+        $path = self::resolveRequestPath($srv);
+        $rawUriPath = self::resolveRawUriPath($srv);
+        $route = self::matchRoute($path, $query);
+
+        // 1. Prioritized PapiHost system routes (intact)
+        if ($route['type'] === 'mcp') {
             (new McpServer())->handleHttpRequest();
         }
 
-        if ($explicitRoute === 'api' || $path === '/api') {
+        if ($route['type'] === 'api') {
+            $action = $route['action'] ?? null;
+            if (is_string($action) && $action !== '') {
+                (new Application())->handleHttpRequest($action);
+            }
             (new Application())->handleHttpRequest();
         }
 
-        if (preg_match('#^/api/([a-zA-Z0-9._-]{1,64})$#', $path, $matches) === 1) {
-            (new Application())->handleHttpRequest($matches[1]);
-        }
-
-        if ($explicitSeo === 'robots' || $path === '/robots.txt') {
+        if ($route['type'] === 'robots') {
             (new SeoControl())->sendRobotsTxt();
         }
 
-        if ($explicitSeo === 'sitemap' || $path === '/sitemap.xml') {
+        if ($route['type'] === 'sitemap') {
             (new SeoControl())->sendSitemapXml();
         }
 
+        // 2. Stage-1 private workspace delivery: /workspace/{member_id}/files/{entry_path}
+        if ($route['type'] === 'workspace_file') {
+            $this->handleWorkspaceFile((string) $route['member_id'], (string) $route['entry_path'], $srv);
+        }
+
+        // 3. Stage-1 multi-domain public front-site handler via DomainRegistry + PublicPageCache
+        $this->tryHandleFrontSite($rawUriPath, $srv);
+
+        // 4. Default LandingPage / 404 fallback
         if ($path === '/' || $path === '/index.php') {
             (new LandingPage())->render();
         }
 
-        http_response_code(404);
-        header('Content-Type: text/plain; charset=utf-8');
-        header('X-Content-Type-Options: nosniff');
-        header('Cache-Control: no-store, max-age=0');
-        echo "404 Not Found\n";
-        exit;
+        $this->sendPlainTextError(404, '404 Not Found');
     }
 
-    private function resolvePath(): string
+    /**
+     * Resolves the normalized route path (stripping optional subdirectory SCRIPT_NAME
+     * prefix and trimming trailing slashes for non-root paths).
+     *
+     * @param array<string, mixed>|null $server
+     */
+    public static function resolveRequestPath(?array $server = null): string
     {
-        $requestUri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
-        $uriPath = (string) (parse_url($requestUri, PHP_URL_PATH) ?: '/');
+        $uriPath = self::resolveRawUriPath($server);
+        $trimmed = trim($uriPath, '/');
+        return $trimmed === '' ? '/' : '/' . $trimmed;
+    }
 
-        $scriptDir = str_replace('\\', '/', dirname((string) ($_SERVER['SCRIPT_NAME'] ?? '/index.php')));
+    /**
+     * Resolves the request URI path while preserving any trailing slash (needed for
+     * directory index mapping in multi-domain public front-site cache resolution).
+     *
+     * @param array<string, mixed>|null $server
+     */
+    public static function resolveRawUriPath(?array $server = null): string
+    {
+        $srv = $server ?? $_SERVER;
+        $requestUri = (string) ($srv['REQUEST_URI'] ?? '/');
+        $uriPath = (string) (parse_url($requestUri, PHP_URL_PATH) ?: '/');
+        if ($uriPath === '' || !str_starts_with($uriPath, '/')) {
+            $uriPath = '/' . ltrim($uriPath, '/');
+        }
+
+        $scriptDir = str_replace('\\', '/', dirname((string) ($srv['SCRIPT_NAME'] ?? '/index.php')));
         if ($scriptDir !== '/' && $scriptDir !== '.' && str_starts_with($uriPath, $scriptDir . '/')) {
             $uriPath = substr($uriPath, strlen($scriptDir)) ?: '/';
         } elseif ($scriptDir !== '/' && $scriptDir !== '.' && $uriPath === $scriptDir) {
             $uriPath = '/';
         }
 
-        $trimmed = trim($uriPath, '/');
-        return $trimmed === '' ? '/' : '/' . $trimmed;
+        return $uriPath;
+    }
+
+    /**
+     * Matches `/workspace/{member_id}/files/{entry_path}` and returns decoded components,
+     * or `null` if the path does not match.
+     *
+     * @return array{member_id: string, entry_path: string}|null
+     */
+    public static function matchWorkspaceFileRoute(string $path): ?array
+    {
+        if (preg_match(self::WORKSPACE_FILE_ROUTE_REGEX, $path, $matches) !== 1) {
+            return null;
+        }
+
+        return [
+            'member_id' => rawurldecode($matches[1]),
+            'entry_path' => rawurldecode($matches[2]),
+        ];
+    }
+
+    /**
+     * Pure deterministic route matcher preserving exact PapiHost route precedence.
+     *
+     * @param array<string, mixed> $query
+     * @return array<string, mixed>
+     */
+    public static function matchRoute(string $path, array $query = []): array
+    {
+        $explicitRoute = strtolower(trim((string) ($query['__route'] ?? '')));
+        $explicitSeo = strtolower(trim((string) ($query['__seo'] ?? '')));
+
+        if ($explicitRoute === 'mcp' || $path === '/mcp') {
+            return ['type' => 'mcp'];
+        }
+
+        if ($explicitRoute === 'api' || $path === '/api') {
+            return ['type' => 'api', 'action' => null];
+        }
+
+        if (preg_match('#^/api/([a-zA-Z0-9._-]{1,64})$#', $path, $matches) === 1) {
+            return ['type' => 'api', 'action' => $matches[1]];
+        }
+
+        if ($explicitSeo === 'robots' || $path === '/robots.txt') {
+            return ['type' => 'robots'];
+        }
+
+        if ($explicitSeo === 'sitemap' || $path === '/sitemap.xml') {
+            return ['type' => 'sitemap'];
+        }
+
+        $workspaceMatch = self::matchWorkspaceFileRoute($path);
+        if ($workspaceMatch !== null) {
+            return [
+                'type' => 'workspace_file',
+                'member_id' => $workspaceMatch['member_id'],
+                'entry_path' => $workspaceMatch['entry_path'],
+            ];
+        }
+
+        return [
+            'type' => 'front_site',
+            'path' => $path,
+        ];
+    }
+
+    /**
+     * Resolves a request URI safely inside a configured domain's `public_root`.
+     *
+     * Rejects traversal, dotfiles, symlinks, root escapes, and forbidden script
+     * extensions (`.php`, `.phtml`, `.phar`, etc.). Returns `null` on miss or rejection.
+     *
+     * @param array<string, mixed> $domainConfig
+     * @return array{
+     *     file_path: string,
+     *     cache_uri: string,
+     *     mime_type: string,
+     *     size_bytes: int,
+     *     mtime: int
+     * }|null
+     */
+    public function resolveFrontSiteFile(array $domainConfig, string $rawUriPath): ?array
+    {
+        $publicRoot = $domainConfig['public_root'] ?? null;
+        if (!is_string($publicRoot) || trim($publicRoot) === '') {
+            return null;
+        }
+
+        $realRoot = realpath(trim($publicRoot));
+        if ($realRoot === false || !is_dir($realRoot) || is_link(trim($publicRoot))) {
+            return null;
+        }
+        $realRoot = rtrim($realRoot, DIRECTORY_SEPARATOR);
+
+        try {
+            $cacheUri = SafePath::normalizePublicUri($rawUriPath);
+        } catch (CacheSecurityException) {
+            return null;
+        }
+
+        $candidate = $realRoot . str_replace('/', DIRECTORY_SEPARATOR, $cacheUri);
+        clearstatcache(true, $candidate);
+
+        if (is_link($candidate)) {
+            return null;
+        }
+
+        // Support clean directory URLs (e.g. /about -> {public_root}/about/index.html)
+        if (is_dir($candidate)) {
+            $dirIndexUri = rtrim($cacheUri, '/') . '/index.html';
+            try {
+                $cacheUri = SafePath::normalizePublicUri($dirIndexUri);
+            } catch (CacheSecurityException) {
+                return null;
+            }
+            $candidate = $realRoot . str_replace('/', DIRECTORY_SEPARATOR, $cacheUri);
+            clearstatcache(true, $candidate);
+            if (is_link($candidate)) {
+                return null;
+            }
+        }
+
+        if (!is_file($candidate) || !is_readable($candidate)) {
+            return null;
+        }
+
+        $realFile = realpath($candidate);
+        if ($realFile === false || !str_starts_with($realFile, $realRoot . DIRECTORY_SEPARATOR)) {
+            return null;
+        }
+
+        // Defense-in-depth: re-verify the resolved relative path inside public_root
+        $relativeResolved = str_replace(DIRECTORY_SEPARATOR, '/', substr($realFile, strlen($realRoot)));
+        try {
+            $cacheUri = SafePath::normalizePublicUri($relativeResolved);
+        } catch (CacheSecurityException) {
+            return null;
+        }
+
+        $sizeBytes = @filesize($realFile);
+        $mtime = @filemtime($realFile);
+        if ($sizeBytes === false || $mtime === false) {
+            return null;
+        }
+
+        return [
+            'file_path' => $realFile,
+            'cache_uri' => $cacheUri,
+            'mime_type' => ZipCacheExtractor::detectMimeType($cacheUri, null, $realFile),
+            'size_bytes' => (int) $sizeBytes,
+            'mtime' => (int) $mtime,
+        ];
+    }
+
+    /**
+     * Evaluates a Stage-1 `/workspace/{member_id}/files/{entry_path}` request without
+     * emitting headers or exiting (used by `handleWorkspaceFile()` and CLI tests).
+     *
+     * @param array<string, mixed>|null $server
+     * @return array{
+     *     status: int,
+     *     headers: array<string, string>,
+     *     message: ?string,
+     *     entry: ?CacheEntry,
+     *     store: ?CacheStore,
+     *     config: ?CacheConfig
+     * }
+     */
+    public function prepareWorkspaceFileResponse(
+        string $memberId,
+        string $entryPath,
+        ?array $server = null
+    ): array {
+        $srv = $server ?? $this->serverOverride ?? $_SERVER;
+        $method = strtoupper(trim((string) ($srv['REQUEST_METHOD'] ?? 'GET')));
+
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            return [
+                'status' => 405,
+                'headers' => [
+                    'Allow' => 'GET, HEAD',
+                    'Content-Type' => 'text/plain; charset=utf-8',
+                    'X-Content-Type-Options' => 'nosniff',
+                    'Cache-Control' => 'no-store, max-age=0',
+                ],
+                'message' => '405 Method Not Allowed',
+                'entry' => null,
+                'store' => null,
+                'config' => null,
+            ];
+        }
+
+        $config = $this->loadRuntimeConfig();
+        if ($config === null) {
+            return [
+                'status' => 503,
+                'headers' => [
+                    'Content-Type' => 'text/plain; charset=utf-8',
+                    'X-Content-Type-Options' => 'nosniff',
+                    'Cache-Control' => 'no-store, max-age=0',
+                ],
+                'message' => '503 Service Unavailable',
+                'entry' => null,
+                'store' => null,
+                'config' => null,
+            ];
+        }
+
+        $access = $this->workspaceAccessOverride ?? new MemberWorkspaceAccess($config, $srv);
+        if (!$access->authorize($memberId, $entryPath)) {
+            return [
+                'status' => 403,
+                'headers' => HttpFileResponder::buildForbiddenHeaders(),
+                'message' => '403 Forbidden',
+                'entry' => null,
+                'store' => null,
+                'config' => null,
+            ];
+        }
+
+        $cacheConfig = CacheConfig::fromArray($config);
+        $store = new CacheStore($cacheConfig);
+        $extractor = new ZipCacheExtractor($store, $cacheConfig);
+
+        $domain = null;
+        $rawHost = (string) ($srv['HTTP_HOST'] ?? '');
+        if ($rawHost !== '') {
+            try {
+                $domain = SafePath::sanitizeHost($rawHost);
+            } catch (CacheSecurityException) {
+                $domain = null;
+            }
+        }
+
+        try {
+            $entry = $extractor->fetchWorkspaceEntry($memberId, $entryPath, $domain);
+        } catch (CacheNotFoundException) {
+            return [
+                'status' => 404,
+                'headers' => [
+                    'Content-Type' => 'text/plain; charset=utf-8',
+                    'X-Content-Type-Options' => 'nosniff',
+                    'Cache-Control' => 'no-store, max-age=0',
+                    'Vary' => 'Cookie, Authorization',
+                ],
+                'message' => '404 Not Found',
+                'entry' => null,
+                'store' => $store,
+                'config' => $cacheConfig,
+            ];
+        } catch (CacheSecurityException) {
+            return [
+                'status' => 400,
+                'headers' => [
+                    'Content-Type' => 'text/plain; charset=utf-8',
+                    'X-Content-Type-Options' => 'nosniff',
+                    'Cache-Control' => 'no-store, max-age=0',
+                    'Vary' => 'Cookie, Authorization',
+                ],
+                'message' => '400 Bad Request',
+                'entry' => null,
+                'store' => $store,
+                'config' => $cacheConfig,
+            ];
+        } catch (CacheException) {
+            return [
+                'status' => 500,
+                'headers' => [
+                    'Content-Type' => 'text/plain; charset=utf-8',
+                    'X-Content-Type-Options' => 'nosniff',
+                    'Cache-Control' => 'no-store, max-age=0',
+                ],
+                'message' => '500 Internal Server Error',
+                'entry' => null,
+                'store' => $store,
+                'config' => $cacheConfig,
+            ];
+        }
+
+        return [
+            'status' => 200,
+            'headers' => [],
+            'message' => null,
+            'entry' => $entry,
+            'store' => $store,
+            'config' => $cacheConfig,
+        ];
+    }
+
+    /**
+     * Evaluates a Stage-1 multi-domain front-site request via `DomainRegistry`,
+     * populates `PublicPageCache` on cache miss when enabled, and prepares an
+     * ETag/304-aware response plan (or returns `null` to fall back to LandingPage/404).
+     *
+     * @param array<string, mixed>|null $server
+     * @return array{
+     *     status: int,
+     *     headers: array<string, string>,
+     *     sendBody: bool,
+     *     file_path: string,
+     *     cache_uri: string,
+     *     cached_path: ?string
+     * }|null
+     */
+    public function prepareFrontSiteResponse(string $rawUriPath, ?array $server = null): ?array
+    {
+        $srv = $server ?? $this->serverOverride ?? $_SERVER;
+        $method = strtoupper(trim((string) ($srv['REQUEST_METHOD'] ?? 'GET')));
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            return null;
+        }
+
+        $rawHost = trim((string) ($srv['HTTP_HOST'] ?? ''));
+        if ($rawHost === '') {
+            return null;
+        }
+
+        $config = $this->loadRuntimeConfig();
+        if ($config === null) {
+            return null;
+        }
+
+        try {
+            $requestHost = SafePath::sanitizeHost($rawHost);
+        } catch (CacheSecurityException) {
+            return null;
+        }
+
+        $cacheConfig = CacheConfig::fromArray($config);
+        $registry = new DomainRegistry($cacheConfig);
+        $domainConfig = $registry->resolveHost($requestHost);
+        if ($domainConfig === null) {
+            return null;
+        }
+
+        $file = $this->resolveFrontSiteFile($domainConfig, $rawUriPath);
+        if ($file === null) {
+            return null;
+        }
+
+        $cachedPath = null;
+        $queryString = trim((string) ($srv['QUERY_STRING'] ?? ''));
+        $shouldPopulatePublicCache = $cacheConfig->enabled
+            && $cacheConfig->publicBypassEnabled
+            && (($domainConfig['cache_public'] ?? true) === true)
+            && $queryString === '';
+
+        if ($shouldPopulatePublicCache) {
+            $publicCache = new PublicPageCache($cacheConfig);
+            try {
+                $existing = $publicCache->getFilePath($requestHost, $file['cache_uri']);
+                $isStale = $existing === null
+                    || ((int) (@filemtime($existing) ?: 0) < $file['mtime'])
+                    || ((int) (@filesize($existing) ?: -1) !== $file['size_bytes']);
+
+                if ($isStale) {
+                    $cachedPath = $publicCache->putFromFile($requestHost, $file['cache_uri'], $file['file_path']);
+                } else {
+                    $cachedPath = $existing;
+                }
+            } catch (CacheException) {
+                // Non-fatal: still serve the static front-site file even if cache dir is unwritable
+                $cachedPath = null;
+            }
+        }
+
+        $hash = @hash_file('sha256', $file['file_path']);
+        $etag = is_string($hash) && $hash !== ''
+            ? '"' . $hash . '"'
+            : '"' . hash('sha256', $file['file_path'] . '|' . $file['mtime'] . '|' . $file['size_bytes']) . '"';
+
+        $lastModifiedTs = $file['mtime'];
+        $lastModified = gmdate('D, d M Y H:i:s', $lastModifiedTs) . ' GMT';
+        $ttl = $cacheConfig->publicDefaultTtlSec;
+
+        $baseHeaders = [
+            'ETag' => $etag,
+            'Last-Modified' => $lastModified,
+            'Cache-Control' => 'public, max-age=' . $ttl,
+            'X-Content-Type-Options' => 'nosniff',
+        ];
+
+        $ifNoneMatch = self::readServerHeader($srv, 'HTTP_IF_NONE_MATCH');
+        $ifModifiedSince = self::readServerHeader($srv, 'HTTP_IF_MODIFIED_SINCE');
+
+        $isNotModified = false;
+        if ($ifNoneMatch !== null) {
+            $isNotModified = HttpFileResponder::matchesIfNoneMatch($ifNoneMatch, $etag);
+        } elseif ($ifModifiedSince !== null) {
+            $isNotModified = HttpFileResponder::matchesIfModifiedSince($ifModifiedSince, $lastModifiedTs);
+        }
+
+        if ($isNotModified) {
+            return [
+                'status' => 304,
+                'headers' => $baseHeaders,
+                'sendBody' => false,
+                'file_path' => $file['file_path'],
+                'cache_uri' => $file['cache_uri'],
+                'cached_path' => $cachedPath,
+            ];
+        }
+
+        $headers = $baseHeaders;
+        $headers['Content-Type'] = $file['mime_type'];
+        $headers['Content-Length'] = (string) $file['size_bytes'];
+
+        return [
+            'status' => 200,
+            'headers' => $headers,
+            'sendBody' => ($method !== 'HEAD' && $file['size_bytes'] > 0),
+            'file_path' => $file['file_path'],
+            'cache_uri' => $file['cache_uri'],
+            'cached_path' => $cachedPath,
+        ];
+    }
+
+    /**
+     * Executes Stage-1 private workspace delivery and terminates execution.
+     *
+     * @param array<string, mixed> $server
+     */
+    private function handleWorkspaceFile(string $memberId, string $entryPath, array $server): never
+    {
+        $result = $this->prepareWorkspaceFileResponse($memberId, $entryPath, $server);
+
+        if ($result['status'] === 403) {
+            HttpFileResponder::respondForbidden();
+        }
+
+        if ($result['entry'] instanceof CacheEntry && $result['store'] instanceof CacheStore && $result['config'] instanceof CacheConfig) {
+            $responder = new HttpFileResponder($result['store'], $result['config']);
+            $responder->respond($result['entry'], true);
+        }
+
+        $this->sendPlainTextError(
+            $result['status'],
+            $result['message'] ?? '500 Internal Server Error',
+            $result['headers']
+        );
+    }
+
+    /**
+     * Attempts Stage-1 multi-domain static/front-site delivery. Exits if served,
+     * otherwise returns cleanly to allow LandingPage / 404 fallback.
+     *
+     * @param array<string, mixed> $server
+     */
+    private function tryHandleFrontSite(string $rawUriPath, array $server): void
+    {
+        $plan = $this->prepareFrontSiteResponse($rawUriPath, $server);
+        if ($plan === null) {
+            return;
+        }
+
+        while (ob_get_level() > 0) {
+            if (!@ob_end_clean()) {
+                break;
+            }
+        }
+
+        if ($plan['sendBody'] && ini_get('zlib.output_compression')) {
+            @ini_set('zlib.output_compression', '0');
+        }
+
+        http_response_code($plan['status']);
+
+        if ($plan['status'] === 304) {
+            @header_remove('Content-Type');
+            @header_remove('Content-Length');
+        }
+
+        foreach ($plan['headers'] as $name => $value) {
+            header($name . ': ' . $value, true);
+        }
+
+        if ($plan['sendBody']) {
+            $fp = @fopen($plan['file_path'], 'rb');
+            if ($fp !== false) {
+                try {
+                    while (!feof($fp)) {
+                        if (connection_aborted() !== 0) {
+                            break;
+                        }
+                        $chunk = fread($fp, self::STREAM_CHUNK_BYTES);
+                        if ($chunk === false || $chunk === '') {
+                            break;
+                        }
+                        echo $chunk;
+                        flush();
+                    }
+                } finally {
+                    @fclose($fp);
+                }
+            }
+        }
+
+        exit;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function loadRuntimeConfig(): ?array
+    {
+        if ($this->configOverride !== null) {
+            return $this->configOverride;
+        }
+
+        if (!function_exists('PapiHost\\isConfigured') || !isConfigured()) {
+            return null;
+        }
+
+        try {
+            return loadConfig();
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * @param array<string, string> $headers
+     */
+    private function sendPlainTextError(int $status, string $message, array $headers = []): never
+    {
+        while (ob_get_level() > 0) {
+            if (!@ob_end_clean()) {
+                break;
+            }
+        }
+
+        http_response_code($status);
+
+        $defaults = [
+            'Content-Type' => 'text/plain; charset=utf-8',
+            'X-Content-Type-Options' => 'nosniff',
+            'Cache-Control' => 'no-store, max-age=0',
+        ];
+
+        foreach (array_merge($defaults, $headers) as $name => $value) {
+            header($name . ': ' . $value, true);
+        }
+
+        $method = strtoupper(trim((string) (($this->serverOverride ?? $_SERVER)['REQUEST_METHOD'] ?? 'GET')));
+        if ($method !== 'HEAD') {
+            echo $message . "\n";
+        }
+
+        exit;
+    }
+
+    /**
+     * @param array<string, mixed> $server
+     */
+    private static function readServerHeader(array $server, string $key): ?string
+    {
+        if (!isset($server[$key]) || !is_string($server[$key])) {
+            return null;
+        }
+
+        $trimmed = trim($server[$key]);
+        if ($trimmed === '' || preg_match('/[\x00-\x1F\x7F]/', $trimmed) === 1) {
+            return null;
+        }
+
+        return $trimmed;
     }
 }
+

@@ -67,7 +67,9 @@ return [
 
     // Allowlisted scheduled PHP scripts invokable via bin/cron.php (CLI), /api/cron.run, or /mcp
     // Example: 'cache_cleanup' => $baseDir . '/jobs/cleanup.php'
-    'cron_jobs' => [],
+    'cron_jobs' => [
+        'cache_gc' => $baseDir . '/bin/jobs/cache_gc.php',
+    ],
 
     // Contact form routing for applh.com (reads server env vars or defaults to contact@applh.com)
     'contact' => [
@@ -137,5 +139,34 @@ return [
     // SEO bot referencing switch (default false when SEO_INDEXING_ENABLED is unset or 0)
     'seo' => [
         'allow_bots' => false,
+    ],
+
+    // Two-tier IONOS shared-hosting cache subsystem (public Apache bypass + private SQLite/disk hybrid store)
+    'cache' => [
+        'enabled' => true,
+        'storage_dir' => $baseDir . '/storage/cache',
+        'public_cache_dir' => $baseDir . '/public/cache/public',
+        'domains_cache_file' => $baseDir . '/config/domains.cache.php',
+        'public_bypass_enabled' => true,
+        'sqlite_journal_mode' => 'DELETE',             // 'DELETE' (IONOS NFS-safe default) or 'WAL'
+        'blob_threshold_bytes' => 65536,               // <= 64 KB stored in SQLite BLOB, > 64 KB on disk
+        'max_disk_bytes' => 500 * 1024 * 1024,         // 500 MB soft cap for storage/cache/private
+        'max_disk_files' => 10000,                     // Hard inode guard for storage/cache/private
+        'max_single_entry_bytes' => 150 * 1024 * 1024, // 150 MB Zip Bomb ceiling
+        'touch_throttle_sec' => 300,                   // Update LRU timestamp at most every 5 min
+        'probabilistic_gc_percent' => 1,               // 1% fallback GC chance on write when cron is inactive
+        'public_default_ttl_sec' => 3600,              // Default Cache-Control max-age for public cached assets
+        'private_cache_control' => 'private, no-cache, must-revalidate',
+    ],
+
+    // Multi-domain front-site registry (compiled to config/domains.cache.php for OPcache)
+    'domains' => [
+        // 'example.com' => [
+        //     'app' => 'landing',
+        //     'public_root' => $baseDir . '/site/example.com',
+        //     'cache_public' => true,
+        //     'workspace_member_id' => null,
+        //     'aliases' => ['www.example.com'],
+        // ],
     ],
 ];
