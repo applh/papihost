@@ -189,13 +189,56 @@ final class DomainRegistry
 
             $normalizedEntry = $entry;
             $normalizedEntry['host'] = $host;
+            $normalizedEntry['primary_host'] = $host;
+            $normalizedEntry['is_alias'] = false;
+            $normalizedEntry['enabled'] = array_key_exists('enabled', $entry) ? (bool) $entry['enabled'] : true;
+
+            $rawMode = isset($entry['mode']) && is_string($entry['mode']) ? strtolower(trim($entry['mode'])) : '';
+            if ($rawMode === '') {
+                if (isset($entry['proxy_target_url']) && is_string($entry['proxy_target_url']) && trim($entry['proxy_target_url']) !== '') {
+                    $rawMode = 'proxy';
+                } elseif (isset($entry['html_file']) && is_string($entry['html_file']) && trim($entry['html_file']) !== '') {
+                    $rawMode = 'single_html';
+                } else {
+                    $rawMode = 'static';
+                }
+            }
+            $normalizedEntry['mode'] = $rawMode;
+
             $normalizedEntry['app'] = isset($entry['app']) && is_string($entry['app']) && trim($entry['app']) !== ''
                 ? trim($entry['app'])
-                : 'landing';
+                : ($rawMode === 'static' ? 'landing' : $rawMode);
             $normalizedEntry['public_root'] = isset($entry['public_root']) && is_string($entry['public_root']) && trim($entry['public_root']) !== ''
                 ? rtrim(trim($entry['public_root']), '/\\')
                 : null;
+            $normalizedEntry['canonical_redirect'] = array_key_exists('canonical_redirect', $entry)
+                ? (bool) $entry['canonical_redirect']
+                : false;
             $normalizedEntry['cache_public'] = (bool) ($entry['cache_public'] ?? true);
+            $normalizedEntry['cache_ttl_sec'] = isset($entry['cache_ttl_sec']) && is_int($entry['cache_ttl_sec'])
+                ? max(0, $entry['cache_ttl_sec'])
+                : null;
+            $normalizedEntry['seo_allow_bots'] = array_key_exists('seo_allow_bots', $entry)
+                ? ($entry['seo_allow_bots'] === null ? null : (bool) $entry['seo_allow_bots'])
+                : null;
+            $normalizedEntry['html_file'] = isset($entry['html_file']) && is_string($entry['html_file']) && trim($entry['html_file']) !== ''
+                ? trim($entry['html_file'])
+                : null;
+            $normalizedEntry['proxy_target_url'] = isset($entry['proxy_target_url']) && is_string($entry['proxy_target_url']) && trim($entry['proxy_target_url']) !== ''
+                ? trim($entry['proxy_target_url'])
+                : null;
+            $normalizedEntry['proxy_path_mode'] = isset($entry['proxy_path_mode']) && is_string($entry['proxy_path_mode']) && trim($entry['proxy_path_mode']) !== ''
+                ? strtolower(trim($entry['proxy_path_mode']))
+                : 'passthrough';
+            $normalizedEntry['proxy_rewrite_redirects'] = array_key_exists('proxy_rewrite_redirects', $entry)
+                ? (bool) $entry['proxy_rewrite_redirects']
+                : true;
+            $normalizedEntry['proxy_timeout_sec'] = isset($entry['proxy_timeout_sec']) && is_int($entry['proxy_timeout_sec'])
+                ? max(1, min(25, $entry['proxy_timeout_sec']))
+                : 12;
+            $normalizedEntry['proxy_max_bytes'] = isset($entry['proxy_max_bytes']) && is_int($entry['proxy_max_bytes'])
+                ? max(1024, min(10 * 1024 * 1024, $entry['proxy_max_bytes']))
+                : (5 * 1024 * 1024);
             $normalizedEntry['workspace_member_id'] = isset($entry['workspace_member_id'])
                 && is_string($entry['workspace_member_id'])
                 && trim($entry['workspace_member_id']) !== ''
@@ -226,7 +269,11 @@ final class DomainRegistry
         $compiled = $primary;
         foreach ($aliasQueue as $alias => $targetHost) {
             if (!array_key_exists($alias, $compiled) && isset($primary[$targetHost])) {
-                $compiled[$alias] = $primary[$targetHost];
+                $aliasEntry = $primary[$targetHost];
+                $aliasEntry['host'] = $alias;
+                $aliasEntry['primary_host'] = $targetHost;
+                $aliasEntry['is_alias'] = true;
+                $compiled[$alias] = $aliasEntry;
             }
         }
 

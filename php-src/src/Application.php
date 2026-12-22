@@ -103,7 +103,7 @@ final class Application
         $workspaces = new WorkspaceManager($security, $config, $cacheStore);
         $members = new MemberManager($security, $config);
 
-        return $this->dispatch($action, $body, $files, $deployer, $database, $system, $mail, $members, $workspaces, $config);
+        return $this->dispatch($action, $body, $files, $deployer, $database, $system, $mail, $members, $workspaces, $security, $config);
     }
 
     /**
@@ -121,6 +121,7 @@ final class Application
         MailService $mail,
         MemberManager $members,
         WorkspaceManager $workspaces,
+        Security $security,
         array $config
     ): array {
         return match ($action) {
@@ -363,6 +364,55 @@ final class Application
                     (string) ($body['mode'] ?? 'replace'),
                     (int) $member['quota_bytes']
                 );
+            })(),
+
+            // --- Multi-Domain Management (Root Admin) ---
+            'domains.list' => (new Domains\DomainManager($security, $config))->listDomains(
+                (string) ($body['search'] ?? $_GET['search'] ?? ''),
+                (string) ($body['mode'] ?? $_GET['mode'] ?? '')
+            ),
+
+            'domains.get' => (new Domains\DomainManager($security, $config))->getDomain(
+                (string) ($body['host'] ?? $_GET['host'] ?? ''),
+                (bool) ($body['include_html'] ?? false)
+            ),
+
+            'domains.upsert' => (new Domains\DomainManager($security, $config))->upsertDomain($body),
+
+            'domains.delete' => (new Domains\DomainManager($security, $config))->deleteDomain(
+                (string) ($body['host'] ?? '')
+            ),
+
+            'domains.html.get' => (new Domains\DomainManager($security, $config))->getHtml(
+                (string) ($body['host'] ?? $_GET['host'] ?? '')
+            ),
+
+            'domains.html.set' => (new Domains\DomainManager($security, $config))->setHtml(
+                (string) ($body['host'] ?? ''),
+                (string) ($body['html'] ?? '')
+            ),
+
+            'domains.cache.purge' => (new Domains\DomainManager($security, $config))->purgeCache(
+                (string) ($body['host'] ?? '')
+            ),
+
+            'domains.test_proxy' => (function () use ($body, $security, $config): array {
+                $dm = new Domains\DomainManager($security, $config);
+                $targetUrl = trim((string) ($body['proxy_target_url'] ?? $body['url'] ?? ''));
+                $host = trim((string) ($body['host'] ?? ''));
+                if ($targetUrl === '' && $host !== '') {
+                    $existing = $dm->getDomain($host, false);
+                    $targetUrl = trim((string) ($existing['domain']['proxy_target_url'] ?? ''));
+                }
+                if ($targetUrl === '') {
+                    throw new \InvalidArgumentException('proxy_target_url (or a registered proxy host) is required.');
+                }
+                $blocked = array_keys($dm->registry()->all());
+                if ($host !== '') {
+                    $blocked[] = strtolower($host);
+                }
+                $timeout = max(1, min(15, (int) ($body['timeout_sec'] ?? 8)));
+                return (new Domains\ReverseProxyHandler($config))->probeUpstream($targetUrl, $blocked, $timeout);
             })(),
 
             default => throw new \InvalidArgumentException('Unknown API action: ' . $action),

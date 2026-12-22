@@ -59,6 +59,14 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'workspace.vfs.delete',
   'workspace.vfs.export',
   'workspace.vfs.import',
+  'domains.list',
+  'domains.get',
+  'domains.upsert',
+  'domains.delete',
+  'domains.html.get',
+  'domains.html.set',
+  'domains.cache.purge',
+  'domains.test_proxy',
 ]);
 
 const WRITE_ACTIONS = new Set([
@@ -84,6 +92,10 @@ const WRITE_ACTIONS = new Set([
   'workspace.vfs.write',
   'workspace.vfs.delete',
   'workspace.vfs.import',
+  'domains.upsert',
+  'domains.delete',
+  'domains.html.set',
+  'domains.cache.purge',
 ]);
 
 export interface PhpAgentResponse {

@@ -8,6 +8,7 @@ import {
   Film,
   FolderArchive,
   FolderCode,
+  Globe,
   LayoutDashboard,
   LogOut,
   Mail,
@@ -21,6 +22,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import PublishedMediaPlayer from '@/components/media/PublishedMediaPlayer';
 import AuthGate from './AuthGate';
 import DatabaseLogsPanel from './DatabaseLogsPanel';
+import DomainsPanel from './DomainsPanel';
 import EmailsPanel from './EmailsPanel';
 import FilesDeployPanel from './FilesDeployPanel';
 import HostsPanel from './HostsPanel';
@@ -43,6 +45,7 @@ import type {
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'hosts', label: 'PHP Hosts', icon: Server },
+  { id: 'domains', label: 'Domains', icon: Globe },
   { id: 'files', label: 'Files & Deploy', icon: FolderCode },
   { id: 'database', label: 'Database & Logs', icon: Database },
   { id: 'emails', label: 'Emails', icon: Mail },
@@ -57,6 +60,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentTyp
 const SECTION_TITLES: Record<NavSection, string> = {
   overview: 'Overview',
   hosts: 'PHP Hosts',
+  domains: 'Domains',
   files: 'Files & Deploy',
   database: 'Database & Logs',
   emails: 'Emails',
@@ -457,6 +461,15 @@ export default function PapiHostApp() {
                 hosts={hosts}
                 onRefresh={refreshHosts}
                 onSelectHostAndNavigate={handleSelectHostAndNavigate}
+              />
+            )}
+
+            {activeSection === 'domains' && (
+              <DomainsPanel
+                key={activeHost?.id || 'none'}
+                token={sessionToken}
+                activeHost={activeHost}
+                onNavigate={handleNavigate}
               />
             )}
 

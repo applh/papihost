@@ -1,6 +1,7 @@
 export type NavSection =
   | 'overview'
   | 'hosts'
+  | 'domains'
   | 'files'
   | 'database'
   | 'emails'
@@ -187,6 +188,45 @@ export interface HostHealthData {
   opcache_enabled?: boolean;
   extensions_count?: number;
   key_extensions?: string[];
+}
+
+export interface ManagedDomainRecord {
+  host: string;
+  mode: 'single_html' | 'proxy';
+  enabled: boolean;
+  aliases: string[];
+  canonical_redirect: boolean;
+  cache_public: boolean;
+  cache_ttl_sec: number;
+  seo_allow_bots: boolean;
+  html_bytes: number;
+  html_sha256: string | null;
+  proxy_target_url: string | null;
+  proxy_path_mode: 'passthrough' | 'root_only';
+  proxy_rewrite_redirects: boolean;
+  proxy_timeout_sec: number;
+  proxy_max_bytes: number;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ManagedDomainsSummary {
+  total: number;
+  enabled: number;
+  single_html: number;
+  proxy: number;
+}
+
+export interface ProxyProbeResult {
+  ok: boolean;
+  status: number;
+  url: string;
+  resolved_ip?: string | null;
+  content_type?: string | null;
+  location?: string | null;
+  latency_ms: number;
+  error?: string | null;
 }
 
 export function formatBytes(bytes: number | null | undefined): string {

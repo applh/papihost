@@ -17,6 +17,8 @@ use PapiHost\Cache\PublicPageCache;
 use PapiHost\Cache\SafePath;
 use PapiHost\Cache\WorkspaceAccessInterface;
 use PapiHost\Cache\ZipCacheExtractor;
+use PapiHost\Domains\ReverseProxyHandler;
+use PapiHost\Domains\SingleHtmlHandler;
 
 /**
  * Single front controller for all public HTTP requests routed through public/index.php.
@@ -72,13 +74,15 @@ final class FrontController
         $path = self::resolveRequestPath($srv);
         $rawUriPath = self::resolveRawUriPath($srv);
         $route = self::matchRoute($path, $query);
+        $config = $this->loadRuntimeConfig();
+        $isManagement = self::isManagementHost($config ?? [], $srv);
 
-        // 1. Prioritized PapiHost system routes (intact)
-        if ($route['type'] === 'mcp') {
+        // 1. Prioritized PapiHost system routes (restricted to management_hosts when configured)
+        if ($isManagement && $route['type'] === 'mcp') {
             (new McpServer())->handleHttpRequest();
         }
 
-        if ($route['type'] === 'api') {
+        if ($isManagement && $route['type'] === 'api') {
             $action = $route['action'] ?? null;
             if (is_string($action) && $action !== '') {
                 (new Application())->handleHttpRequest($action);
@@ -87,27 +91,74 @@ final class FrontController
         }
 
         if ($route['type'] === 'robots') {
-            (new SeoControl())->sendRobotsTxt();
+            [$reqHost, $domainCfg] = $this->resolveActiveDomainContext($config, $srv);
+            (new SeoControl($config))->sendRobotsTxt($domainCfg, $reqHost);
         }
 
         if ($route['type'] === 'sitemap') {
-            (new SeoControl())->sendSitemapXml();
+            [$reqHost, $domainCfg] = $this->resolveActiveDomainContext($config, $srv);
+            (new SeoControl($config))->sendSitemapXml($domainCfg, $reqHost);
         }
 
         // 2. Stage-1 private workspace delivery: /workspace/{member_id}/files/{entry_path}
-        if ($route['type'] === 'workspace_file') {
+        if ($isManagement && $route['type'] === 'workspace_file') {
             $this->handleWorkspaceFile((string) $route['member_id'], (string) $route['entry_path'], $srv);
         }
 
-        // 3. Stage-1 multi-domain public front-site handler via DomainRegistry + PublicPageCache
+        // 3. Stage-1 multi-domain front-site handler (canonical 301, single_html, proxy, or static public_root)
         $this->tryHandleFrontSite($rawUriPath, $srv);
 
-        // 4. Default LandingPage / 404 fallback
-        if ($path === '/' || $path === '/index.php') {
+        // 4. Default LandingPage (management hosts) / 404 fallback
+        if ($isManagement && ($path === '/' || $path === '/index.php')) {
             (new LandingPage())->render();
         }
 
         $this->sendPlainTextError(404, '404 Not Found');
+    }
+
+    /**
+     * Checks whether the incoming request host is authorized to access management routes
+     * (/mcp, /api/*, /workspace/*). When `management_hosts` is unset or empty, preserves
+     * backward-compatible access on all hosts.
+     *
+     * @param array<string, mixed> $config
+     * @param array<string, mixed> $server
+     */
+    public static function isManagementHost(array $config, array $server): bool
+    {
+        $rawAllowed = $config['management_hosts'] ?? [];
+        if (!is_array($rawAllowed) || $rawAllowed === []) {
+            return true;
+        }
+
+        $allowed = [];
+        foreach ($rawAllowed as $entry) {
+            if (!is_string($entry) || trim($entry) === '') {
+                continue;
+            }
+            try {
+                $allowed[] = SafePath::sanitizeHost($entry);
+            } catch (CacheSecurityException) {
+                // Ignore invalid entries
+            }
+        }
+
+        if ($allowed === []) {
+            return true;
+        }
+
+        $rawHost = trim((string) ($server['HTTP_HOST'] ?? ''));
+        if ($rawHost === '') {
+            return false;
+        }
+
+        try {
+            $host = SafePath::sanitizeHost($rawHost);
+        } catch (CacheSecurityException) {
+            return false;
+        }
+
+        return in_array($host, $allowed, true);
     }
 
     /**
@@ -450,13 +501,14 @@ final class FrontController
      *     cached_path: ?string
      * }|null
      */
-    public function prepareFrontSiteResponse(string $rawUriPath, ?array $server = null): ?array
-    {
+    public function prepareFrontSiteResponse(
+        string $rawUriPath,
+        ?array $server = null,
+        ?callable $proxyTransport = null,
+        ?callable $proxyDnsResolver = null
+    ): ?array {
         $srv = $server ?? $this->serverOverride ?? $_SERVER;
         $method = strtoupper(trim((string) ($srv['REQUEST_METHOD'] ?? 'GET')));
-        if ($method !== 'GET' && $method !== 'HEAD') {
-            return null;
-        }
 
         $rawHost = trim((string) ($srv['HTTP_HOST'] ?? ''));
         if ($rawHost === '') {
@@ -478,6 +530,75 @@ final class FrontController
         $registry = new DomainRegistry($cacheConfig);
         $domainConfig = $registry->resolveHost($requestHost);
         if ($domainConfig === null) {
+            return null;
+        }
+
+        if (($domainConfig['enabled'] ?? true) !== true) {
+            return null;
+        }
+
+        // Canonical 301 redirect from alias hostname to primary hostname when enabled
+        $primaryHost = is_string($domainConfig['primary_host'] ?? null) ? trim((string) $domainConfig['primary_host']) : $requestHost;
+        if (
+            ($domainConfig['is_alias'] ?? false) === true
+            && ($domainConfig['canonical_redirect'] ?? false) === true
+            && $primaryHost !== ''
+            && $primaryHost !== $requestHost
+        ) {
+            $https = strtolower((string) ($srv['HTTPS'] ?? ''));
+            $forwardedProto = strtolower((string) ($srv['HTTP_X_FORWARDED_PROTO'] ?? ''));
+            $scheme = ($https === 'on' || $https === '1' || $forwardedProto === 'https') ? 'https' : 'http';
+            $qs = trim((string) ($srv['QUERY_STRING'] ?? ''));
+            $location = $scheme . '://' . $primaryHost . $rawUriPath . ($qs !== '' ? '?' . $qs : '');
+
+            return [
+                'status' => 301,
+                'headers' => [
+                    'Location' => $location,
+                    'Cache-Control' => 'public, max-age=3600',
+                    'X-Content-Type-Options' => 'nosniff',
+                    'X-PapiHost-Redirect' => 'canonical-alias',
+                ],
+                'sendBody' => false,
+                'file_path' => '',
+                'body' => null,
+                'cache_uri' => $rawUriPath,
+                'cached_path' => null,
+            ];
+        }
+
+        $mode = strtolower(trim((string) ($domainConfig['mode'] ?? 'static')));
+
+        if ($mode === 'single_html') {
+            $handler = new SingleHtmlHandler($config, $cacheConfig);
+            $plan = $handler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv);
+            return [
+                'status' => $plan['status'],
+                'headers' => $plan['headers'],
+                'sendBody' => $plan['sendBody'],
+                'file_path' => $plan['file_path'] ?? '',
+                'body' => $plan['body'],
+                'cache_uri' => '/index.html',
+                'cached_path' => $plan['cached_path'],
+            ];
+        }
+
+        if ($mode === 'proxy') {
+            $managedHosts = array_keys($registry->all());
+            $handler = new ReverseProxyHandler($config, $cacheConfig, $proxyTransport, $proxyDnsResolver);
+            $plan = $handler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv, $managedHosts);
+            return [
+                'status' => $plan['status'],
+                'headers' => $plan['headers'],
+                'sendBody' => $plan['sendBody'],
+                'file_path' => '',
+                'body' => $plan['body'],
+                'cache_uri' => $rawUriPath,
+                'cached_path' => $plan['cached_path'],
+            ];
+        }
+
+        if ($method !== 'GET' && $method !== 'HEAD') {
             return null;
         }
 
@@ -631,27 +752,64 @@ final class FrontController
         }
 
         if ($plan['sendBody']) {
-            $fp = @fopen($plan['file_path'], 'rb');
-            if ($fp !== false) {
-                try {
-                    while (!feof($fp)) {
-                        if (connection_aborted() !== 0) {
-                            break;
+            if (isset($plan['body']) && is_string($plan['body'])) {
+                echo $plan['body'];
+                flush();
+            } elseif (is_string($plan['file_path']) && $plan['file_path'] !== '') {
+                $fp = @fopen($plan['file_path'], 'rb');
+                if ($fp !== false) {
+                    try {
+                        while (!feof($fp)) {
+                            if (connection_aborted() !== 0) {
+                                break;
+                            }
+                            $chunk = fread($fp, self::STREAM_CHUNK_BYTES);
+                            if ($chunk === false || $chunk === '') {
+                                break;
+                            }
+                            echo $chunk;
+                            flush();
                         }
-                        $chunk = fread($fp, self::STREAM_CHUNK_BYTES);
-                        if ($chunk === false || $chunk === '') {
-                            break;
-                        }
-                        echo $chunk;
-                        flush();
+                    } finally {
+                        @fclose($fp);
                     }
-                } finally {
-                    @fclose($fp);
                 }
             }
         }
 
         exit;
+    }
+
+    /**
+     * Resolves the active sanitized host and compiled DomainRegistry entry (if any).
+     *
+     * @param array<string, mixed>|null $config
+     * @param array<string, mixed> $server
+     * @return array{0: ?string, 1: ?array<string, mixed>}
+     */
+    private function resolveActiveDomainContext(?array $config, array $server): array
+    {
+        $rawHost = trim((string) ($server['HTTP_HOST'] ?? ''));
+        if ($rawHost === '') {
+            return [null, null];
+        }
+
+        try {
+            $host = SafePath::sanitizeHost($rawHost);
+        } catch (CacheSecurityException) {
+            return [null, null];
+        }
+
+        if ($config === null) {
+            return [$host, null];
+        }
+
+        try {
+            $registry = new DomainRegistry(CacheConfig::fromArray($config));
+            return [$host, $registry->resolveHost($host)];
+        } catch (\Throwable) {
+            return [$host, null];
+        }
     }
 
     /**

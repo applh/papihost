@@ -160,7 +160,19 @@ return [
         'private_cache_control' => 'private, no-cache, must-revalidate',
     ],
 
-    // Multi-domain front-site registry (compiled to config/domains.cache.php for OPcache)
+    // Management-plane host isolation: when non-empty, /api/*, /mcp, and /workspace/*
+    // only execute on these hostnames (leaving hosted customer/proxied domains isolated).
+    // Example: ['admin.applh.com', 'applh.com']
+    'management_hosts' => [],
+
+    // Dynamic Root Admin multi-domain manager (SQLite registry + private Single-HTML storage)
+    'domains_manager' => [
+        'storage_dir' => $baseDir . '/storage/domains',
+        'sqlite_path' => $baseDir . '/storage/data/domains.sqlite',
+        'max_html_bytes' => 2 * 1024 * 1024, // 2 MB cap for Single-HTML domains
+    ],
+
+    // Static multi-domain front-site registry (merged with dynamic domains.sqlite into config/domains.cache.php)
     'domains' => [
         // 'example.com' => [
         //     'app' => 'landing',

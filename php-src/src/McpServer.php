@@ -49,12 +49,24 @@ final class McpServer
         'workspace.vfs.write',
         'workspace.vfs.delete',
         'workspace.vfs.import',
+        'domains.upsert',
+        'domains.delete',
+        'domains.html.set',
+        'domains.cache.purge',
     ];
 
     /** @var string[] */
     private const ROOT_ADMIN_ONLY_TOOLS = [
         'papihost_grant_member_admin',
         'papihost_revoke_member_admin',
+        'papihost_domains_list',
+        'papihost_domains_get',
+        'papihost_domains_upsert',
+        'papihost_domains_delete',
+        'papihost_domains_get_html',
+        'papihost_domains_set_html',
+        'papihost_domains_purge_cache',
+        'papihost_domains_test_proxy',
     ];
 
     /** @var string[] */
@@ -943,6 +955,41 @@ final class McpServer
             'papihost_workspace_vfs_delete' => ['action' => 'workspace.vfs.delete', 'payload' => $args],
             'papihost_workspace_vfs_export' => ['action' => 'workspace.vfs.export', 'payload' => $args],
             'papihost_workspace_vfs_import' => ['action' => 'workspace.vfs.import', 'payload' => $args],
+            'papihost_domains_list' => [
+                'action' => 'domains.list',
+                'payload' => [
+                    'search' => (string) ($args['search'] ?? ''),
+                    'mode' => (string) ($args['mode'] ?? ''),
+                ],
+            ],
+            'papihost_domains_get' => [
+                'action' => 'domains.get',
+                'payload' => [
+                    'host' => (string) ($args['host'] ?? ''),
+                    'include_html' => (bool) ($args['include_html'] ?? false),
+                ],
+            ],
+            'papihost_domains_upsert' => ['action' => 'domains.upsert', 'payload' => $args],
+            'papihost_domains_delete' => [
+                'action' => 'domains.delete',
+                'payload' => ['host' => (string) ($args['host'] ?? '')],
+            ],
+            'papihost_domains_get_html' => [
+                'action' => 'domains.html.get',
+                'payload' => ['host' => (string) ($args['host'] ?? '')],
+            ],
+            'papihost_domains_set_html' => [
+                'action' => 'domains.html.set',
+                'payload' => [
+                    'host' => (string) ($args['host'] ?? ''),
+                    'html' => (string) ($args['html'] ?? ''),
+                ],
+            ],
+            'papihost_domains_purge_cache' => [
+                'action' => 'domains.cache.purge',
+                'payload' => ['host' => (string) ($args['host'] ?? '')],
+            ],
+            'papihost_domains_test_proxy' => ['action' => 'domains.test_proxy', 'payload' => $args],
             default => null,
         };
     }
@@ -1254,6 +1301,49 @@ final class McpServer
                 'zip_base64' => ['type' => 'string'],
                 'mode' => ['type' => 'string', 'enum' => ['replace', 'merge']],
             ], ['member_id', 'zip_base64']),
+            $this->toolDef('papihost_domains_list', '[root_admin only] List dynamically managed multi-domain configurations served by this shared document root.', [
+                'search' => ['type' => 'string', 'description' => 'Optional hostname, alias, or target URL filter.'],
+                'mode' => ['type' => 'string', 'enum' => ['single_html', 'proxy', '']],
+            ]),
+            $this->toolDef('papihost_domains_get', '[root_admin only] Fetch configuration details (and optional HTML body) for a managed domain.', [
+                'host' => ['type' => 'string', 'description' => 'Primary domain hostname (e.g. launch.example.com).'],
+                'include_html' => ['type' => 'boolean', 'description' => 'Include raw HTML content when in single_html mode.'],
+            ], ['host']),
+            $this->toolDef('papihost_domains_upsert', '[root_admin only] Create or update a managed domain in single_html or proxy mode, compile OPcache registry, and purge stale cache.', [
+                'host' => ['type' => 'string', 'description' => 'Primary domain hostname.'],
+                'mode' => ['type' => 'string', 'enum' => ['single_html', 'proxy']],
+                'enabled' => ['type' => 'boolean'],
+                'aliases' => ['type' => 'array', 'items' => ['type' => 'string']],
+                'canonical_redirect' => ['type' => 'boolean', 'description' => 'Redirect alias hostnames to primary host with 301.'],
+                'cache_public' => ['type' => 'boolean'],
+                'cache_ttl_sec' => ['type' => 'integer'],
+                'seo_allow_bots' => ['type' => 'boolean'],
+                'html' => ['type' => 'string', 'description' => 'Optional Single-HTML body to publish immediately in single_html mode.'],
+                'proxy_target_url' => ['type' => 'string', 'description' => 'Validated https:// or http:// origin URL for proxy mode.'],
+                'proxy_path_mode' => ['type' => 'string', 'enum' => ['passthrough', 'root_only']],
+                'proxy_rewrite_redirects' => ['type' => 'boolean'],
+                'proxy_timeout_sec' => ['type' => 'integer'],
+                'proxy_max_bytes' => ['type' => 'integer'],
+                'notes' => ['type' => 'string'],
+            ], ['host', 'mode']),
+            $this->toolDef('papihost_domains_delete', '[root_admin only] Delete a managed domain, remove its stored HTML, purge its public cache, and recompile DomainRegistry.', [
+                'host' => ['type' => 'string', 'description' => 'Primary domain hostname to remove.'],
+            ], ['host']),
+            $this->toolDef('papihost_domains_get_html', '[root_admin only] Read the stored Single-HTML document for a managed domain.', [
+                'host' => ['type' => 'string'],
+            ], ['host']),
+            $this->toolDef('papihost_domains_set_html', '[root_admin only] Atomically update the Single-HTML document for a managed domain and purge cached files.', [
+                'host' => ['type' => 'string'],
+                'html' => ['type' => 'string'],
+            ], ['host', 'html']),
+            $this->toolDef('papihost_domains_purge_cache', '[root_admin only] Purge cached public files for a specific managed domain (or all managed domains if host is omitted).', [
+                'host' => ['type' => 'string', 'description' => 'Optional hostname; omit to purge all managed domains.'],
+            ]),
+            $this->toolDef('papihost_domains_test_proxy', '[root_admin only] Run a safe outbound diagnostic probe against an upstream proxy URL (validating DNS, IP safety, status, and latency).', [
+                'proxy_target_url' => ['type' => 'string', 'description' => 'Upstream http/https URL to probe.'],
+                'host' => ['type' => 'string', 'description' => 'Optional existing proxy hostname to probe.'],
+                'timeout_sec' => ['type' => 'integer', 'description' => 'Timeout in seconds (1-15).'],
+            ]),
         ];
     }
 

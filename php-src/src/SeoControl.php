@@ -76,44 +76,103 @@ final class SeoControl
         }
     }
 
-    public function sendRobotsTxt(): never
+    /**
+     * Evaluates bot indexing permission for a specific domain config (falling back to global flag).
+     *
+     * @param array<string, mixed>|null $domainConfig
+     */
+    public function isEnabledForDomain(?array $domainConfig = null): bool
+    {
+        if (is_array($domainConfig) && array_key_exists('seo_allow_bots', $domainConfig) && $domainConfig['seo_allow_bots'] !== null) {
+            return $this->parseMixedFlag($domainConfig['seo_allow_bots']);
+        }
+        return $this->isEnabled();
+    }
+
+    /**
+     * Builds robots.txt body deterministically for a domain and host.
+     *
+     * @param array<string, mixed>|null $domainConfig
+     */
+    public function buildRobotsTxt(?array $domainConfig = null, ?string $requestHost = null): string
+    {
+        if (!$this->isEnabledForDomain($domainConfig)) {
+            return "User-agent: *\nDisallow: /\n";
+        }
+
+        $host = $this->resolvePublicHost($domainConfig, $requestHost);
+        return "User-agent: *\nAllow: /\nDisallow: /api\nDisallow: /api/\nDisallow: /mcp\n\nSitemap: https://{$host}/sitemap.xml\n";
+    }
+
+    /**
+     * Builds sitemap.xml body deterministically for a domain and host.
+     *
+     * @param array<string, mixed>|null $domainConfig
+     */
+    public function buildSitemapXml(?array $domainConfig = null, ?string $requestHost = null): string
+    {
+        if (!$this->isEnabledForDomain($domainConfig)) {
+            return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                . "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"></urlset>\n";
+        }
+
+        $host = htmlspecialchars($this->resolvePublicHost($domainConfig, $requestHost), ENT_XML1 | ENT_QUOTES, 'UTF-8');
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            . "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
+            . "  <url>\n"
+            . "    <loc>https://{$host}/</loc>\n"
+            . "    <changefreq>weekly</changefreq>\n"
+            . "    <priority>1.0</priority>\n"
+            . "  </url>\n"
+            . "</urlset>\n";
+    }
+
+    /**
+     * @param array<string, mixed>|null $domainConfig
+     */
+    public function sendRobotsTxt(?array $domainConfig = null, ?string $requestHost = null): never
     {
         header('Content-Type: text/plain; charset=utf-8');
         header('X-Content-Type-Options: nosniff');
         header('Cache-Control: no-cache, must-revalidate');
 
-        if (!$this->isEnabled()) {
+        if (!$this->isEnabledForDomain($domainConfig)) {
             header('X-Robots-Tag: noindex, nofollow, noarchive');
-            echo "User-agent: *\nDisallow: /\n";
-            exit;
         }
 
-        echo "User-agent: *\nAllow: /\nDisallow: /api\nDisallow: /api/\nDisallow: /mcp\n\nSitemap: https://applh.com/sitemap.xml\n";
+        echo $this->buildRobotsTxt($domainConfig, $requestHost);
         exit;
     }
 
-    public function sendSitemapXml(): never
+    /**
+     * @param array<string, mixed>|null $domainConfig
+     */
+    public function sendSitemapXml(?array $domainConfig = null, ?string $requestHost = null): never
     {
         header('Content-Type: application/xml; charset=utf-8');
         header('X-Content-Type-Options: nosniff');
         header('Cache-Control: no-cache, must-revalidate');
 
-        if (!$this->isEnabled()) {
+        if (!$this->isEnabledForDomain($domainConfig)) {
             header('X-Robots-Tag: noindex, nofollow, noarchive');
-            echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
-            echo "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"></urlset>\n";
-            exit;
         }
 
-        echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
-        echo "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
-        echo "  <url>\n";
-        echo "    <loc>https://applh.com/</loc>\n";
-        echo "    <changefreq>weekly</changefreq>\n";
-        echo "    <priority>1.0</priority>\n";
-        echo "  </url>\n";
-        echo "</urlset>\n";
+        echo $this->buildSitemapXml($domainConfig, $requestHost);
         exit;
+    }
+
+    /**
+     * @param array<string, mixed>|null $domainConfig
+     */
+    private function resolvePublicHost(?array $domainConfig, ?string $requestHost): string
+    {
+        if (is_array($domainConfig) && is_string($domainConfig['primary_host'] ?? null) && trim($domainConfig['primary_host']) !== '') {
+            return strtolower(trim((string) $domainConfig['primary_host']));
+        }
+        if ($requestHost !== null && trim($requestHost) !== '') {
+            return strtolower(trim($requestHost));
+        }
+        return 'applh.com';
     }
 
     private function parseFlag(string $raw): bool
