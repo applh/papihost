@@ -16,6 +16,7 @@ import {
   UserMinus,
   Users,
 } from 'lucide-react';
+import { deriveDirectMcpUrl } from '@/lib/papihostUrls';
 import type { HostItem, MemberRecord, NavSection, PhpMcpTokenRecord } from './types';
 import { formatBytes, formatShortTime } from './types';
 
@@ -37,16 +38,6 @@ function buildExpiryPayload(preset: ExpiryPreset): Record<string, unknown> {
   return {};
 }
 
-function deriveDirectMcpUrl(endpointUrl?: string): string {
-  if (!endpointUrl) return 'https://applh.com/mcp';
-  try {
-    const parsed = new URL(endpointUrl);
-    const cleanPath = parsed.pathname.replace(/\/api\.php$/i, '').replace(/\/+$/, '');
-    return `${parsed.origin}${cleanPath}/mcp`;
-  } catch {
-    return 'https://applh.com/mcp';
-  }
-}
 
 export default function MembersPanel({
   token,
@@ -82,6 +73,7 @@ export default function MembersPanel({
   // Inline Grant Admin form
   const [grantingMemberId, setGrantingMemberId] = useState<string | null>(null);
   const [grantAdminExpiry, setGrantAdminExpiry] = useState<ExpiryPreset>('24h');
+  const [confirmDeleteMemberId, setConfirmDeleteMemberId] = useState<string | null>(null);
 
   // Direct PHP MCP token form
   const [tokMemberId, setTokMemberId] = useState<string>('');
@@ -98,10 +90,9 @@ export default function MembersPanel({
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const directMcpUrl = useMemo(
-    () => deriveDirectMcpUrl(activeHost?.endpointUrl),
-    [activeHost?.endpointUrl]
-  );
+  const directMcpUrl = activeHost?.endpointUrl
+    ? deriveDirectMcpUrl(activeHost.endpointUrl)
+    : 'https://applh.com/mcp';
 
   const proxyCall = useCallback(
     async (action: string, payload: Record<string, unknown> = {}) => {
@@ -309,6 +300,7 @@ export default function MembersPanel({
       setError(res.error || 'Could not delete member.');
       return;
     }
+    setConfirmDeleteMemberId(null);
     setNotice(`Deleted member "${member.id}", revoked their tokens, and purged workspace files.`);
     await loadData();
   }
@@ -319,7 +311,8 @@ export default function MembersPanel({
     setNotice(null);
     setCreatingTok(true);
     try {
-      const targetMemberId = tokMemberId || members[0]?.id || '';
+      const targetMemberId =
+        tokScope === 'member' ? tokMemberId || members[0]?.id || '' : tokMemberId;
       if (tokScope === 'member' && !targetMemberId) {
         setError('Create or select a member first to issue a member-scoped PHP MCP token.');
         return;
@@ -815,14 +808,33 @@ export default function MembersPanel({
                               <UserCheck className="w-3.5 h-3.5 text-green-700" />
                             )}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteMember(member)}
-                            title="Delete member and purge workspace"
-                            className="p-1.5 text-slate-400 hover:text-red-700 rounded"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {confirmDeleteMemberId === member.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteMember(member)}
+                                className="h-7 px-2 bg-red-600 hover:bg-red-700 text-white text-[11px] font-medium rounded"
+                              >
+                                Delete &amp; Purge
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteMemberId(null)}
+                                className="h-7 px-1.5 text-[11px] text-slate-500 hover:text-slate-900"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteMemberId(member.id)}
+                              title="Delete member and purge workspace"
+                              className="p-1.5 text-slate-400 hover:text-red-700 rounded"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

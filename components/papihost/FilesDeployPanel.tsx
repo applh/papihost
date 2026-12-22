@@ -117,12 +117,13 @@ export default function FilesDeployPanel({
   const [savingFile, setSavingFile] = useState(false);
   const [newPathInput, setNewPathInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
 
   // Atomic bundle deploy state
   const [releaseLabel, setReleaseLabel] = useState('Release update');
   const [stagedFiles, setStagedFiles] = useState<StagedBundleFile[]>([
     {
-      path: 'index.php',
+      path: 'hello.php',
       content: "<?php\ndeclare(strict_types=1);\necho 'Deployed via PapiHost';\n",
     },
   ]);
@@ -232,6 +233,7 @@ export default function FilesDeployPanel({
   useEffect(() => {
     if (!activeHostId) return;
     let cancelled = false;
+
     fetch(`/api/hosts/${encodeURIComponent(activeHostId)}/proxy`, {
       method: 'POST',
       headers: {
@@ -243,12 +245,6 @@ export default function FilesDeployPanel({
       .then((res) => res.json())
       .then((res) => {
         if (cancelled) return;
-        setSelectedFilePath(null);
-        setFileContent('');
-        setZipPreview(null);
-        setZipStagedUploadId(null);
-        setReleases([]);
-        setActiveRelease(null);
         if (!res.ok) {
           setEntries([]);
           setStatusMessage({ type: 'error', text: res.error || 'Failed to list directory.' });
@@ -353,6 +349,7 @@ export default function FilesDeployPanel({
       setStatusMessage({ type: 'error', text: res.error || 'Delete failed.' });
       return;
     }
+    setConfirmDeletePath(null);
     if (selectedFilePath === entry.path) {
       setSelectedFilePath(null);
       setFileContent('');
@@ -738,6 +735,18 @@ export default function FilesDeployPanel({
                 >
                   <Search className="w-3.5 h-3.5" />
                 </button>
+                {searchQuery.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      void loadDirectory(currentDir);
+                    }}
+                    className="h-8 px-2 text-xs text-slate-600 hover:text-slate-900 rounded-md"
+                  >
+                    Clear
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center gap-2">
@@ -803,14 +812,33 @@ export default function FilesDeployPanel({
                         {entry.type === 'file' ? formatBytes(entry.size) : 'dir'}
                       </span>
                       {!activeHost.readOnly && (
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteEntry(entry)}
-                          title="Delete"
-                          className="p-1 text-slate-400 hover:text-red-700 rounded"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        confirmDeletePath === entry.path ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteEntry(entry)}
+                              className="h-6 px-2 bg-red-600 hover:bg-red-700 text-white text-[11px] font-medium rounded"
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeletePath(null)}
+                              className="h-6 px-1.5 text-[11px] text-slate-500 hover:text-slate-900"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeletePath(entry.path)}
+                            title="Delete"
+                            className="p-1 text-slate-400 hover:text-red-700 rounded"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )
                       )}
                     </div>
                   </div>

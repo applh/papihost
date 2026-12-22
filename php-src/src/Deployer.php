@@ -1739,7 +1739,7 @@ final class Deployer
             return true;
         }
 
-        // Never overwrite or delete the running PapiHost agent entry script (api.php)
+        // Never overwrite or delete the running PapiHost agent front controller (public/index.php)
         $scriptFile = isset($_SERVER['SCRIPT_FILENAME']) ? realpath((string) $_SERVER['SCRIPT_FILENAME']) : false;
         if (is_string($scriptFile) && $scriptFile !== '') {
             $normalizedScript = str_replace('\\', '/', $scriptFile);

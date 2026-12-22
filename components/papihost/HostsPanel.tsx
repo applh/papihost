@@ -6,12 +6,14 @@ import {
   ArrowUpCircle,
   FolderCode,
   Lock,
+  Plug,
   Plus,
   RefreshCw,
   Server,
   Trash2,
   Unlock,
 } from 'lucide-react';
+import { deriveDirectMcpUrl } from '@/lib/papihostUrls';
 import type { HostHealthData, HostItem, NavSection } from './types';
 import { formatBytes, formatShortTime, generateRandomHex } from './types';
 
@@ -51,7 +53,7 @@ export default function HostsPanel({
   onRefresh,
   onSelectHostAndNavigate,
 }: HostsPanelProps) {
-  const [showAddForm, setShowAddForm] = useState(hosts.length === 0);
+  const [showAddForm, setShowAddForm] = useState(false);
   const [name, setName] = useState('');
   const [endpointUrl, setEndpointUrl] = useState('');
   const [provider, setProvider] = useState('');
@@ -62,6 +64,8 @@ export default function HostsPanel({
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [confirmDeleteHostId, setConfirmDeleteHostId] = useState<string | null>(null);
   const [testingHostId, setTestingHostId] = useState<string | null>(null);
   const [upgradingHostId, setUpgradingHostId] = useState<string | null>(null);
   const [agentUpgradeResult, setAgentUpgradeResult] = useState<AgentUpgradeResult | null>(null);
@@ -190,30 +194,51 @@ export default function HostsPanel({
 
   async function handleToggleReadOnly(host: HostItem) {
     if (host.source === 'env') return;
-    await fetch(`/api/hosts/${encodeURIComponent(host.id)}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ readOnly: !host.readOnly }),
-    });
-    await onRefresh();
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/hosts/${encodeURIComponent(host.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ readOnly: !host.readOnly }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        setActionError(data.error || `Failed to update host (${res.status}).`);
+        return;
+      }
+      await onRefresh();
+    } catch {
+      setActionError('Network error while updating host permissions.');
+    }
   }
 
   async function handleDeleteHost(host: HostItem) {
     if (host.source === 'env') return;
-    await fetch(`/api/hosts/${encodeURIComponent(host.id)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (healthResult?.hostId === host.id) {
-      setHealthResult(null);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/hosts/${encodeURIComponent(host.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        setActionError(data.error || `Failed to remove host (${res.status}).`);
+        return;
+      }
+      setConfirmDeleteHostId(null);
+      if (healthResult?.hostId === host.id) {
+        setHealthResult(null);
+      }
+      if (agentUpgradeResult?.hostId === host.id) {
+        setAgentUpgradeResult(null);
+      }
+      await onRefresh();
+    } catch {
+      setActionError('Network error while removing host.');
     }
-    if (agentUpgradeResult?.hostId === host.id) {
-      setAgentUpgradeResult(null);
-    }
-    await onRefresh();
   }
 
   return (
@@ -270,14 +295,14 @@ export default function HostsPanel({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                PHP Agent Endpoint URL
+                PHP Agent Endpoint URL (root domain or <span className="font-mono">/api.php</span>)
               </label>
               <input
                 type="url"
                 required
                 value={endpointUrl}
                 onChange={(e) => setEndpointUrl(e.target.value)}
-                placeholder="https://agent.example.com/api.php"
+                placeholder="https://applh.com"
                 className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               />
             </div>
@@ -290,7 +315,7 @@ export default function HostsPanel({
                 type="text"
                 value={provider}
                 onChange={(e) => setProvider(e.target.value)}
-                placeholder="cPanel / o2switch / Hostinger / OVH"
+                placeholder="IONOS / cPanel / o2switch / Hostinger / OVH"
                 className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               />
             </div>
@@ -383,14 +408,29 @@ export default function HostsPanel({
           </button>
         </div>
 
+        {actionError && (
+          <div className="mx-5 mt-4 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5">
+            {actionError}
+          </div>
+        )}
+
         {hosts.length === 0 ? (
           <div className="p-10 text-center">
             <Server className="w-7 h-7 text-slate-400 mx-auto mb-3" />
             <p className="text-sm font-medium text-slate-800">No PHP hosts registered</p>
             <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
-              Use the form above to add a remote shared hosting server, or set{' '}
+              Register a remote shared hosting server here, or set{' '}
               <span className="font-mono">PAPIHOST_CONFIG</span> in your server secrets.
             </p>
+            {!showAddForm && (
+              <button
+                type="button"
+                onClick={() => setShowAddForm(true)}
+                className="mt-4 h-9 px-3.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-lg transition-colors"
+              >
+                Register First Host
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -411,6 +451,9 @@ export default function HostsPanel({
                       <div className="font-medium text-slate-900">{host.name}</div>
                       <div className="text-xs font-mono text-slate-500 truncate max-w-xs">
                         {host.endpointUrl}
+                      </div>
+                      <div className="text-xs font-mono text-blue-700/80 truncate max-w-xs mt-0.5">
+                        MCP: {deriveDirectMcpUrl(host.endpointUrl)}
                       </div>
                       <div className="text-xs text-slate-400 mt-0.5">
                         ID: <span className="font-mono">{host.id}</span> · {host.provider}
@@ -473,6 +516,14 @@ export default function HostsPanel({
                         </button>
                         <button
                           type="button"
+                          onClick={() => onSelectHostAndNavigate(host.id, 'mcp')}
+                          className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5"
+                        >
+                          <Plug className="w-3.5 h-3.5" />
+                          <span>Test MCP</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => onSelectHostAndNavigate(host.id, 'files')}
                           className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5"
                         >
@@ -493,14 +544,33 @@ export default function HostsPanel({
                                 <Unlock className="w-3.5 h-3.5" />
                               )}
                             </button>
-                            <button
-                              type="button"
-                              title="Remove host"
-                              onClick={() => void handleDeleteHost(host)}
-                              className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-slate-200 text-slate-500 hover:text-red-700 hover:bg-red-50"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {confirmDeleteHostId === host.id ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteHost(host)}
+                                  className="h-8 px-2.5 bg-red-600 hover:bg-red-700 text-white text-xs font-medium rounded-md"
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteHostId(null)}
+                                  className="h-8 px-2 text-xs text-slate-600 hover:text-slate-900"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                title="Remove host"
+                                onClick={() => setConfirmDeleteHostId(host.id)}
+                                className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-slate-200 text-slate-500 hover:text-red-700 hover:bg-red-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </>
                         )}
                       </div>

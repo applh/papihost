@@ -24,6 +24,7 @@ export interface AuthStatusResponse {
   mode: 'env' | 'claimed' | 'bootstrap_required';
   envPasscodeActive: boolean;
   envMcpTokenConfigured: boolean;
+  directEnvMcpTokenConfigured?: boolean;
   compactConfigStatus?: 'not_set' | 'valid' | 'invalid';
   compactConfigFormat?: 'phcfg' | 'json' | 'base64';
   compactConfigError?: string;

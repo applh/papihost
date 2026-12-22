@@ -63,18 +63,26 @@ export default function WorkspacesPanel({
   const [paramsJson, setParamsJson] = useState('[]');
   const [queryResult, setQueryResult] = useState<Record<string, unknown> | null>(null);
   const [runningSql, setRunningSql] = useState(false);
+  const [confirmDropDb, setConfirmDropDb] = useState<string | null>(null);
 
   // ZIP VFS state
   const [vfsEntries, setVfsEntries] = useState<VfsEntry[]>([]);
   const [vfsSearch, setVfsSearch] = useState('');
+  const [debouncedVfsSearch, setDebouncedVfsSearch] = useState('');
   const [selectedVfsPath, setSelectedVfsPath] = useState<string>('');
   const [vfsContent, setVfsContent] = useState<string>('');
   const [vfsEncoding, setVfsEncoding] = useState<'utf-8' | 'base64'>('utf-8');
   const [newVfsPath, setNewVfsPath] = useState('');
   const [savingVfs, setSavingVfs] = useState(false);
+  const [confirmDeleteVfsPath, setConfirmDeleteVfsPath] = useState<string | null>(null);
   const [importMode, setImportMode] = useState<'replace' | 'merge'>('merge');
   const [exportingZip, setExportingZip] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedVfsSearch(vfsSearch), 300);
+    return () => clearTimeout(timer);
+  }, [vfsSearch]);
 
   const proxyCall = useCallback(
     async (action: string, payload: Record<string, unknown> = {}) => {
@@ -251,7 +259,7 @@ export default function WorkspacesPanel({
       } else {
         const res = await proxyCall('workspace.vfs.list', {
           member_id: selectedMemberId,
-          search: vfsSearch,
+          search: debouncedVfsSearch,
         });
         if (cancelled) return;
         if (!res.ok) {
@@ -268,7 +276,7 @@ export default function WorkspacesPanel({
     return () => {
       cancelled = true;
     };
-  }, [selectedMemberId, subTab, selectedDb, vfsSearch, proxyCall]);
+  }, [selectedMemberId, subTab, selectedDb, debouncedVfsSearch, proxyCall]);
 
   // --- SQLite Handlers ---
 
@@ -304,6 +312,7 @@ export default function WorkspacesPanel({
       setError(res.error || 'Could not drop database.');
       return;
     }
+    setConfirmDropDb(null);
     setNotice(`Dropped SQLite database "${dbName}.sqlite".`);
     setQueryResult(null);
     await loadWorkspaceStatus(selectedMemberId);
@@ -433,6 +442,7 @@ export default function WorkspacesPanel({
       setError(res.error || 'Could not delete file from workspace.zip.');
       return;
     }
+    setConfirmDeleteVfsPath(null);
     if (selectedVfsPath === filePath) {
       setSelectedVfsPath('');
       setVfsContent('');
@@ -441,7 +451,7 @@ export default function WorkspacesPanel({
     if (res.data?.quota) {
       setQuota(res.data.quota as WorkspaceQuotaMetrics);
     }
-    await loadVfsEntries(selectedMemberId, vfsSearch);
+    await loadVfsEntries(selectedMemberId, debouncedVfsSearch);
   }
 
   async function handleExportZip() {
@@ -732,14 +742,33 @@ export default function WorkspacesPanel({
                     </div>
                   </button>
                   {db.name !== 'main' && (
-                    <button
-                      type="button"
-                      onClick={() => void handleDropDb(db.name)}
-                      title={`Drop ${db.filename}`}
-                      className="p-1 text-slate-400 hover:text-red-700 rounded"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    confirmDropDb === db.name ? (
+                      <div className="inline-flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleDropDb(db.name)}
+                          className="h-6 px-2 bg-red-600 hover:bg-red-700 text-white text-[11px] font-medium rounded"
+                        >
+                          Drop
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDropDb(null)}
+                          className="h-6 px-1.5 text-[11px] text-slate-500 hover:text-slate-900"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDropDb(db.name)}
+                        title={`Drop ${db.filename}`}
+                        className="p-1 text-slate-400 hover:text-red-700 rounded"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )
                   )}
                 </div>
               ))}
@@ -965,14 +994,33 @@ export default function WorkspacesPanel({
                         </div>
                       </div>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteVfsFile(entry.path)}
-                      title={`Delete ${entry.path}`}
-                      className="p-1 text-slate-400 hover:text-red-700 rounded"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {confirmDeleteVfsPath === entry.path ? (
+                      <div className="inline-flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteVfsFile(entry.path)}
+                          className="h-6 px-2 bg-red-600 hover:bg-red-700 text-white text-[11px] font-medium rounded"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteVfsPath(null)}
+                          className="h-6 px-1.5 text-[11px] text-slate-500 hover:text-slate-900"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteVfsPath(entry.path)}
+                        title={`Delete ${entry.path}`}
+                        className="p-1 text-slate-400 hover:text-red-700 rounded shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 ))
               )}

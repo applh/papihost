@@ -7,20 +7,33 @@ import { encodeCompactConfigToken, generateRandomHex } from './types';
 interface CompactConfigBuilderProps {
   apiKey: string;
   hmacSecret: string;
+  mcpToken?: string;
+  onMcpTokenChange?: (value: string) => void;
   readOnly: boolean;
 }
 
 export default function CompactConfigBuilder({
   apiKey,
   hmacSecret,
+  mcpToken: controlledMcpToken,
+  onMcpTokenChange,
   readOnly,
 }: CompactConfigBuilderProps) {
   const [hostName, setHostName] = useState('Production Shared Host');
-  const [hostUrl, setHostUrl] = useState('https://applh.com/api.php');
+  const [hostUrl, setHostUrl] = useState('https://applh.com');
   const [adminPasscode, setAdminPasscode] = useState(() => `ph_adm_${generateRandomHex(10)}`);
-  const [mcpToken, setMcpToken] = useState(() => `ph_mcp_${generateRandomHex(18)}`);
+  const [localMcpToken, setLocalMcpToken] = useState(() => `ph_mcp_${generateRandomHex(18)}`);
   const [format, setFormat] = useState<'token' | 'json'>('token');
   const [copied, setCopied] = useState<string | null>(null);
+
+  const mcpToken = controlledMcpToken !== undefined ? controlledMcpToken : localMcpToken;
+  const setMcpToken = (next: string) => {
+    if (onMcpTokenChange) {
+      onMcpTokenChange(next);
+    } else {
+      setLocalMcpToken(next);
+    }
+  };
 
   const compactPayload = useMemo(() => {
     const trimmedUrl = hostUrl.trim();
@@ -110,7 +123,7 @@ export default function CompactConfigBuilder({
             type="url"
             value={hostUrl}
             onChange={(e) => setHostUrl(e.target.value)}
-            placeholder="https://applh.com/api.php"
+            placeholder="https://applh.com"
             className="w-full h-9 px-3 font-mono text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
           />
         </div>
@@ -186,8 +199,10 @@ export default function CompactConfigBuilder({
 
         <p className="text-xs text-slate-500 leading-relaxed">
           Add one secret named <span className="font-mono text-slate-800">PAPIHOST_CONFIG</span> in
-          Google AI Studio Secrets and paste the value above. Uses the API Key and HMAC Secret from
-          the panel above (generated in browser memory only—never saved to disk).
+          Google AI Studio Secrets and paste the value above (plus optional{' '}
+          <span className="font-mono text-slate-800">PAPIHOST_MCP_TOKEN</span> for the Direct PHP{' '}
+          <span className="font-mono">/mcp</span> tester). Synced with the API Key, HMAC Secret, and
+          MCP Token generated above.
         </p>
       </div>
     </section>

@@ -59,7 +59,8 @@ export default function OverviewPanel({
             Deploy the bundled <span className="font-mono text-slate-800">php-src</span> agent to
             any shared host, register its HTTPS endpoint here, and let AI agents or Google AI
             Studio manage files, releases, databases, outbound emails, members, and isolated SQLite
-            + ZIP virtual workspaces through <span className="font-mono text-slate-800">/api/mcp</span>.
+            + ZIP virtual workspaces through <span className="font-mono text-slate-800">/mcp</span>{' '}
+            or <span className="font-mono text-slate-800">/api/mcp</span>.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -107,10 +108,10 @@ export default function OverviewPanel({
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="text-xs font-medium text-slate-500">MCP Tools Exposed</div>
           <div className="mt-2 font-mono tabular-nums text-2xl font-semibold text-slate-900">
-            36
+            36 / 45
           </div>
           <div className="mt-1 text-xs text-slate-500">
-            JSON-RPC 2.0 at /api/mcp
+            36 proxy (/api/mcp) · 45 native (/mcp)
           </div>
         </div>
 
@@ -213,9 +214,11 @@ export default function OverviewPanel({
               Connect target endpoint securely
             </h2>
             <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
-              Add your server&apos;s <span className="font-mono text-xs">api.php</span> URL and
-              credentials. PapiHost encrypts secrets at rest and signs every outbound request with
-              HMAC-SHA256 and replay nonces.
+              Add your server&apos;s HTTPS URL (e.g.{' '}
+              <span className="font-mono text-xs">https://applh.com</span> or{' '}
+              <span className="font-mono text-xs">/api.php</span>) and credentials. PapiHost
+              encrypts secrets at rest and signs every outbound request with HMAC-SHA256 and replay
+              nonces.
             </p>
           </div>
           <button
@@ -317,14 +320,24 @@ export default function OverviewPanel({
                         </span>
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onSelectHostAndNavigate(host.id, 'files')}
-                          className="text-xs font-medium text-blue-700 hover:text-blue-800 inline-flex items-center gap-1"
-                        >
-                          <FolderCode className="w-3.5 h-3.5" />
-                          <span>Files</span>
-                        </button>
+                        <div className="inline-flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => onSelectHostAndNavigate(host.id, 'mcp')}
+                            className="text-xs font-medium text-slate-600 hover:text-slate-900 inline-flex items-center gap-1"
+                          >
+                            <Plug className="w-3.5 h-3.5" />
+                            <span>MCP</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onSelectHostAndNavigate(host.id, 'files')}
+                            className="text-xs font-medium text-blue-700 hover:text-blue-800 inline-flex items-center gap-1"
+                          >
+                            <FolderCode className="w-3.5 h-3.5" />
+                            <span>Files</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}

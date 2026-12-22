@@ -148,6 +148,7 @@ export function getAuthStatus(): {
   mode: 'env' | 'claimed' | 'bootstrap_required';
   envPasscodeActive: boolean;
   envMcpTokenConfigured: boolean;
+  directEnvMcpTokenConfigured: boolean;
   compactConfigStatus: 'not_set' | 'valid' | 'invalid';
   compactConfigFormat?: 'phcfg' | 'json' | 'base64';
   compactConfigError?: string;
@@ -160,8 +161,10 @@ export function getAuthStatus(): {
     hosts: envHosts,
     compactDiagnostic,
   } = resolvePapiHostEnv();
+  const directEnvMcpTokenConfigured = (process.env.PAPIHOST_MCP_TOKEN || '').trim().length > 0;
   const base = {
     envMcpTokenConfigured: envMcp.length > 0,
+    directEnvMcpTokenConfigured,
     compactConfigStatus: compactDiagnostic.status,
     compactConfigFormat: compactDiagnostic.format,
     compactConfigError: compactDiagnostic.error,

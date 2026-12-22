@@ -99,9 +99,9 @@ export default function AuthGate({ authStatus, onAuthenticated }: AuthGateProps)
               </h1>
               <p className="mt-4 text-base text-slate-600 leading-relaxed max-w-xl">
                 Upload the bundled <code className="font-mono text-sm text-slate-800">php-src</code>{' '}
-                agent to any cPanel, Plesk, OVH, or Hostinger server, then manage files, atomic
-                deployments, PDO databases, and logs from this console or directly from AI agents
-                and Google AI Studio.
+                agent to any IONOS, cPanel, Plesk, OVH, or Hostinger server, then manage files,
+                atomic deployments, PDO databases, and logs from this console or directly from AI
+                agents and Google AI Studio.
               </p>
             </div>
 
@@ -126,8 +126,8 @@ export default function AuthGate({ authStatus, onAuthenticated }: AuthGateProps)
                 <Terminal className="w-4 h-4 text-blue-600 mb-2.5" />
                 <h2 className="text-sm font-semibold text-slate-900">Built-in MCP server</h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                  Exposes 13 tools and agent prompts at <span className="font-mono">/api/mcp</span>{' '}
-                  for AI agents and Google AI Studio.
+                  Exposes 36 proxy tools at <span className="font-mono">/api/mcp</span> and 45
+                  native PHP tools at <span className="font-mono">/mcp</span> for AI agents.
                 </p>
               </div>
             </div>

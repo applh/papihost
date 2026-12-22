@@ -6,6 +6,7 @@ import {
   type DecryptedHostCredentials,
 } from './hosts';
 import { validateOutboundTargetUrl } from './security';
+import { buildPhpApiActionUrl } from '@/lib/papihostUrls';
 
 export const ALLOWED_PHP_ACTIONS = new Set([
   'health',
@@ -116,14 +117,6 @@ export function buildSignedHeaders(
   };
 }
 
-function buildActionUrl(endpointUrl: string, action: string): string {
-  const parsed = new URL(endpointUrl);
-  if (!parsed.pathname.endsWith('.php') && !parsed.pathname.includes('/api/')) {
-    parsed.pathname = `${parsed.pathname.replace(/\/+$/, '')}/api.php`;
-  }
-  parsed.searchParams.set('action', action);
-  return parsed.toString();
-}
 
 export async function callPhpAgentByCredentials(
   creds: DecryptedHostCredentials,
@@ -139,7 +132,7 @@ export async function callPhpAgentByCredentials(
     throw new Error(`Host "${creds.name}" is marked read-only in PapiHost.`);
   }
 
-  const targetUrl = buildActionUrl(creds.endpointUrl, action);
+  const targetUrl = buildPhpApiActionUrl(creds.endpointUrl, action);
   await validateOutboundTargetUrl(targetUrl);
 
   const method = 'POST';
@@ -180,7 +173,7 @@ export async function callPhpAgentByCredentials(
       parsed = JSON.parse(text);
     } catch {
       throw new Error(
-        `PHP endpoint returned non-JSON response (HTTP ${res.status}). Verify api.php is uploaded and PHP 8.1+ is active.`
+        `PHP endpoint returned non-JSON response (HTTP ${res.status}). Verify public/index.php and .htaccess are uploaded and PHP 8.1+ is active.`
       );
     }
 

@@ -3,13 +3,18 @@
 import React, { useMemo, useState, useSyncExternalStore } from 'react';
 import {
   Check,
+  CheckCircle2,
   Copy,
   KeyRound,
   Play,
   Plus,
+  ShieldCheck,
   Terminal,
   Trash2,
+  XCircle,
 } from 'lucide-react';
+import { deriveDirectMcpUrl } from '@/lib/papihostUrls';
+import type { DirectMcpProbeSummary } from '@/lib/server/directMcpProbe';
 import type { HostItem, McpTokenItem } from './types';
 import { formatShortTime } from './types';
 
@@ -22,43 +27,180 @@ interface McpTokenDraft {
 interface McpAgentsPanelProps {
   token: string;
   hosts: HostItem[];
+  activeHost: HostItem | null;
   mcpTokens: McpTokenItem[];
   envMcpActive: boolean;
+  directEnvMcpConfigured: boolean;
+  directEnvMcpSource: 'PAPIHOST_MCP_TOKEN' | 'PAPIHOST_CONFIG.mcp' | null;
   initialTokenDraft?: McpTokenDraft | null;
   onClearTokenDraft?: () => void;
   onRefreshTokens: () => Promise<void>;
+  onRefreshActivity?: () => Promise<void>;
 }
 
-const MCP_METHODS = [
-  { id: 'initialize', label: 'initialize', params: '{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"papihost-inspector","version":"1.1.0"}}' },
-  { id: 'tools/list', label: 'tools/list', params: '{}' },
-  { id: 'resources/list', label: 'resources/list', params: '{}' },
-  { id: 'prompts/list', label: 'prompts/list', params: '{}' },
-  { id: 'tools/call', label: 'tools/call (papihost_list_hosts)', params: '{"name":"papihost_list_hosts","arguments":{}}' },
-  { id: 'tools/call:php_src', label: 'tools/call (papihost_get_php_src)', params: '{"name":"papihost_get_php_src","arguments":{}}' },
-  { id: 'tools/call:health', label: 'tools/call (papihost_host_health)', params: '{"name":"papihost_host_health","arguments":{}}' },
-  { id: 'tools/call:zip_upgrade', label: 'tools/call (papihost_upgrade_project_zip · dry_run)', params: '{"name":"papihost_upgrade_project_zip","arguments":{"version":"v2.0.0","mode":"replace","strip_root":true,"preserve_paths":["uploads",".well-known"],"maintenance_mode":true,"dry_run":true,"zip_base64":"<BASE64_ZIP>"}}' },
-  { id: 'tools/call:zip_url', label: 'tools/call (papihost_upgrade_project_from_url · dry_run)', params: '{"name":"papihost_upgrade_project_from_url","arguments":{"url":"https://github.com/owner/repo/archive/refs/tags/v2.0.0.zip","version":"v2.0.0","mode":"replace","strip_root":true,"maintenance_mode":true,"dry_run":true}}' },
-  { id: 'tools/call:zip_stage', label: 'tools/call (papihost_stage_zip_chunk)', params: '{"name":"papihost_stage_zip_chunk","arguments":{"chunk_index":0,"total_chunks":1,"chunk_base64":"<BASE64_CHUNK>"}}' },
-  { id: 'tools/call:releases', label: 'tools/call (papihost_list_releases)', params: '{"name":"papihost_list_releases","arguments":{"limit":20}}' },
-  { id: 'tools/call:agent_upgrade', label: 'tools/call (papihost_upgrade_agent · dry_run)', params: '{"name":"papihost_upgrade_agent","arguments":{"dry_run":true}}' },
-  { id: 'tools/call:email_logs', label: 'tools/call (papihost_list_email_logs)', params: '{"name":"papihost_list_email_logs","arguments":{"limit":20}}' },
-  { id: 'tools/call:send_email', label: 'tools/call (papihost_send_email)', params: '{"name":"papihost_send_email","arguments":{"to":"member@example.com","subject":"Hello from PapiHost MCP","text":"Sent via signed PHP host agent."}}' },
-  { id: 'tools/call:members_list', label: 'tools/call (papihost_list_members)', params: '{"name":"papihost_list_members","arguments":{}}' },
-  { id: 'tools/call:members_create', label: 'tools/call (papihost_create_member)', params: '{"name":"papihost_create_member","arguments":{"name":"Ada Lovelace","email":"ada@example.com","quota_mb":25}}' },
-  { id: 'tools/call:ws_status', label: 'tools/call (papihost_workspace_status)', params: '{"name":"papihost_workspace_status","arguments":{"member_id":"ada-dev"}}' },
-  { id: 'tools/call:ws_db', label: 'tools/call (papihost_workspace_db_query)', params: '{"name":"papihost_workspace_db_query","arguments":{"member_id":"ada-dev","db_name":"main","mode":"tables"}}' },
-  { id: 'tools/call:ws_vfs', label: 'tools/call (papihost_workspace_vfs_list)', params: '{"name":"papihost_workspace_vfs_list","arguments":{"member_id":"ada-dev"}}' },
-] as const;
+interface PresetItem {
+  id: string;
+  label: string;
+  method: string;
+  params: string;
+  modes: Array<'direct-php' | 'control-plane'>;
+}
+
+function buildPresets(defaultHostId: string): PresetItem[] {
+  const hostArg = defaultHostId ? `"host_id":"${defaultHostId}"` : '';
+  const withHost = (extra = '') =>
+    extra ? `{${hostArg ? `${hostArg},` : ''}${extra}}` : `{${hostArg}}`;
+
+  return [
+    {
+      id: 'initialize',
+      label: 'initialize',
+      method: 'initialize',
+      params:
+        '{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"papihost-inspector","version":"1.2.0"}}',
+      modes: ['direct-php', 'control-plane'],
+    },
+    {
+      id: 'ping',
+      label: 'ping',
+      method: 'ping',
+      params: '{}',
+      modes: ['direct-php', 'control-plane'],
+    },
+    {
+      id: 'tools/list',
+      label: 'tools/list',
+      method: 'tools/list',
+      params: '{}',
+      modes: ['direct-php', 'control-plane'],
+    },
+    {
+      id: 'prompts/list',
+      label: 'prompts/list',
+      method: 'prompts/list',
+      params: '{}',
+      modes: ['direct-php', 'control-plane'],
+    },
+    {
+      id: 'resources/list',
+      label: 'resources/list',
+      method: 'resources/list',
+      params: '{}',
+      modes: ['control-plane'],
+    },
+    {
+      id: 'tools/call:whoami',
+      label: 'tools/call (papihost_whoami)',
+      method: 'tools/call',
+      params: '{"name":"papihost_whoami","arguments":{}}',
+      modes: ['direct-php'],
+    },
+    {
+      id: 'tools/call:health_direct',
+      label: 'tools/call (papihost_host_health)',
+      method: 'tools/call',
+      params: '{"name":"papihost_host_health","arguments":{}}',
+      modes: ['direct-php'],
+    },
+    {
+      id: 'tools/call:files_direct',
+      label: 'tools/call (papihost_list_files)',
+      method: 'tools/call',
+      params: '{"name":"papihost_list_files","arguments":{"path":""}}',
+      modes: ['direct-php'],
+    },
+    {
+      id: 'tools/call:db_tables_direct',
+      label: 'tools/call (papihost_db_tables)',
+      method: 'tools/call',
+      params: '{"name":"papihost_db_tables","arguments":{}}',
+      modes: ['direct-php'],
+    },
+    {
+      id: 'tools/call:email_policy_direct',
+      label: 'tools/call (papihost_email_policy)',
+      method: 'tools/call',
+      params: '{"name":"papihost_email_policy","arguments":{}}',
+      modes: ['direct-php'],
+    },
+    {
+      id: 'tools/call:php_tokens_direct',
+      label: 'tools/call (papihost_list_php_tokens)',
+      method: 'tools/call',
+      params: '{"name":"papihost_list_php_tokens","arguments":{}}',
+      modes: ['direct-php'],
+    },
+    {
+      id: 'tools/call:members_direct',
+      label: 'tools/call (papihost_list_members)',
+      method: 'tools/call',
+      params: '{"name":"papihost_list_members","arguments":{}}',
+      modes: ['direct-php'],
+    },
+    {
+      id: 'tools/call:releases_direct',
+      label: 'tools/call (papihost_list_releases)',
+      method: 'tools/call',
+      params: '{"name":"papihost_list_releases","arguments":{"limit":20}}',
+      modes: ['direct-php'],
+    },
+    {
+      id: 'tools/call:list_hosts',
+      label: 'tools/call (papihost_list_hosts)',
+      method: 'tools/call',
+      params: '{"name":"papihost_list_hosts","arguments":{}}',
+      modes: ['control-plane'],
+    },
+    {
+      id: 'tools/call:php_src',
+      label: 'tools/call (papihost_get_php_src)',
+      method: 'tools/call',
+      params: '{"name":"papihost_get_php_src","arguments":{}}',
+      modes: ['control-plane'],
+    },
+    {
+      id: 'tools/call:health_proxy',
+      label: 'tools/call (papihost_host_health)',
+      method: 'tools/call',
+      params: `{"name":"papihost_host_health","arguments":${withHost()}}`,
+      modes: ['control-plane'],
+    },
+    {
+      id: 'tools/call:agent_upgrade',
+      label: 'tools/call (papihost_upgrade_agent · dry_run)',
+      method: 'tools/call',
+      params: `{"name":"papihost_upgrade_agent","arguments":${withHost('"dry_run":true')}}`,
+      modes: ['control-plane'],
+    },
+    {
+      id: 'tools/call:members_proxy',
+      label: 'tools/call (papihost_list_members)',
+      method: 'tools/call',
+      params: `{"name":"papihost_list_members","arguments":${withHost()}}`,
+      modes: ['control-plane'],
+    },
+    {
+      id: 'tools/call:ws_status',
+      label: 'tools/call (papihost_workspace_status)',
+      method: 'tools/call',
+      params: `{"name":"papihost_workspace_status","arguments":${withHost('"member_id":"ada-dev"')}}`,
+      modes: ['control-plane'],
+    },
+  ];
+}
 
 export default function McpAgentsPanel({
   token,
   hosts,
+  activeHost,
   mcpTokens,
   envMcpActive,
+  directEnvMcpConfigured,
+  directEnvMcpSource,
   initialTokenDraft,
   onClearTokenDraft,
   onRefreshTokens,
+  onRefreshActivity,
 }: McpAgentsPanelProps) {
   const [endpointMode, setEndpointMode] = useState<'direct-php' | 'control-plane'>(
     hosts.length > 0 ? 'direct-php' : 'control-plane'
@@ -73,16 +215,30 @@ export default function McpAgentsPanel({
     initialTokenDraft ? 'member' : 'admin'
   );
   const [scopeHostId, setScopeHostId] = useState<string>(
-    initialTokenDraft?.hostId || hosts[0]?.id || ''
+    initialTokenDraft?.hostId || activeHost?.id || hosts[0]?.id || ''
   );
   const [scopeMemberId, setScopeMemberId] = useState<string>(initialTokenDraft?.memberId || '');
   const [scopeAllowEmail, setScopeAllowEmail] = useState<boolean>(false);
   const [creatingToken, setCreatingToken] = useState(false);
   const [newlyCreatedToken, setNewlyCreatedToken] = useState<string | null>(null);
   const [tokenError, setTokenError] = useState<string | null>(null);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const effectiveScopeHostId = scopeHostId || hosts[0]?.id || '';
+  const effectiveScopeHostId = scopeHostId || activeHost?.id || hosts[0]?.id || '';
+  const targetHost = activeHost || hosts.find((h) => h.id === effectiveScopeHostId) || hosts[0] || null;
+
+  // Direct PHP /mcp Live Conformance Probe state
+  const [probeUrlOverride, setProbeUrlOverride] = useState<string>('');
+  const [directTokenSource, setDirectTokenSource] = useState<'env' | 'custom'>(
+    directEnvMcpConfigured || envMcpActive ? 'env' : 'custom'
+  );
+  const [customDirectToken, setCustomDirectToken] = useState<string>('');
+  const [includeHealthCheck, setIncludeHealthCheck] = useState<boolean>(true);
+  const [runningProbe, setRunningProbe] = useState<boolean>(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const [probeTokenOrigin, setProbeTokenOrigin] = useState<string | null>(null);
+  const [probeSummary, setProbeSummary] = useState<DirectMcpProbeSummary | null>(null);
 
   // Live MCP Inspector state
   const [selectedPreset, setSelectedPreset] = useState<string>('tools/list');
@@ -92,6 +248,7 @@ export default function McpAgentsPanel({
   const [rpcOutput, setRpcOutput] = useState<{
     status: number;
     durationMs: number;
+    targetLabel: string;
     body: string;
   } | null>(null);
 
@@ -102,18 +259,14 @@ export default function McpAgentsPanel({
   );
 
   const directPhpMcpUrl = useMemo(() => {
-    const primaryHost = hosts.find((h) => h.id === effectiveScopeHostId) || hosts[0];
-    if (!primaryHost?.endpointUrl) {
+    if (probeUrlOverride.trim()) {
+      return deriveDirectMcpUrl(probeUrlOverride.trim());
+    }
+    if (!targetHost?.endpointUrl) {
       return 'https://applh.com/mcp';
     }
-    try {
-      const parsed = new URL(primaryHost.endpointUrl);
-      const cleanPath = parsed.pathname.replace(/\/api\.php$/i, '').replace(/\/+$/, '');
-      return `${parsed.origin}${cleanPath}/mcp`;
-    } catch {
-      return 'https://applh.com/mcp';
-    }
-  }, [hosts, effectiveScopeHostId]);
+    return deriveDirectMcpUrl(targetHost.endpointUrl);
+  }, [targetHost, probeUrlOverride]);
 
   const controlPlaneMcpUrl = `${origin}/api/mcp`;
   const mcpUrl = endpointMode === 'direct-php' ? directPhpMcpUrl : controlPlaneMcpUrl;
@@ -122,8 +275,17 @@ export default function McpAgentsPanel({
       ? '<YOUR_PHP_HOST_MCP_TOKEN>'
       : newlyCreatedToken || '<YOUR_MCP_BEARER_TOKEN>';
 
+  const presets = useMemo(() => {
+    const all = buildPresets(targetHost?.id || '');
+    return all.filter((p) => p.modes.includes(endpointMode));
+  }, [endpointMode, targetHost]);
+
   const snippets = useMemo(() => {
-    const firstHostId = hosts[0]?.id || 'host_xxxxxxxxxxxx';
+    const firstHostId = targetHost?.id || 'host_xxxxxxxxxxxx';
+    const exampleArgs =
+      endpointMode === 'direct-php'
+        ? `// Example: check live PHP host health on ${mcpUrl}\n// await callPapiHostTool("papihost_host_health", {});\n// Example: write a file into a member's ZIP virtual filesystem\n// await callPapiHostTool("papihost_workspace_vfs_write", {\n//   member_id: "ada-dev",\n//   path: "notes/hello.md",\n//   content: "# Hello from Direct PHP MCP"\n// });`
+        : `// Example: write a file into a member's ZIP virtual filesystem via /api/mcp\n// await callPapiHostTool("papihost_workspace_vfs_write", {\n//   host_id: "${firstHostId}",\n//   member_id: "ada-dev",\n//   path: "notes/hello.md",\n//   content: "# Hello from MCP"\n// });`;
 
     return {
       aistudio: `// Connect from Google AI Studio Build or a Gemini TypeScript agent
@@ -137,6 +299,8 @@ export async function callPapiHostTool(toolName: string, args: Record<string, un
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      "Accept": "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-03-26",
       "Authorization": \`Bearer \${MCP_TOKEN}\`,
     },
     body: JSON.stringify({
@@ -149,13 +313,7 @@ export async function callPapiHostTool(toolName: string, args: Record<string, un
   return res.json();
 }
 
-// Example: write a file into a member's ZIP virtual filesystem
-// await callPapiHostTool("papihost_workspace_vfs_write", {
-//   host_id: "${firstHostId}",
-//   member_id: "ada-dev",
-//   path: "notes/hello.md",
-//   content: "# Hello from MCP"
-// });`,
+${exampleArgs}`,
 
       'mcp-json': JSON.stringify(
         {
@@ -191,6 +349,8 @@ ${JSON.stringify(
 
       curl: `curl -X POST "${mcpUrl}" \\
   -H "Content-Type: application/json" \\
+  -H "Accept: application/json, text/event-stream" \\
+  -H "MCP-Protocol-Version: 2025-03-26" \\
   -H "Authorization: Bearer ${displayToken}" \\
   -d '{
     "jsonrpc": "2.0",
@@ -199,12 +359,65 @@ ${JSON.stringify(
     "params": {}
   }'`,
     };
-  }, [mcpUrl, displayToken, hosts]);
+  }, [mcpUrl, displayToken, targetHost, endpointMode]);
 
   async function copyText(id: string, value: string) {
     await navigator.clipboard.writeText(value);
     setCopiedKey(id);
     setTimeout(() => setCopiedKey(null), 1800);
+  }
+
+  function handleModeSwitch(mode: 'direct-php' | 'control-plane') {
+    setEndpointMode(mode);
+    setSelectedPreset('tools/list');
+    setRpcMethod('tools/list');
+    setRpcParams('{}');
+    setRpcOutput(null);
+  }
+
+  async function handleRunDirectProbe() {
+    setRunningProbe(true);
+    setProbeError(null);
+    setProbeSummary(null);
+    setProbeTokenOrigin(null);
+    try {
+      const payload: Record<string, unknown> = {
+        mode: 'probe',
+        tokenSource: directTokenSource,
+        includeHealthCall: includeHealthCheck,
+      };
+      if (probeUrlOverride.trim()) {
+        payload.mcpUrl = probeUrlOverride.trim();
+      } else if (targetHost?.id) {
+        payload.hostId = targetHost.id;
+      } else {
+        payload.mcpUrl = directPhpMcpUrl;
+      }
+      if (directTokenSource === 'custom') {
+        payload.customToken = customDirectToken.trim();
+      }
+
+      const res = await fetch('/api/mcp/direct', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setProbeError(data.error || `Probe failed (HTTP ${res.status}).`);
+        return;
+      }
+      setProbeSummary(data.summary as DirectMcpProbeSummary);
+      setProbeTokenOrigin(data.tokenOrigin || null);
+      void onRefreshActivity?.();
+    } catch {
+      setProbeError('Network error while running direct PHP /mcp conformance test.');
+    } finally {
+      setRunningProbe(false);
+    }
   }
 
   async function handleCreateToken(e: React.FormEvent) {
@@ -255,18 +468,29 @@ ${JSON.stringify(
   }
 
   async function handleRevokeToken(id: string) {
-    await fetch(`/api/mcp-tokens?id=${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    await onRefreshTokens();
+    setTokenError(null);
+    try {
+      const res = await fetch(`/api/mcp-tokens?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        setTokenError(data.error || `Failed to revoke token (${res.status}).`);
+        return;
+      }
+      setConfirmRevokeId(null);
+      await onRefreshTokens();
+    } catch {
+      setTokenError('Network error while revoking token.');
+    }
   }
 
   function handlePresetChange(presetId: string) {
     setSelectedPreset(presetId);
-    const found = MCP_METHODS.find((m) => m.id === presetId);
+    const found = presets.find((m) => m.id === presetId);
     if (!found) return;
-    setRpcMethod(presetId.startsWith('tools/call') ? 'tools/call' : presetId);
+    setRpcMethod(found.method);
     setRpcParams(found.params);
   }
 
@@ -279,18 +503,75 @@ ${JSON.stringify(
         parsedParams = JSON.parse(rpcParams);
       }
 
+      const rpcBody = {
+        jsonrpc: '2.0',
+        id: Date.now(),
+        method: rpcMethod.trim(),
+        params: parsedParams,
+      };
+
+      if (endpointMode === 'direct-php') {
+        const directPayload: Record<string, unknown> = {
+          mode: 'rpc',
+          tokenSource: directTokenSource,
+          rpcBody,
+        };
+        if (probeUrlOverride.trim()) {
+          directPayload.mcpUrl = probeUrlOverride.trim();
+        } else if (targetHost?.id) {
+          directPayload.hostId = targetHost.id;
+        } else {
+          directPayload.mcpUrl = directPhpMcpUrl;
+        }
+        if (directTokenSource === 'custom') {
+          directPayload.customToken = customDirectToken.trim();
+        }
+
+        const res = await fetch('/api/mcp/direct', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(directPayload),
+        });
+        const data = await res.json();
+        const durationMs = Math.round(performance.now() - started);
+
+        if (!res.ok || !data.ok) {
+          setRpcOutput({
+            status: res.status,
+            durationMs,
+            targetLabel: directPhpMcpUrl,
+            body: JSON.stringify({ error: data.error || 'Direct PHP /mcp call failed.' }, null, 2),
+          });
+          return;
+        }
+
+        const result = data.result;
+        setRpcOutput({
+          status: result.httpStatus,
+          durationMs: result.latencyMs ?? durationMs,
+          targetLabel: `${result.mcpUrl} (${data.tokenOrigin || directTokenSource})`,
+          body:
+            result.response !== null && result.response !== undefined
+              ? JSON.stringify(result.response, null, 2)
+              : result.rawPreview || result.error || 'Empty response',
+        });
+        void onRefreshActivity?.();
+        return;
+      }
+
+      // Control Plane Proxy (/api/mcp)
       const res = await fetch('/api/mcp', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'MCP-Protocol-Version': '2025-03-26',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: Date.now(),
-          method: rpcMethod,
-          params: parsedParams,
-        }),
+        body: JSON.stringify(rpcBody),
       });
       const durationMs = Math.round(performance.now() - started);
       const text = await res.text();
@@ -300,12 +581,18 @@ ${JSON.stringify(
       } catch {
         // Leave raw text
       }
-      setRpcOutput({ status: res.status, durationMs, body: formatted });
+      setRpcOutput({
+        status: res.status,
+        durationMs,
+        targetLabel: '/api/mcp (console session)',
+        body: formatted,
+      });
     } catch (err) {
       setRpcOutput({
         status: 0,
         durationMs: Math.round(performance.now() - started),
-        body: err instanceof Error ? err.message : 'Failed to parse JSON or reach /api/mcp.',
+        targetLabel: endpointMode === 'direct-php' ? directPhpMcpUrl : '/api/mcp',
+        body: err instanceof Error ? err.message : 'Failed to parse JSON or execute MCP request.',
       });
     } finally {
       setRunningRpc(false);
@@ -316,6 +603,8 @@ ${JSON.stringify(
     return hosts.find((h) => h.id === hostId)?.name || hostId;
   }
 
+  const hasAnyEnvDirectToken = directEnvMcpConfigured || envMcpActive;
+
   return (
     <div className="space-y-6">
       <div>
@@ -323,7 +612,7 @@ ${JSON.stringify(
           MCP Server &amp; AI Agent Connections
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Streamable HTTP Model Context Protocol server (<span className="font-mono text-xs">2025-03-26</span>) with admin and per-member workspace token scoping.
+          Streamable HTTP Model Context Protocol server (<span className="font-mono text-xs">2025-03-26</span>) with live direct PHP <span className="font-mono text-xs">/mcp</span> verification and per-member workspace token scoping.
         </p>
       </div>
 
@@ -333,7 +622,7 @@ ${JSON.stringify(
           <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg self-start">
             <button
               type="button"
-              onClick={() => setEndpointMode('direct-php')}
+              onClick={() => handleModeSwitch('direct-php')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 endpointMode === 'direct-php'
                   ? 'bg-white text-slate-900 shadow-sm'
@@ -344,7 +633,7 @@ ${JSON.stringify(
             </button>
             <button
               type="button"
-              onClick={() => setEndpointMode('control-plane')}
+              onClick={() => handleModeSwitch('control-plane')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 endpointMode === 'control-plane'
                   ? 'bg-white text-slate-900 shadow-sm'
@@ -371,15 +660,230 @@ ${JSON.stringify(
         <div className="min-w-0">
           <div className="text-xs font-medium text-slate-500">
             {endpointMode === 'direct-php'
-              ? 'Direct PHP Shared Host MCP Endpoint (Streamable HTTP · Zero Proxy)'
+              ? `Direct PHP Shared Host MCP Endpoint${targetHost ? ` · Active Host: ${targetHost.name}` : ''}`
               : 'Control Plane Multi-Host MCP Endpoint (Streamable HTTP)'}
           </div>
           <div className="mt-1 font-mono text-sm text-slate-900 truncate">{mcpUrl}</div>
           <div className="mt-1 text-xs text-slate-500">
             {endpointMode === 'direct-php'
-              ? '39 native PHP tools (files, ZIP & URL releases, DB, emails, members, SQLite & ZIP workspaces) · Auth via config/config.php mcp.token or PAPIHOST_MCP_TOKEN env var · No-rewrite fallback: /index.php?__route=mcp'
+              ? '45 native PHP tools (files, ZIP & URL releases, DB, emails, members, tokens, SQLite & ZIP workspaces) · Routed by minimal public/index.php + .htaccess · Fallback: /index.php?__route=mcp'
               : '36 tools across registered hosts · 6 agent prompts · Admin & member-scoped Bearer tokens'}
           </div>
+        </div>
+      </section>
+
+      {/* Direct PHP /mcp Live Conformance Tester */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-900">
+                Direct PHP /mcp Live Conformance Test
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Runs the full MCP Streamable HTTP <span className="font-mono">2025-03-26</span> handshake, SSE 405 negotiation, tools/prompts discovery, identity check, and session cleanup server-side.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={runningProbe}
+            onClick={() => void handleRunDirectProbe()}
+            className="h-9 px-4 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start"
+          >
+            <Play className="w-3.5 h-3.5" />
+            <span>{runningProbe ? 'Testing /mcp...' : 'Run Conformance Test'}</span>
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+            <div className="md:col-span-5">
+              <label
+                htmlFor="direct-mcp-url-override"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Target /mcp URL (optional override)
+              </label>
+              <input
+                id="direct-mcp-url-override"
+                type="url"
+                value={probeUrlOverride}
+                onChange={(e) => setProbeUrlOverride(e.target.value)}
+                placeholder={targetHost ? deriveDirectMcpUrl(targetHost.endpointUrl) : 'https://applh.com/mcp'}
+                className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+            </div>
+
+            <div className="md:col-span-4">
+              <label
+                htmlFor="direct-mcp-token-source"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Authentication Source
+              </label>
+              <select
+                id="direct-mcp-token-source"
+                value={directTokenSource}
+                onChange={(e) => setDirectTokenSource(e.target.value as 'env' | 'custom')}
+                className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              >
+                <option value="env" disabled={!hasAnyEnvDirectToken}>
+                  {directEnvMcpConfigured
+                    ? 'Server Secret (PAPIHOST_MCP_TOKEN)'
+                    : envMcpActive
+                      ? 'Server Secret (PAPIHOST_CONFIG.mcp)'
+                      : 'Server Secret (not configured)'}
+                </option>
+                <option value="custom">Custom Bearer Token</option>
+              </select>
+            </div>
+
+            <div className="md:col-span-3 flex flex-col justify-end">
+              <label className="inline-flex items-center gap-2 h-9 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeHealthCheck}
+                  onChange={(e) => setIncludeHealthCheck(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+                />
+                <span>Include host health call</span>
+              </label>
+            </div>
+          </div>
+
+          {directTokenSource === 'custom' ? (
+            <div>
+              <label
+                htmlFor="direct-mcp-custom-token"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Custom PHP Host Bearer Token (sent server-side only, never stored)
+              </label>
+              <input
+                id="direct-mcp-custom-token"
+                type="password"
+                value={customDirectToken}
+                onChange={(e) => setCustomDirectToken(e.target.value)}
+                placeholder="ph_mcp_... or ph_pmcp_..."
+                className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+            </div>
+          ) : (
+            <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Using server-side secret{' '}
+                <span className="font-mono font-medium text-slate-900">
+                  {directEnvMcpSource || (directEnvMcpConfigured ? 'PAPIHOST_MCP_TOKEN' : 'PAPIHOST_CONFIG.mcp')}
+                </span>{' '}
+                for both the conformance suite and Direct PHP JSON-RPC Inspector calls.
+              </span>
+              <span className="font-mono text-green-700 font-medium">Loaded on server</span>
+            </div>
+          )}
+
+          {probeError && (
+            <div
+              role="alert"
+              className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5"
+            >
+              {probeError}
+            </div>
+          )}
+
+          {probeSummary && (
+            <div className="space-y-4 pt-1">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <div className="text-slate-500">Checks Passed</div>
+                  <div
+                    className={`mt-1 font-mono tabular-nums text-base font-semibold ${
+                      probeSummary.allPassed ? 'text-green-700' : 'text-red-700'
+                    }`}
+                  >
+                    {probeSummary.passedCount} / {probeSummary.totalCount}
+                  </div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <div className="text-slate-500">Protocol</div>
+                  <div className="mt-1 font-mono text-sm font-medium text-slate-900">
+                    {probeSummary.protocolVersion}
+                  </div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <div className="text-slate-500">Detected Tier</div>
+                  <div className="mt-1 font-mono text-sm font-medium text-slate-900 truncate">
+                    {probeSummary.tier || '—'}
+                  </div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <div className="text-slate-500">Tools / Prompts</div>
+                  <div className="mt-1 font-mono tabular-nums text-sm font-medium text-slate-900">
+                    {probeSummary.toolsCount ?? '—'} / {probeSummary.promptsCount ?? '—'}
+                  </div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <div className="text-slate-500">PHP / Total Time</div>
+                  <div className="mt-1 font-mono tabular-nums text-sm font-medium text-slate-900 truncate">
+                    {probeSummary.phpVersion ? `${probeSummary.phpVersion} · ` : ''}
+                    {probeSummary.totalLatencyMs} ms
+                  </div>
+                </div>
+              </div>
+
+              <div className="border border-slate-200 rounded-lg overflow-hidden">
+                <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                  <span className="font-mono truncate">{probeSummary.mcpUrl}</span>
+                  {probeTokenOrigin && (
+                    <span className="font-mono text-slate-500">Auth: {probeTokenOrigin}</span>
+                  )}
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500 bg-slate-50/50">
+                        <th className="py-2 px-4 font-medium">Check</th>
+                        <th className="py-2 px-3 font-medium">Method</th>
+                        <th className="py-2 px-3 font-medium">HTTP</th>
+                        <th className="py-2 px-3 font-medium">Latency</th>
+                        <th className="py-2 px-4 font-medium">Result</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {probeSummary.checks.map((c) => (
+                        <tr key={c.id} className="hover:bg-slate-50/60">
+                          <td className="py-2 px-4 font-medium text-slate-900 whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1.5">
+                              {c.ok ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-green-600 shrink-0" />
+                              ) : (
+                                <XCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                              )}
+                              <span>{c.label}</span>
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 font-mono text-slate-600 whitespace-nowrap">
+                            {c.method}
+                          </td>
+                          <td className="py-2 px-3 font-mono tabular-nums whitespace-nowrap">
+                            <span className={c.ok ? 'text-slate-700' : 'text-red-700 font-medium'}>
+                              {c.httpStatus || 'ERR'}
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                            {c.latencyMs} ms
+                          </td>
+                          <td className="py-2 px-4 text-slate-600">{c.detail}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 
@@ -389,7 +893,9 @@ ${JSON.stringify(
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
             <div className="flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-blue-600" />
-              <h2 className="font-display text-sm font-semibold text-slate-900">MCP Bearer Tokens</h2>
+              <h2 className="font-display text-sm font-semibold text-slate-900">
+                Control Plane MCP Tokens
+              </h2>
             </div>
             <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md">
               <button
@@ -481,7 +987,9 @@ ${JSON.stringify(
                     onChange={(e) => setScopeAllowEmail(e.target.checked)}
                     className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
                   />
-                  <span>Allow <span className="font-mono">papihost_send_email</span> for this member token</span>
+                  <span>
+                    Allow <span className="font-mono">papihost_send_email</span> for this member token
+                  </span>
                 </label>
               </div>
             )}
@@ -514,11 +1022,23 @@ ${JSON.stringify(
           )}
 
           <div className="divide-y divide-slate-100 text-xs">
+            {directEnvMcpConfigured && (
+              <div className="py-2.5 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-medium text-slate-900">
+                    Direct PHP MCP Secret (<span className="font-mono">PAPIHOST_MCP_TOKEN</span>)
+                  </div>
+                  <div className="text-slate-500">Used server-side for Direct PHP /mcp testing</div>
+                </div>
+                <span className="font-mono text-green-700">Active</span>
+              </div>
+            )}
+
             {envMcpActive && (
               <div className="py-2.5 flex items-center justify-between gap-2">
                 <div>
                   <div className="font-medium text-slate-900">
-                    Environment MCP Token (<span className="font-mono">PAPIHOST_CONFIG</span>)
+                    Control Plane Env Token (<span className="font-mono">PAPIHOST_CONFIG</span>)
                   </div>
                   <div className="text-slate-500">Admin scope · Configured via server secrets</div>
                 </div>
@@ -526,7 +1046,7 @@ ${JSON.stringify(
               </div>
             )}
 
-            {mcpTokens.length === 0 && !envMcpActive ? (
+            {mcpTokens.length === 0 && !envMcpActive && !directEnvMcpConfigured ? (
               <div className="py-6 text-center text-slate-500">
                 No MCP tokens issued yet. Create an Admin or Member-scoped token above.
               </div>
@@ -544,14 +1064,33 @@ ${JSON.stringify(
                         : 'Admin scope · All hosts & tools'}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleRevokeToken(t.id)}
-                    title="Revoke token"
-                    className="p-1.5 text-slate-400 hover:text-red-700 rounded"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {confirmRevokeId === t.id ? (
+                    <div className="inline-flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeToken(t.id)}
+                        className="h-7 px-2 bg-red-600 hover:bg-red-700 text-white text-[11px] font-medium rounded"
+                      >
+                        Revoke
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRevokeId(null)}
+                        className="h-7 px-1.5 text-[11px] text-slate-600 hover:text-slate-900"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRevokeId(t.id)}
+                      title="Revoke token"
+                      className="p-1.5 text-slate-400 hover:text-red-700 rounded shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               ))
             )}
@@ -608,13 +1147,15 @@ ${JSON.stringify(
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-blue-600" />
+            <Terminal className="w-4 h-4 text-blue-600 shrink-0" />
             <div>
               <h2 className="font-display text-sm font-semibold text-slate-900">
-                Live MCP JSON-RPC Inspector
+                Live MCP JSON-RPC Inspector ({endpointMode === 'direct-php' ? 'Direct PHP /mcp' : 'Control Plane /api/mcp'})
               </h2>
               <p className="text-xs text-slate-500">
-                Send real authenticated JSON-RPC 2.0 requests directly to <span className="font-mono">/api/mcp</span>.
+                {endpointMode === 'direct-php'
+                  ? `Sends authenticated JSON-RPC 2.0 calls server-side to ${directPhpMcpUrl} using the selected auth source above.`
+                  : 'Sends authenticated JSON-RPC 2.0 requests directly to /api/mcp using your admin session.'}
               </p>
             </div>
           </div>
@@ -641,7 +1182,7 @@ ${JSON.stringify(
                 onChange={(e) => handlePresetChange(e.target.value)}
                 className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
               >
-                {MCP_METHODS.map((m) => (
+                {presets.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.label}
                   </option>
@@ -676,11 +1217,11 @@ ${JSON.stringify(
           </div>
 
           <div className="lg:col-span-7 flex flex-col">
-            <div className="flex items-center justify-between mb-1.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 text-xs">
               <span className="font-medium text-slate-700">Live Response</span>
               {rpcOutput && (
                 <span className="font-mono tabular-nums text-slate-500">
-                  HTTP {rpcOutput.status} · {rpcOutput.durationMs} ms
+                  HTTP {rpcOutput.status} · {rpcOutput.durationMs} ms · {rpcOutput.targetLabel}
                 </span>
               )}
             </div>
@@ -688,7 +1229,9 @@ ${JSON.stringify(
               <code>
                 {rpcOutput
                   ? rpcOutput.body
-                  : 'Click "Execute JSON-RPC" to invoke the live /api/mcp server.'}
+                  : endpointMode === 'direct-php'
+                    ? `Click "Execute JSON-RPC" to invoke ${directPhpMcpUrl} via the server-side Direct MCP proxy.`
+                    : 'Click "Execute JSON-RPC" to invoke the live /api/mcp server.'}
               </code>
             </pre>
           </div>

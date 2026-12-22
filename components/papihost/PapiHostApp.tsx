@@ -78,6 +78,10 @@ export default function PapiHostApp() {
   const [phpSrcTotalBytes, setPhpSrcTotalBytes] = useState<number>(0);
   const [mcpTokens, setMcpTokens] = useState<McpTokenItem[]>([]);
   const [envMcpActive, setEnvMcpActive] = useState<boolean>(false);
+  const [directEnvMcpConfigured, setDirectEnvMcpConfigured] = useState<boolean>(false);
+  const [directEnvMcpSource, setDirectEnvMcpSource] = useState<
+    'PAPIHOST_MCP_TOKEN' | 'PAPIHOST_CONFIG.mcp' | null
+  >(null);
   const [seoStatus, setSeoStatus] = useState<{
     enabled: boolean;
     source: string;
@@ -92,7 +96,13 @@ export default function PapiHostApp() {
     fetch('/api/auth/status')
       .then((res) => res.json())
       .then((data: AuthStatusResponse) => {
-        if (active) setAuthStatus(data);
+        if (active) {
+          setAuthStatus(data);
+          if (data.directEnvMcpTokenConfigured) {
+            setDirectEnvMcpConfigured(true);
+            setDirectEnvMcpSource('PAPIHOST_MCP_TOKEN');
+          }
+        }
       })
       .catch(() => {
         if (active) {
@@ -136,6 +146,10 @@ export default function PapiHostApp() {
     const res = await fetch('/api/mcp-tokens', {
       headers: { Authorization: `Bearer ${sessionToken}` },
     });
+    if (res.status === 401) {
+      setSessionToken(null);
+      return;
+    }
     const data = await res.json();
     if (data.ok) {
       setMcpTokens((data.tokens as McpTokenItem[]) || []);
@@ -155,8 +169,9 @@ export default function PapiHostApp() {
       fetch('/api/php-src', { headers }).then((r) => r.json()),
       fetch('/api/mcp-tokens', { headers }).then((r) => r.json()),
       fetch('/api/seo', { headers }).then((r) => r.json()),
+      fetch('/api/mcp/direct', { headers }).then((r) => r.json()).catch(() => null),
     ])
-      .then(([hostsData, srcData, tokensData, seoData]) => {
+      .then(([hostsData, srcData, tokensData, seoData, directMcpData]) => {
         if (cancelled) return;
         if (hostsData?.unauthorized) {
           setSessionToken(null);
@@ -181,6 +196,10 @@ export default function PapiHostApp() {
         }
         if (seoData?.ok && seoData.seo) {
           setSeoStatus(seoData.seo);
+        }
+        if (directMcpData?.ok) {
+          setDirectEnvMcpConfigured(Boolean(directMcpData.directEnvTokenConfigured));
+          setDirectEnvMcpSource(directMcpData.activeEnvSource ?? null);
         }
       })
       .catch(() => {
@@ -433,6 +452,7 @@ export default function PapiHostApp() {
 
             {activeSection === 'files' && (
               <FilesDeployPanel
+                key={activeHost?.id || 'none'}
                 token={sessionToken}
                 activeHost={activeHost}
                 onNavigate={handleNavigate}
@@ -441,6 +461,7 @@ export default function PapiHostApp() {
 
             {activeSection === 'database' && (
               <DatabaseLogsPanel
+                key={activeHost?.id || 'none'}
                 token={sessionToken}
                 activeHost={activeHost}
                 onNavigate={handleNavigate}
@@ -449,6 +470,7 @@ export default function PapiHostApp() {
 
             {activeSection === 'emails' && (
               <EmailsPanel
+                key={activeHost?.id || 'none'}
                 token={sessionToken}
                 activeHost={activeHost}
                 onNavigate={handleNavigate}
@@ -457,6 +479,7 @@ export default function PapiHostApp() {
 
             {activeSection === 'members' && (
               <MembersPanel
+                key={activeHost?.id || 'none'}
                 token={sessionToken}
                 activeHost={activeHost}
                 onNavigate={handleNavigate}
@@ -498,11 +521,15 @@ export default function PapiHostApp() {
                 key={mcpTokenDraft ? `${mcpTokenDraft.hostId}:${mcpTokenDraft.memberId}` : 'mcp-default'}
                 token={sessionToken}
                 hosts={hosts}
+                activeHost={activeHost}
                 mcpTokens={mcpTokens}
                 envMcpActive={envMcpActive}
+                directEnvMcpConfigured={directEnvMcpConfigured}
+                directEnvMcpSource={directEnvMcpSource}
                 initialTokenDraft={mcpTokenDraft}
                 onClearTokenDraft={() => setMcpTokenDraft(null)}
                 onRefreshTokens={refreshMcpTokens}
+                onRefreshActivity={refreshHosts}
               />
             )}
           </motion.div>

@@ -365,6 +365,8 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
       <CompactConfigBuilder
         apiKey={genApiKey}
         hmacSecret={genHmacSecret}
+        mcpToken={genMcpToken}
+        onMcpTokenChange={setGenMcpToken}
         readOnly={readOnly}
       />
 
@@ -378,10 +380,10 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
 
           {/* Public DocumentRoot group */}
           <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-blue-700">
+            <span className="text-xs font-semibold text-blue-700">
               Document Root (public/)
             </span>
-            <span className="text-[11px] font-mono tabular-nums text-slate-500">
+            <span className="text-xs font-mono tabular-nums text-slate-500">
               {publicFiles.length} web files
             </span>
           </div>
@@ -410,10 +412,10 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
 
           {/* Private / Confidential group */}
           <div className="px-4 py-2 bg-slate-50 border-y border-slate-200 flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-700">
+            <span className="text-xs font-semibold text-slate-700">
               Private (Outside public/)
             </span>
-            <span className="text-[11px] font-mono tabular-nums text-slate-500">
+            <span className="text-xs font-mono tabular-nums text-slate-500">
               {privateFiles.length} files
             </span>
           </div>
@@ -447,12 +449,13 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
             </div>
             <p className="leading-relaxed">
               Point your web server&apos;s DocumentRoot strictly to{' '}
-              <span className="font-mono">public/</span>. Confidential files (
-              <span className="font-mono">config/config.php</span>,{' '}
+              <span className="font-mono">public/</span>, which contains only{' '}
+              <span className="font-mono">index.php</span> and a minimal{' '}
+              <span className="font-mono">.htaccess</span> front-controller rewrite. All logic and
+              confidential files (<span className="font-mono">config/config.php</span>,{' '}
               <span className="font-mono">src/</span>, <span className="font-mono">bin/</span>,{' '}
               <span className="font-mono">bootstrap.php</span>, and{' '}
-              <span className="font-mono">storage/</span>) stay outside the web root with
-              defense-in-depth <span className="font-mono">.htaccess</span> deny rules.
+              <span className="font-mono">storage/</span>) stay outside the web root.
             </p>
           </div>
         </section>
