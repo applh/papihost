@@ -30,6 +30,7 @@ final class Deployer
         'README.md',
         'public/index.php',
         'public/.htaccess',
+        'public/cache/public/.htaccess',
         'config/config.example.php',
         'config/.htaccess',
         'storage/.htaccess',
@@ -810,8 +811,8 @@ final class Deployer
         }
 
         $files = is_array($params['files'] ?? null) ? $params['files'] : [];
-        if (count($files) === 0 || count($files) > 100) {
-            throw new \InvalidArgumentException('Agent upgrade payload must contain between 1 and 100 files.');
+        if (count($files) === 0 || count($files) > 200) {
+            throw new \InvalidArgumentException('Agent upgrade payload must contain between 1 and 200 files.');
         }
 
         $dryRun = (bool) ($params['dry_run'] ?? false);
@@ -1504,16 +1505,22 @@ final class Deployer
 
     private function isAllowedAgentRuntimePath(string $rel): bool
     {
-        if ($rel === '' || str_contains($rel, '..') || str_contains($rel, "\0")) {
+        if (
+            $rel === '' ||
+            str_contains($rel, '..') ||
+            str_contains($rel, "\0") ||
+            str_contains($rel, '\\') ||
+            str_contains($rel, '//')
+        ) {
             return false;
         }
         if (in_array($rel, self::ALLOWED_AGENT_EXACT_PATHS, true)) {
             return true;
         }
-        if (preg_match('/^src\/[A-Za-z0-9_]{1,64}\.php$/', $rel) === 1) {
+        if (preg_match('/^src\/(?:[A-Za-z0-9_]{1,64}\/){0,3}[A-Za-z0-9_]{1,64}\.php$/', $rel) === 1) {
             return true;
         }
-        if (preg_match('/^bin\/[A-Za-z0-9_]{1,64}\.php$/', $rel) === 1) {
+        if (preg_match('/^bin\/(?:[A-Za-z0-9_]{1,64}\/){0,2}[A-Za-z0-9_]{1,64}\.php$/', $rel) === 1) {
             return true;
         }
         return false;

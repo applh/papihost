@@ -92,29 +92,79 @@ export function readPhpSrcFile(relPath: string): PhpSrcFileInfo | null {
   };
 }
 
-/**
- * Returns the canonical php-src runtime files eligible for remote PHP agent self-upgrade.
- * Explicitly excludes config/config.php and any runtime data under storage/.
- */
-export function buildAgentUpgradeFiles(): Array<{
+const ALLOWED_AGENT_EXACT_PATHS = new Set<string>([
+  'bootstrap.php',
+  'README.md',
+  'public/index.php',
+  'public/.htaccess',
+  'public/cache/public/.htaccess',
+  'config/config.example.php',
+  'config/.htaccess',
+  'storage/.htaccess',
+]);
+
+export interface AgentUpgradeFileEntry {
   path: string;
   content: string;
   encoding: 'utf-8';
   sha256: string;
-}> {
+}
+
+/**
+ * Mirrors php-src/src/Deployer.php::isAllowedAgentRuntimePath() so the console
+ * only packages canonical runtime files accepted by the remote PHP agent
+ * (never config/config.php, storage data, test suites, or local shell scripts).
+ */
+export function isAllowedAgentRuntimePath(relPath: string): boolean {
+  const rel = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!rel || rel.includes('..') || rel.includes('\0') || rel.includes('//')) {
+    return false;
+  }
+  if (ALLOWED_AGENT_EXACT_PATHS.has(rel)) {
+    return true;
+  }
+  if (/^src\/(?:[A-Za-z0-9_]{1,64}\/){0,3}[A-Za-z0-9_]{1,64}\.php$/.test(rel)) {
+    return true;
+  }
+  if (/^bin\/(?:[A-Za-z0-9_]{1,64}\/){0,2}[A-Za-z0-9_]{1,64}\.php$/.test(rel)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns the canonical php-src runtime files eligible for remote PHP agent self-upgrade.
+ * Explicitly excludes config/config.php, runtime storage data, test scripts, and shell utilities.
+ */
+export function buildAgentUpgradeFiles(): AgentUpgradeFileEntry[] {
   return listPhpSrcFiles()
-    .filter((file) => {
-      const p = file.path;
-      if (p === 'config/config.php') return false;
-      if (p.startsWith('storage/') && p !== 'storage/.htaccess') return false;
-      return true;
-    })
+    .filter((file) => isAllowedAgentRuntimePath(file.path))
     .map((file) => ({
       path: file.path,
       content: file.content,
       encoding: 'utf-8' as const,
       sha256: file.sha256,
     }));
+}
+
+/**
+ * Step 1 bootstrap payload containing only src/Deployer.php.
+ * Legacy remote agents always permit src/Deployer.php, allowing an in-place
+ * self-upgrade of the allowlist before pushing nested runtime files in Step 2.
+ */
+export function buildAgentBootstrapFiles(): AgentUpgradeFileEntry[] {
+  const deployer = readPhpSrcFile('src/Deployer.php');
+  if (!deployer) {
+    throw new Error('Bundled php-src/src/Deployer.php not found.');
+  }
+  return [
+    {
+      path: deployer.path,
+      content: deployer.content,
+      encoding: 'utf-8' as const,
+      sha256: deployer.sha256,
+    },
+  ];
 }
 
 function escapePhpSingleQuote(value: string): string {

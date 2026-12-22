@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { callPhpAgent } from '@/lib/server/phpClient';
-import { buildAgentUpgradeFiles } from '@/lib/server/phpSrc';
+import { runAgentSelfUpgrade } from '@/lib/server/agentUpgrade';
 import { requireAdminSession } from '@/lib/server/security';
 
 export const runtime = 'nodejs';
@@ -9,6 +8,7 @@ export const runtime = 'nodejs';
 const UpgradeAgentSchema = z.object({
   dry_run: z.boolean().optional().default(false),
   clear_opcache: z.boolean().optional().default(true),
+  step: z.enum(['auto', 'bootstrap', 'full']).optional().default('auto'),
 });
 
 export async function POST(
@@ -35,14 +35,12 @@ export async function POST(
     }
 
     // Always source agent files strictly from the trusted server-side php-src bundle
-    const files = buildAgentUpgradeFiles();
-    const result = await callPhpAgent(
+    const result = await runAgentSelfUpgrade(
       id,
-      'agent.upgrade',
       {
-        files,
-        dry_run: parsed.data.dry_run,
-        clear_opcache: parsed.data.clear_opcache,
+        dryRun: parsed.data.dry_run,
+        clearOpcache: parsed.data.clear_opcache,
+        step: parsed.data.step,
       },
       'console-admin'
     );

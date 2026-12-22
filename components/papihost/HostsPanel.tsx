@@ -17,15 +17,25 @@ import { deriveDirectMcpUrl } from '@/lib/papihostUrls';
 import type { HostHealthData, HostItem, NavSection } from './types';
 import { formatBytes, formatShortTime, generateRandomHex } from './types';
 
+type AgentUpgradeStep = 'auto' | 'bootstrap' | 'full';
+
 interface AgentUpgradeResult {
   hostId: string;
   hostName: string;
   ok: boolean;
   dryRun: boolean;
+  step: AgentUpgradeStep;
   error?: string;
   data?: {
     up_to_date?: boolean;
     snapshot_id?: string;
+    bootstrap_snapshot_id?: string;
+    bootstrap_required?: boolean;
+    bootstrap_only?: boolean;
+    bootstrap_completed?: boolean;
+    two_step_bootstrap?: boolean;
+    legacy_rejected_path?: string;
+    pending_full_file_count?: number;
     updated_count?: number;
     created_count?: number;
     to_update_count?: number;
@@ -160,7 +170,11 @@ export default function HostsPanel({
     }
   }
 
-  async function handleUpgradeAgent(host: HostItem, dryRun: boolean) {
+  async function handleUpgradeAgent(
+    host: HostItem,
+    dryRun: boolean,
+    step: AgentUpgradeStep = 'auto'
+  ) {
     setUpgradingHostId(host.id);
     try {
       const res = await fetch(`/api/hosts/${encodeURIComponent(host.id)}/upgrade-agent`, {
@@ -169,7 +183,7 @@ export default function HostsPanel({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ dry_run: dryRun, clear_opcache: true }),
+        body: JSON.stringify({ dry_run: dryRun, clear_opcache: true, step }),
       });
       const data = await res.json();
       setAgentUpgradeResult({
@@ -177,6 +191,7 @@ export default function HostsPanel({
         hostName: host.name,
         ok: Boolean(data.ok),
         dryRun,
+        step,
         error: data.error,
         data: data.data as AgentUpgradeResult['data'],
       });
@@ -187,6 +202,7 @@ export default function HostsPanel({
         hostName: host.name,
         ok: false,
         dryRun,
+        step,
         error: 'Network error while contacting PHP agent upgrade endpoint.',
       });
     } finally {
@@ -599,17 +615,94 @@ export default function HostsPanel({
                   : 'Remote php-src runtime upgrade result.'}
               </p>
             </div>
-            <div className="flex items-center gap-2">
-              {agentUpgradeResult.ok &&
-                agentUpgradeResult.dryRun &&
-                !agentUpgradeResult.data?.up_to_date && (() => {
-                  const targetHost = hosts.find((h) => h.id === agentUpgradeResult.hostId);
-                  if (!targetHost || targetHost.readOnly) return null;
+            <div className="flex flex-wrap items-center gap-2">
+              {(() => {
+                const targetHost = hosts.find((h) => h.id === agentUpgradeResult.hostId);
+                if (!targetHost || targetHost.readOnly) return null;
+
+                // Legacy host dry-run detected: offer Step 1 (Deployer.php) or automatic 2-step upgrade
+                if (
+                  agentUpgradeResult.ok &&
+                  agentUpgradeResult.dryRun &&
+                  agentUpgradeResult.data?.bootstrap_required
+                ) {
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        disabled={upgradingHostId === targetHost.id}
+                        onClick={() => void handleUpgradeAgent(targetHost, false, 'bootstrap')}
+                        className="h-8 px-3.5 bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 text-white text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <ArrowUpCircle className="w-3.5 h-3.5" />
+                        <span>
+                          {upgradingHostId === targetHost.id
+                            ? 'Running Step 1...'
+                            : 'Step 1: Upgrade Deployer.php'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={upgradingHostId === targetHost.id}
+                        onClick={() => void handleUpgradeAgent(targetHost, false, 'auto')}
+                        className="h-8 px-3.5 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <ArrowUpCircle className="w-3.5 h-3.5" />
+                        <span>
+                          {upgradingHostId === targetHost.id
+                            ? 'Upgrading...'
+                            : 'Run Both Steps (1 → 2)'}
+                        </span>
+                      </button>
+                    </>
+                  );
+                }
+
+                // Step 1 completed (explicitly or before Step 2 failed): offer Step 2 dry-run check & apply
+                if (
+                  !agentUpgradeResult.dryRun &&
+                  (agentUpgradeResult.data?.bootstrap_only ||
+                    agentUpgradeResult.data?.bootstrap_completed)
+                ) {
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        disabled={upgradingHostId === targetHost.id}
+                        onClick={() => void handleUpgradeAgent(targetHost, true, 'full')}
+                        className="h-8 px-3 bg-white hover:bg-slate-50 disabled:opacity-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Step 2: Dry-Run Full Diff</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={upgradingHostId === targetHost.id}
+                        onClick={() => void handleUpgradeAgent(targetHost, false, 'full')}
+                        className="h-8 px-3.5 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <ArrowUpCircle className="w-3.5 h-3.5" />
+                        <span>
+                          {upgradingHostId === targetHost.id
+                            ? 'Running Step 2...'
+                            : 'Step 2: Apply Full Upgrade'}
+                        </span>
+                      </button>
+                    </>
+                  );
+                }
+
+                // Standard dry-run ready to apply
+                if (
+                  agentUpgradeResult.ok &&
+                  agentUpgradeResult.dryRun &&
+                  !agentUpgradeResult.data?.up_to_date
+                ) {
                   return (
                     <button
                       type="button"
                       disabled={upgradingHostId === targetHost.id}
-                      onClick={() => void handleUpgradeAgent(targetHost, false)}
+                      onClick={() => void handleUpgradeAgent(targetHost, false, 'auto')}
                       className="h-8 px-3.5 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
                     >
                       <ArrowUpCircle className="w-3.5 h-3.5" />
@@ -620,7 +713,10 @@ export default function HostsPanel({
                       </span>
                     </button>
                   );
-                })()}
+                }
+
+                return null;
+              })()}
               <button
                 type="button"
                 onClick={() => setAgentUpgradeResult(null)}
@@ -630,6 +726,51 @@ export default function HostsPanel({
               </button>
             </div>
           </div>
+
+          {agentUpgradeResult.data?.bootstrap_required && agentUpgradeResult.ok && (
+            <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 space-y-1">
+              <div className="font-medium">Two-Step Self-Upgrade Required (Legacy Remote Deployer)</div>
+              <p>
+                The remote agent rejected{' '}
+                <span className="font-mono">
+                  {agentUpgradeResult.data.legacy_rejected_path || 'public/cache/public/.htaccess'}
+                </span>{' '}
+                because its older <span className="font-mono">src/Deployer.php</span> allowlist predates
+                nested runtime paths. Run <strong>Step 1</strong> to upgrade{' '}
+                <span className="font-mono">src/Deployer.php</span> first, then <strong>Step 2</strong> to
+                deploy all {agentUpgradeResult.data.pending_full_file_count ?? 'remaining'} runtime files
+                (or click <strong>Run Both Steps</strong>).
+              </p>
+            </div>
+          )}
+
+          {agentUpgradeResult.ok &&
+            !agentUpgradeResult.dryRun &&
+            agentUpgradeResult.data?.bootstrap_only && (
+              <div className="text-xs text-green-900 bg-green-50 border border-green-200 rounded-lg px-4 py-3">
+                <strong>Step 1 complete:</strong> <span className="font-mono">src/Deployer.php</span> has
+                been upgraded and OPcache reset
+                {agentUpgradeResult.data.snapshot_id
+                  ? ` (snapshot ${agentUpgradeResult.data.snapshot_id})`
+                  : ''}
+                . Click <strong>Step 2: Dry-Run Full Diff</strong> or{' '}
+                <strong>Step 2: Apply Full Upgrade</strong> above to finish upgrading the remaining runtime
+                files.
+              </div>
+            )}
+
+          {agentUpgradeResult.ok &&
+            !agentUpgradeResult.dryRun &&
+            agentUpgradeResult.data?.two_step_bootstrap && (
+              <div className="text-xs text-green-900 bg-green-50 border border-green-200 rounded-lg px-4 py-3">
+                <strong>Two-step upgrade complete:</strong> Step 1 bootstrapped{' '}
+                <span className="font-mono">src/Deployer.php</span>
+                {agentUpgradeResult.data.bootstrap_snapshot_id
+                  ? ` (snapshot ${agentUpgradeResult.data.bootstrap_snapshot_id})`
+                  : ''}{' '}
+                and Step 2 applied the full runtime bundle.
+              </div>
+            )}
 
           {!agentUpgradeResult.ok ? (
             <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-3">

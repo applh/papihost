@@ -1,6 +1,7 @@
+import { runAgentSelfUpgrade, type AgentUpgradeStep } from './agentUpgrade';
 import { listPublicHosts, recordActivity } from './hosts';
 import { callPhpAgent } from './phpClient';
-import { buildAgentUpgradeFiles, listPhpSrcFiles, readPhpSrcFile } from './phpSrc';
+import { listPhpSrcFiles, readPhpSrcFile } from './phpSrc';
 import type { McpTokenScope } from './security';
 
 export interface JsonRpcRequest {
@@ -310,7 +311,7 @@ export const MCP_TOOLS = [
   {
     name: 'papihost_upgrade_agent',
     description:
-      'Push the latest bundled php-src agent code from PapiHost to a registered shared host while strictly preserving config/config.php and storage/. Supports dry_run diffing and creates a rollback snapshot.',
+      'Push the latest bundled php-src agent code from PapiHost to a registered shared host while strictly preserving config/config.php and storage/. Supports dry_run diffing, automatic 2-step Deployer.php bootstrap for legacy hosts, and creates rollback snapshots.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -320,6 +321,11 @@ export const MCP_TOOLS = [
           description: 'Compare SHA-256 hashes against the remote PHP agent without modifying files (default false).',
         },
         clear_opcache: { type: 'boolean', description: 'Reset PHP OPcache after upgrading agent files (default true).' },
+        step: {
+          type: 'string',
+          enum: ['auto', 'bootstrap', 'full'],
+          description: 'Upgrade mode: "bootstrap" updates only src/Deployer.php (Step 1), "full" sends all runtime files (Step 2), and "auto" runs Step 1 then Step 2 automatically when upgrading a legacy host.',
+        },
       },
       additionalProperties: false,
     },
@@ -1225,14 +1231,6 @@ async function executeTool(
         limit: typeof args.limit === 'number' ? args.limit : 30,
       },
     },
-    papihost_upgrade_agent: {
-      action: 'agent.upgrade',
-      payload: {
-        files: buildAgentUpgradeFiles(),
-        dry_run: Boolean(args.dry_run),
-        clear_opcache: args.clear_opcache !== false,
-      },
-    },
     papihost_list_backups: { action: 'backups.list', payload: {} },
     papihost_rollback_backup: {
       action: 'backups.rollback',
@@ -1246,6 +1244,25 @@ async function executeTool(
       },
     },
   };
+
+  if (name === 'papihost_upgrade_agent') {
+    const rawStep = typeof args.step === 'string' ? args.step : 'auto';
+    const step: AgentUpgradeStep =
+      rawStep === 'bootstrap' || rawStep === 'full' ? rawStep : 'auto';
+    const res = await runAgentSelfUpgrade(
+      hostId,
+      {
+        dryRun: Boolean(args.dry_run),
+        clearOpcache: args.clear_opcache !== false,
+        step,
+      },
+      actor
+    );
+    return toolResult(
+      res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus, data: res.data },
+      !res.ok
+    );
+  }
 
   if (name === 'papihost_query_database') {
     const mode = typeof args.mode === 'string' ? args.mode : 'tables';

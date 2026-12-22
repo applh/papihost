@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import {
+  buildAgentBootstrapFiles,
   buildAgentUpgradeFiles,
   buildPhpSrcZip,
   classifyPhpSrcExposure,
   generateConfigPhpContent,
+  isAllowedAgentRuntimePath,
   listPhpSrcFiles,
   readPhpSrcFile,
 } from './phpSrc';
@@ -236,13 +238,14 @@ test('buildPhpSrcZip places generated config.php strictly inside config/ outside
   assert.equal(Boolean(zipWithoutConfig.file('papihost-php/config/config.php')), false);
 });
 
-test('buildAgentUpgradeFiles includes canonical runtime files with sha256 and never overwrites config.php or storage data', () => {
+test('buildAgentUpgradeFiles includes canonical runtime files with sha256 and excludes config, storage data, tests, and shell scripts', () => {
   const files = buildAgentUpgradeFiles();
   const paths = new Set(files.map((f) => f.path));
 
   assert.ok(paths.has('bootstrap.php'));
   assert.ok(paths.has('public/index.php'));
   assert.ok(paths.has('public/.htaccess'));
+  assert.ok(paths.has('public/cache/public/.htaccess'));
   assert.equal(paths.has('public/api.php'), false);
   assert.equal(paths.has('public/mcp.php'), false);
   assert.ok(paths.has('src/FrontController.php'));
@@ -250,13 +253,28 @@ test('buildAgentUpgradeFiles includes canonical runtime files with sha256 and ne
   assert.ok(paths.has('src/McpServer.php'));
   assert.ok(paths.has('src/Deployer.php'));
   assert.ok(paths.has('src/Application.php'));
+  assert.ok(paths.has('src/Cache/CacheStore.php'));
+  assert.ok(paths.has('src/Cache/PublicPageCache.php'));
+  assert.ok(paths.has('bin/cron.php'));
+  assert.ok(paths.has('bin/jobs/cache_gc.php'));
+  assert.ok(paths.has('bin/jobs/cache_stats.php'));
   assert.equal(paths.has('config/config.php'), false);
+  assert.equal(paths.has('bin/verify_ttfb.sh'), false);
+  assert.equal(paths.has('tests/sprint1_test.php'), false);
   for (const file of files) {
+    assert.equal(isAllowedAgentRuntimePath(file.path), true);
     assert.equal(file.path.startsWith('storage/data/'), false);
     assert.equal(file.path.startsWith('storage/backups/'), false);
     assert.equal(file.path.startsWith('storage/workspaces/'), false);
+    assert.equal(file.path.startsWith('tests/'), false);
     assert.match(file.sha256, /^[a-f0-9]{64}$/);
   }
+
+  // Step 1 bootstrap payload must contain strictly src/Deployer.php
+  const bootstrapFiles = buildAgentBootstrapFiles();
+  assert.equal(bootstrapFiles.length, 1);
+  assert.equal(bootstrapFiles[0]?.path, 'src/Deployer.php');
+  assert.match(bootstrapFiles[0]?.sha256 || '', /^[a-f0-9]{64}$/);
 });
 
 test('PHP runtime implements 3-tier RBAC, expiring admin roles, papihost_whoami, and SQLite-backed MCP tokens', () => {
