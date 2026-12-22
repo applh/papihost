@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace PapiHost;
 
+use PapiHost\Cache\CacheStore;
 use PDO;
 use ZipArchive;
 
@@ -23,14 +24,16 @@ final class WorkspaceManager
     /** @var array<string, mixed> */
     private array $config;
     private Security $security;
+    private ?CacheStore $cacheStore;
 
     /**
      * @param array<string, mixed> $config
      */
-    public function __construct(Security $security, array $config)
+    public function __construct(Security $security, array $config, ?CacheStore $cacheStore = null)
     {
         $this->security = $security;
         $this->config = $config;
+        $this->cacheStore = $cacheStore;
         $this->security->ensureDirectory($this->getWorkspacesRoot());
     }
 
@@ -85,6 +88,7 @@ final class WorkspaceManager
             return false;
         }
         $this->removeDirectoryRecursive($dirs['root']);
+        $this->invalidateWorkspaceCache($memberId);
         return true;
     }
 
@@ -541,6 +545,8 @@ final class WorkspaceManager
                 $zip->close();
             }
 
+            $this->invalidateWorkspaceCache($memberId);
+
             return [
                 'member_id' => $memberId,
                 'path' => $cleanPath,
@@ -594,6 +600,8 @@ final class WorkspaceManager
             if (count($deleted) === 0) {
                 throw new \InvalidArgumentException('No matching file or folder found in workspace ZIP: ' . $cleanPath);
             }
+
+            $this->invalidateWorkspaceCache($memberId);
 
             return [
                 'member_id' => $memberId,
@@ -789,6 +797,8 @@ final class WorkspaceManager
                 if (!@rename($tmpClean, $dirs['zip'])) {
                     throw new \RuntimeException('Could not commit imported workspace ZIP archive.');
                 }
+
+                $this->invalidateWorkspaceCache($memberId);
 
                 return [
                     'member_id' => $memberId,
@@ -1058,6 +1068,24 @@ final class WorkspaceManager
     {
         if (!extension_loaded('pdo_sqlite')) {
             throw new \RuntimeException('PHP pdo_sqlite extension is required for member SQLite databases.');
+        }
+    }
+
+    private function invalidateWorkspaceCache(string $memberId): void
+    {
+        if ($this->cacheStore === null) {
+            return;
+        }
+
+        $cleanId = strtolower(trim($memberId));
+        if ($cleanId === '') {
+            return;
+        }
+
+        try {
+            $this->cacheStore->invalidateBySource('workspace:' . $cleanId);
+        } catch (\Throwable) {
+            // Best-effort proactive cleanup: versioned sourceHash keys still prevent stale reads.
         }
     }
 

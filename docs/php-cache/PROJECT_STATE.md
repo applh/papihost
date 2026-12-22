@@ -3,7 +3,7 @@
 > **Instructions**: Attach this file at the start of every Google AI Studio conversation and replace the latest sprint section with the handoff block generated at the end of each conversation.
 
 ## Current Status
-- **Active Phase**: **Sprint 2 Complete** — Ready to start **Sprint 3**
+- **Active Phase**: **Sprint 3 Complete** — Ready to start **Sprint 4**
 - **Target Runtime**: PHP 8.1+ on IONOS Shared Hosting (Apache 2.4, `pdo_sqlite`, `zip`, `fileinfo`, OPcache; zero Composer dependencies)
 - **Next Conversation Mode**: **Build / Code Mode** (Thinking: Medium, Temperature: `0.2`)
 
@@ -34,7 +34,7 @@
 
 - [x] **Sprint 1**: Core Foundations (`CacheConfig`, `CacheException*`, `SafePath`, `DomainRegistry`, `public/cache/public/.htaccess`, `tests/sprint1_test.php`)
 - [x] **Sprint 2**: SQLite Hybrid Store (`CacheEntry`, `CacheStore` with `<= 64 KB` BLOB / `> 64 KB` disk + `flock()`, `tests/sprint2_test.php`)
-- [ ] **Sprint 3**: Secure Lazy ZIP Extractor (`ZipCacheExtractor` + `WorkspaceManager` invalidation hook)
+- [x] **Sprint 3**: Secure Lazy ZIP Extractor (`ZipCacheExtractor` + `WorkspaceManager` invalidation hook, `tests/sprint3_test.php`)
 - [ ] **Sprint 4**: HTTP Responder (`WorkspaceAccessInterface`, `MemberWorkspaceAccess`, `HttpFileResponder` with `304` & `206 Range`)
 - [ ] **Sprint 5**: Multi-Domain Public Cache (`PublicPageCache`, `FrontController` Stage-1 integration, `public/.htaccess` bypass, `config.example.php`)
 - [ ] **Sprint 6**: LRU Garbage Collector (`CacheGarbageCollector`, `bin/jobs/cache_gc.php`, Security Audit, `IONOS_DEPLOYMENT.md`)
@@ -105,3 +105,22 @@
   - `public function delete(string $cacheKey): bool`
   - `public function invalidateBySource(string $sourceId, ?string $keepSourceHash = null): int`
   - `public function resolveAbsoluteDiskPath(CacheEntry $entry): string`
+
+### Sprint 3 — Files Created / Modified
+- `php-src/src/Cache/ZipCacheExtractor.php` *(created)*
+- `php-src/src/WorkspaceManager.php` *(modified — optional `?CacheStore $cacheStore = null` invalidating `workspace:<member_id>` after `writeVfsFile`, `deleteVfsPath`, `importVfsZip`, and `purgeWorkspace`)*
+- `php-src/tests/sprint3_test.php` *(created)*
+
+### Sprint 3 — Public Signatures (`namespace PapiHost\Cache` & `PapiHost`)
+- `final class PapiHost\Cache\ZipCacheExtractor`:
+  - `public function __construct(CacheStore $store, ?CacheConfig $config = null, ?array $allowedRoots = null)`
+  - `public function store(): CacheStore`
+  - `public function config(): CacheConfig`
+  - `public function fetchWorkspaceEntry(string $memberId, string $entryPath, ?string $domain = null): CacheEntry`
+  - `public function fetchZipEntry(string $zipPath, string $sourceId, string $entryPath, ?string $domain = null): CacheEntry`
+  - `public static function computeSourceHash(string $realZipPath): string`
+  - `public static function buildCacheKey(string $sourceId, string $sourceHash, string $normalizedEntryPath): string`
+  - `public static function detectMimeType(string $entryPath, ?string $sampleBytes = null, ?string $filePath = null): string`
+- `final class PapiHost\WorkspaceManager` *(backward-compatible update)*:
+  - `public function __construct(Security $security, array $config, ?CacheStore $cacheStore = null)`
+
