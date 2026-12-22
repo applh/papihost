@@ -119,7 +119,11 @@ export async function callPhpAgentByCredentials(
     action === 'deploy.zip.stage' ||
     action === 'deploy.zip.url' ||
     action === 'agent.upgrade' ||
-    action === 'backups.rollback';
+    action === 'backups.rollback' ||
+    action === 'workspace.vfs.write' ||
+    action === 'workspace.vfs.read' ||
+    action === 'workspace.vfs.import' ||
+    action === 'workspace.vfs.export';
   const timeoutMs = isLongRunning ? 60000 : 15000;
 
   const result = await dispatchPhpHostRequest({

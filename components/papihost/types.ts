@@ -6,6 +6,7 @@ export type NavSection =
   | 'emails'
   | 'members'
   | 'workspaces'
+  | 'media-player'
   | 'php-src'
   | 'mcp';
 
@@ -84,6 +85,8 @@ export interface WorkspaceQuotaMetrics {
   max_vfs_entries: number;
   vfs_bytes: number;
   vfs_uncompressed_bytes: number;
+  max_single_file_bytes?: number;
+  max_import_zip_bytes?: number;
   total_bytes: number;
   quota_bytes: number;
   usage_percent: number;

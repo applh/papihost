@@ -99,8 +99,8 @@ return [
         'max_quota_bytes' => 250 * 1024 * 1024,    // 250 MB ceiling
         'max_dbs_per_member' => 10,
         'max_vfs_entries' => 500,
-        'max_single_file_bytes' => 5 * 1024 * 1024,
-        'max_import_zip_bytes' => 20 * 1024 * 1024,
+        'max_single_file_bytes' => 25 * 1024 * 1024,
+        'max_import_zip_bytes' => 50 * 1024 * 1024,
         'allow_db_writes' => true,
     ],
 

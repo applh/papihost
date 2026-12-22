@@ -136,6 +136,12 @@ export default function StudioLandingPage({ currentYear }: StudioLandingPageProp
             >
               Approach
             </a>
+            <Link
+              href="/media"
+              className="hover:text-slate-950 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            >
+              Media
+            </Link>
             <a
               href="#contact"
               className="hover:text-slate-950 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
@@ -462,6 +468,12 @@ export default function StudioLandingPage({ currentYear }: StudioLandingPageProp
             >
               Contact
             </a>
+            <Link
+              href="/media"
+              className="text-xs text-slate-700 hover:text-slate-950 hover:underline underline-offset-4"
+            >
+              Media Player
+            </Link>
             <Link
               href="/console"
               className="text-xs text-slate-500 hover:text-slate-900 hover:underline underline-offset-4"

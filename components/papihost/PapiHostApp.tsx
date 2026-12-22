@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Code2,
   Database,
+  Film,
   FolderArchive,
   FolderCode,
   LayoutDashboard,
@@ -16,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import PublishedMediaPlayer from '@/components/media/PublishedMediaPlayer';
 import AuthGate from './AuthGate';
 import DatabaseLogsPanel from './DatabaseLogsPanel';
 import EmailsPanel from './EmailsPanel';
@@ -43,6 +45,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentTyp
   { id: 'emails', label: 'Emails', icon: Mail },
   { id: 'members', label: 'Members', icon: Users },
   { id: 'workspaces', label: 'Workspaces', icon: FolderArchive },
+  { id: 'media-player', label: 'Media Player', icon: Film },
   { id: 'php-src', label: 'PHP Agent (php-src)', icon: Code2 },
   { id: 'mcp', label: 'MCP & AI Agents', icon: Plug },
 ];
@@ -55,6 +58,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   emails: 'Emails',
   members: 'Members',
   workspaces: 'Virtual Workspaces',
+  'media-player': 'Multimedia Player',
   'php-src': 'PHP Agent (php-src)',
   mcp: 'MCP & AI Agents',
 };
@@ -505,6 +509,16 @@ export default function PapiHostApp() {
                 activeHost={activeHost}
                 initialMemberId={selectedWorkspaceMemberId}
                 onNavigate={handleNavigate}
+              />
+            )}
+
+            {activeSection === 'media-player' && (
+              <PublishedMediaPlayer
+                key={`media:${activeHost?.id || 'none'}:${selectedWorkspaceMemberId || 'default'}`}
+                consoleToken={sessionToken}
+                consoleHost={activeHost}
+                initialMemberId={selectedWorkspaceMemberId}
+                embedded
               />
             )}
 

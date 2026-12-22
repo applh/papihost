@@ -1,11 +1,16 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Database,
   Download,
+  File as FileIcon,
   FileCode2,
+  FileText,
+  Film,
   FolderArchive,
+  Image as ImageIcon,
+  Music,
   Play,
   Plus,
   RefreshCw,
@@ -13,6 +18,21 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import WorkspaceMediaPlayer, { type PlayableMediaItem } from '@/components/media/WorkspaceMediaPlayer';
+import {
+  arrayBufferToBase64,
+  base64ToBlob,
+  base64ToUint8Array,
+  buildUploadVirtualPath,
+  classifyWorkspaceFile,
+  countWorkspaceMediaCategories,
+  DEFAULT_MAX_WORKSPACE_FILE_BYTES,
+  extractFileName,
+  filterWorkspaceEntries,
+  isPdfBytes,
+  type MediaFilterCategory,
+  validateUploadFile,
+} from '@/lib/workspaceMedia';
 import type { HostItem, MemberRecord, NavSection, WorkspaceQuotaMetrics } from './types';
 import { formatBytes, formatShortTime } from './types';
 
@@ -37,6 +57,15 @@ interface VfsEntry {
   mtime: string | null;
   crc: string;
 }
+
+const VFS_CATEGORY_TABS: Array<{ id: MediaFilterCategory; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'image', label: 'Images' },
+  { id: 'video', label: 'Videos' },
+  { id: 'audio', label: 'Audio' },
+  { id: 'pdf', label: 'PDF' },
+  { id: 'text', label: 'Text' },
+];
 
 export default function WorkspacesPanel({
   token,
@@ -69,6 +98,7 @@ export default function WorkspacesPanel({
   const [vfsEntries, setVfsEntries] = useState<VfsEntry[]>([]);
   const [vfsSearch, setVfsSearch] = useState('');
   const [debouncedVfsSearch, setDebouncedVfsSearch] = useState('');
+  const [vfsCategory, setVfsCategory] = useState<MediaFilterCategory>('all');
   const [selectedVfsPath, setSelectedVfsPath] = useState<string>('');
   const [vfsContent, setVfsContent] = useState<string>('');
   const [vfsEncoding, setVfsEncoding] = useState<'utf-8' | 'base64'>('utf-8');
@@ -77,12 +107,34 @@ export default function WorkspacesPanel({
   const [confirmDeleteVfsPath, setConfirmDeleteVfsPath] = useState<string | null>(null);
   const [importMode, setImportMode] = useState<'replace' | 'merge'>('merge');
   const [exportingZip, setExportingZip] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadFolder, setUploadFolder] = useState('media');
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [uploadProgressLabel, setUploadProgressLabel] = useState<string | null>(null);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [loadingVfsFile, setLoadingVfsFile] = useState(false);
+  const [inspectorMode, setInspectorMode] = useState<'preview' | 'editor'>('editor');
+  const [activeMediaItem, setActiveMediaItem] = useState<PlayableMediaItem | null>(null);
+  const activeBlobUrlRef = useRef<string | null>(null);
+  const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaUploadInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedVfsSearch(vfsSearch), 300);
     return () => clearTimeout(timer);
   }, [vfsSearch]);
+
+  const revokeActiveBlobUrl = useCallback(() => {
+    if (activeBlobUrlRef.current) {
+      URL.revokeObjectURL(activeBlobUrlRef.current);
+      activeBlobUrlRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      revokeActiveBlobUrl();
+    };
+  }, [revokeActiveBlobUrl]);
 
   const proxyCall = useCallback(
     async (action: string, payload: Record<string, unknown> = {}) => {
@@ -382,21 +434,151 @@ export default function WorkspacesPanel({
 
   // --- ZIP VFS Handlers ---
 
-  async function handleOpenVfsFile(filePath: string) {
-    if (!selectedMemberId) return;
+  const handleOpenVfsFile = useCallback(
+    async (filePath: string) => {
+      if (!selectedMemberId) return;
+      setError(null);
+      setNotice(null);
+      setLoadingVfsFile(true);
+      try {
+        const res = await proxyCall('workspace.vfs.read', {
+          member_id: selectedMemberId,
+          path: filePath,
+        });
+        if (!res.ok) {
+          setError(res.error || 'Could not read virtual file.');
+          return;
+        }
+        const resolvedPath = String(res.data?.path || filePath);
+        const encoding = res.data?.encoding === 'base64' ? 'base64' : 'utf-8';
+        const rawContent = String(res.data?.content || '');
+        const meta = classifyWorkspaceFile(resolvedPath);
+
+        setSelectedVfsPath(resolvedPath);
+        setVfsEncoding(encoding);
+        setVfsContent(encoding === 'utf-8' ? rawContent : '');
+
+        revokeActiveBlobUrl();
+
+        let blob: Blob;
+        let pdfValid: boolean | undefined;
+        let textPreview: string | undefined;
+
+        if (encoding === 'base64') {
+          const bytes = base64ToUint8Array(rawContent);
+          if (meta.kind === 'pdf') {
+            pdfValid = isPdfBytes(bytes);
+          }
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          blob = new Blob([copy.buffer], { type: meta.mimeType });
+          if (meta.kind === 'text') {
+            textPreview = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+            setVfsContent(textPreview);
+          }
+        } else {
+          const encoded = new TextEncoder().encode(rawContent);
+          if (meta.kind === 'pdf') {
+            pdfValid = isPdfBytes(encoded);
+          }
+          blob = new Blob([encoded], { type: meta.mimeType });
+          if (meta.kind === 'text') {
+            textPreview = rawContent;
+          }
+        }
+
+        const blobUrl = URL.createObjectURL(blob);
+        activeBlobUrlRef.current = blobUrl;
+
+        setActiveMediaItem({
+          path: resolvedPath,
+          size: Number(res.data?.size ?? blob.size),
+          mtime: typeof res.data?.mtime === 'string' ? res.data.mtime : null,
+          sha256: typeof res.data?.sha256 === 'string' ? res.data.sha256 : undefined,
+          mimeType: meta.mimeType,
+          kind: meta.kind,
+          label: meta.label,
+          blobUrl,
+          textPreview,
+          pdfValid,
+        });
+
+        setInspectorMode(meta.kind === 'text' && encoding === 'utf-8' ? 'editor' : 'preview');
+      } finally {
+        setLoadingVfsFile(false);
+      }
+    },
+    [selectedMemberId, proxyCall, revokeActiveBlobUrl]
+  );
+
+  async function handleUploadMediaFiles(files: FileList | File[]) {
+    const fileArray = Array.from(files);
+    if (!fileArray.length || !selectedMemberId) return;
+
+    const maxFileBytes = quota?.max_single_file_bytes ?? DEFAULT_MAX_WORKSPACE_FILE_BYTES;
+    const remainingQuota =
+      quota && quota.quota_bytes > 0 ? Math.max(0, quota.quota_bytes - quota.total_bytes) : undefined;
+
     setError(null);
     setNotice(null);
-    const res = await proxyCall('workspace.vfs.read', {
-      member_id: selectedMemberId,
-      path: filePath,
-    });
-    if (!res.ok) {
-      setError(res.error || 'Could not read virtual file.');
-      return;
+    setUploadingFiles(true);
+
+    let uploadedCount = 0;
+    let lastUploadedPath = '';
+    const failures: string[] = [];
+
+    try {
+      for (let i = 0; i < fileArray.length; i++) {
+        const file = fileArray[i];
+        setUploadProgressLabel(`Uploading ${i + 1} of ${fileArray.length}: ${file.name}`);
+
+        const validation = validateUploadFile(file, maxFileBytes, remainingQuota);
+        if (!validation.ok) {
+          failures.push(validation.error);
+          continue;
+        }
+
+        const targetPath = buildUploadVirtualPath(uploadFolder, file.name);
+        const buf = await file.arrayBuffer();
+        const contentBase64 = arrayBufferToBase64(buf);
+
+        const res = await proxyCall('workspace.vfs.write', {
+          member_id: selectedMemberId,
+          path: targetPath,
+          content: contentBase64,
+          encoding: 'base64',
+        });
+
+        if (!res.ok) {
+          failures.push(`${file.name}: ${res.error || 'Upload failed'}`);
+          continue;
+        }
+
+        uploadedCount++;
+        lastUploadedPath = String(res.data?.path || targetPath);
+        if (res.data?.quota) {
+          setQuota(res.data.quota as WorkspaceQuotaMetrics);
+        }
+      }
+
+      if (uploadedCount > 0) {
+        setNotice(
+          `Uploaded ${uploadedCount} file${uploadedCount === 1 ? '' : 's'} into workspace.zip.`
+        );
+        await loadVfsEntries(selectedMemberId, debouncedVfsSearch);
+        if (lastUploadedPath) {
+          await handleOpenVfsFile(lastUploadedPath);
+        }
+      }
+      if (failures.length > 0) {
+        setError(failures.join(' · '));
+      }
+    } catch {
+      setError('Could not read or upload selected file(s).');
+    } finally {
+      setUploadingFiles(false);
+      setUploadProgressLabel(null);
     }
-    setSelectedVfsPath(String(res.data?.path || filePath));
-    setVfsEncoding(res.data?.encoding === 'base64' ? 'base64' : 'utf-8');
-    setVfsContent(String(res.data?.content || ''));
   }
 
   async function handleSaveVfsFile(e: React.FormEvent) {
@@ -446,6 +628,8 @@ export default function WorkspacesPanel({
     if (selectedVfsPath === filePath) {
       setSelectedVfsPath('');
       setVfsContent('');
+      revokeActiveBlobUrl();
+      setActiveMediaItem(null);
     }
     setNotice(`Removed "${filePath}" from workspace.zip.`);
     if (res.data?.quota) {
@@ -464,12 +648,7 @@ export default function WorkspacesPanel({
         setError(res.error || 'Could not export workspace ZIP.');
         return;
       }
-      const binary = atob(String(res.data.zip_base64));
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-      }
-      const blob = new Blob([bytes], { type: 'application/zip' });
+      const blob = base64ToBlob(String(res.data.zip_base64), 'application/zip');
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
@@ -494,12 +673,7 @@ export default function WorkspacesPanel({
     setNotice(null);
     try {
       const buf = await file.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      let binary = '';
-      for (let i = 0; i < bytes.length; i++) {
-        binary += String.fromCharCode(bytes[i]);
-      }
-      const zipBase64 = btoa(binary);
+      const zipBase64 = arrayBufferToBase64(buf);
 
       const res = await proxyCall('workspace.vfs.import', {
         member_id: selectedMemberId,
@@ -519,6 +693,57 @@ export default function WorkspacesPanel({
       await loadVfsEntries(selectedMemberId, vfsSearch);
     } catch {
       setError('Could not read uploaded ZIP file.');
+    }
+  }
+
+  function handleDownloadActiveFile() {
+    if (!activeMediaItem?.blobUrl) return;
+    const anchor = document.createElement('a');
+    anchor.href = activeMediaItem.blobUrl;
+    anchor.download = extractFileName(activeMediaItem.path);
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  }
+
+  const vfsCategoryCounts = useMemo(
+    () => countWorkspaceMediaCategories(vfsEntries),
+    [vfsEntries]
+  );
+
+  const filteredVfsEntries = useMemo(
+    () => filterWorkspaceEntries(vfsEntries, { category: vfsCategory }),
+    [vfsEntries, vfsCategory]
+  );
+
+  const activeVfsIndex = useMemo(
+    () => filteredVfsEntries.findIndex((e) => e.path === selectedVfsPath),
+    [filteredVfsEntries, selectedVfsPath]
+  );
+
+  function handleStepVfsMedia(delta: -1 | 1) {
+    if (activeVfsIndex < 0) return;
+    const nextEntry = filteredVfsEntries[activeVfsIndex + delta];
+    if (nextEntry) {
+      void handleOpenVfsFile(nextEntry.path);
+    }
+  }
+
+  function renderVfsEntryIcon(filePath: string) {
+    const { kind } = classifyWorkspaceFile(filePath);
+    switch (kind) {
+      case 'image':
+        return <ImageIcon className="w-3.5 h-3.5 text-blue-600 shrink-0" aria-hidden="true" />;
+      case 'video':
+        return <Film className="w-3.5 h-3.5 text-blue-600 shrink-0" aria-hidden="true" />;
+      case 'audio':
+        return <Music className="w-3.5 h-3.5 text-blue-600 shrink-0" aria-hidden="true" />;
+      case 'pdf':
+        return <FileText className="w-3.5 h-3.5 text-blue-600 shrink-0" aria-hidden="true" />;
+      case 'text':
+        return <FileCode2 className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />;
+      default:
+        return <FileIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />;
     }
   }
 
@@ -592,6 +817,8 @@ export default function WorkspacesPanel({
               setSelectedMemberId(e.target.value);
               setSelectedVfsPath('');
               setVfsContent('');
+              revokeActiveBlobUrl();
+              setActiveMediaItem(null);
               setQueryResult(null);
             }}
             className="h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
@@ -899,11 +1126,11 @@ export default function WorkspacesPanel({
           </section>
         </div>
       ) : (
-        /* ZIP Archive Virtual Filesystem Explorer */
+        /* ZIP Archive Virtual Filesystem Explorer + Multimedia Upload & Player */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-4 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-900">
+              <span className="text-xs font-semibold text-slate-900 font-mono tabular-nums">
                 workspace.zip ({vfsEntries.length} files)
               </span>
               <div className="flex items-center gap-1.5">
@@ -927,14 +1154,14 @@ export default function WorkspacesPanel({
                 </select>
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                  onClick={() => zipInputRef.current?.click()}
+                  className="h-7 px-2.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-md inline-flex items-center gap-1 whitespace-nowrap"
                 >
                   <Upload className="w-3 h-3" />
-                  <span>Import</span>
+                  <span>Import ZIP</span>
                 </button>
                 <input
-                  ref={fileInputRef}
+                  ref={zipInputRef}
                   type="file"
                   accept=".zip,application/zip"
                   onChange={(e) => void handleImportZipFile(e)}
@@ -943,141 +1170,295 @@ export default function WorkspacesPanel({
               </div>
             </div>
 
-            <div className="p-3 border-b border-slate-200 flex items-center gap-2">
-              <input
-                type="text"
-                value={vfsSearch}
-                onChange={(e) => setVfsSearch(e.target.value)}
-                placeholder="Filter virtual file paths..."
-                className="flex-1 h-8 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:bg-white focus:border-blue-600"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedVfsPath('');
-                  setNewVfsPath('notes/welcome.md');
-                  setVfsEncoding('utf-8');
-                  setVfsContent('# Workspace Notes\n\nStored inside workspace.zip.\n');
-                }}
-                className="h-8 px-2.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-md inline-flex items-center gap-1 whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>New File</span>
-              </button>
+            {/* Direct Multi-File Upload & Drag-and-Drop Zone */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDraggingFiles(true);
+              }}
+              onDragLeave={() => setIsDraggingFiles(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDraggingFiles(false);
+                if (e.dataTransfer.files?.length) {
+                  void handleUploadMediaFiles(e.dataTransfer.files);
+                }
+              }}
+              className={`p-3 border-b border-slate-200 space-y-2 transition-colors ${
+                isDraggingFiles ? 'bg-blue-50' : 'bg-slate-50/70'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  aria-label="Target folder for uploaded files"
+                  value={uploadFolder}
+                  onChange={(e) => setUploadFolder(e.target.value)}
+                  placeholder="Target folder (e.g. media)"
+                  className="flex-1 h-8 px-2.5 font-mono text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingFiles}
+                  onClick={() => mediaUploadInputRef.current?.click()}
+                  className="h-8 px-3 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{uploadingFiles ? 'Uploading...' : 'Upload Files'}</span>
+                </button>
+                <input
+                  ref={mediaUploadInputRef}
+                  type="file"
+                  multiple
+                  aria-label="Upload images, videos, audio, PDFs, or files to workspace"
+                  accept="image/*,video/*,audio/*,application/pdf,.txt,.md,.json,.csv"
+                  onChange={(e) => {
+                    const files = e.target.files;
+                    if (files?.length) void handleUploadMediaFiles(files);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500">
+                {uploadProgressLabel ||
+                  `Drag & drop images, videos, audio, or PDFs here (max ${formatBytes(
+                    quota?.max_single_file_bytes ?? DEFAULT_MAX_WORKSPACE_FILE_BYTES
+                  )} per file).`}
+              </p>
             </div>
 
-            <div className="divide-y divide-slate-100 max-h-[440px] overflow-y-auto">
-              {vfsEntries.length === 0 ? (
+            <div className="p-3 border-b border-slate-200 space-y-2.5">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={vfsSearch}
+                  onChange={(e) => setVfsSearch(e.target.value)}
+                  placeholder="Filter virtual file paths..."
+                  className="flex-1 h-8 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:bg-white focus:border-blue-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedVfsPath('');
+                    setNewVfsPath('notes/welcome.md');
+                    setVfsEncoding('utf-8');
+                    setVfsContent('# Workspace Notes\n\nStored inside workspace.zip.\n');
+                    setInspectorMode('editor');
+                  }}
+                  className="h-8 px-2.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>New Text</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-0.5 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+                {VFS_CATEGORY_TABS.map((tab) => {
+                  const active = vfsCategory === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setVfsCategory(tab.id)}
+                      className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
+                        active
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span className="font-mono tabular-nums text-[10px] text-slate-400">
+                        {vfsCategoryCounts[tab.id]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="divide-y divide-slate-100 max-h-[420px] overflow-y-auto">
+              {filteredVfsEntries.length === 0 ? (
                 <div className="p-6 text-center text-xs text-slate-500">
-                  No files inside <span className="font-mono">workspace.zip</span> yet.
+                  {vfsEntries.length === 0 ? (
+                    <>
+                      No files inside <span className="font-mono">workspace.zip</span> yet. Upload
+                      media above or create a text file.
+                    </>
+                  ) : (
+                    'No files match the active media filter.'
+                  )}
                 </div>
               ) : (
-                vfsEntries.map((entry) => (
-                  <div
-                    key={entry.path}
-                    className={`px-4 py-2.5 flex items-center justify-between gap-2 text-xs ${
-                      selectedVfsPath === entry.path
-                        ? 'bg-blue-50 text-blue-900'
-                        : 'hover:bg-slate-50 text-slate-800'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => void handleOpenVfsFile(entry.path)}
-                      className="flex-1 text-left min-w-0 flex items-center gap-2"
+                filteredVfsEntries.map((entry) => {
+                  const meta = classifyWorkspaceFile(entry.path);
+                  return (
+                    <div
+                      key={entry.path}
+                      className={`px-4 py-2.5 flex items-center justify-between gap-2 text-xs ${
+                        selectedVfsPath === entry.path
+                          ? 'bg-blue-50 text-blue-900'
+                          : 'hover:bg-slate-50 text-slate-800'
+                      }`}
                     >
-                      <FileCode2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="font-mono truncate">{entry.path}</div>
-                        <div className="font-mono tabular-nums text-[11px] text-slate-500">
-                          {formatBytes(entry.size)} raw · {formatBytes(entry.compressed_size)} zip
-                        </div>
-                      </div>
-                    </button>
-                    {confirmDeleteVfsPath === entry.path ? (
-                      <div className="inline-flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteVfsFile(entry.path)}
-                          className="h-6 px-2 bg-red-600 hover:bg-red-700 text-white text-[11px] font-medium rounded"
-                        >
-                          Delete
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteVfsPath(null)}
-                          className="h-6 px-1.5 text-[11px] text-slate-500 hover:text-slate-900"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteVfsPath(entry.path)}
-                        title={`Delete ${entry.path}`}
-                        className="p-1 text-slate-400 hover:text-red-700 rounded shrink-0"
+                        onClick={() => void handleOpenVfsFile(entry.path)}
+                        className="flex-1 text-left min-w-0 flex items-center gap-2"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        {renderVfsEntryIcon(entry.path)}
+                        <div className="min-w-0">
+                          <div className="font-mono truncate">{entry.path}</div>
+                          <div className="font-mono tabular-nums text-[11px] text-slate-500">
+                            {meta.label} · {formatBytes(entry.size)} raw · {formatBytes(entry.compressed_size)} zip
+                          </div>
+                        </div>
                       </button>
-                    )}
-                  </div>
-                ))
+                      {confirmDeleteVfsPath === entry.path ? (
+                        <div className="inline-flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteVfsFile(entry.path)}
+                            className="h-6 px-2 bg-red-600 hover:bg-red-700 text-white text-[11px] font-medium rounded"
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteVfsPath(null)}
+                            className="h-6 px-1.5 text-[11px] text-slate-500 hover:text-slate-900"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteVfsPath(entry.path)}
+                          aria-label={`Delete ${entry.path}`}
+                          title={`Delete ${entry.path}`}
+                          className="p-1 text-slate-400 hover:text-red-700 rounded shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
               )}
             </div>
           </section>
 
-          <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5">
-            <form onSubmit={handleSaveVfsFile} className="space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-3 border-b border-slate-200">
-                <div className="flex-1">
-                  <label htmlFor="vfs-path" className="block text-xs font-medium text-slate-700 mb-1">
-                    Virtual Path inside <span className="font-mono">workspace.zip</span>
-                  </label>
-                  <input
-                    id="vfs-path"
-                    type="text"
-                    required
-                    value={selectedVfsPath || newVfsPath}
-                    onChange={(e) => {
-                      setSelectedVfsPath('');
-                      setNewVfsPath(e.target.value);
-                    }}
-                    placeholder="docs/readme.md"
-                    className="w-full h-9 px-3 font-mono text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <select
-                    aria-label="Content encoding"
-                    value={vfsEncoding}
-                    onChange={(e) => setVfsEncoding(e.target.value as 'utf-8' | 'base64')}
-                    className="h-9 px-2.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
-                  >
-                    <option value="utf-8">UTF-8</option>
-                    <option value="base64">Base64</option>
-                  </select>
-                  <button
-                    type="submit"
-                    disabled={savingVfs}
-                    className="h-9 px-4 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{savingVfs ? 'Writing...' : 'Write to ZIP'}</span>
-                  </button>
-                </div>
+          <section className="lg:col-span-7 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center p-1 bg-slate-200/70 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setInspectorMode('preview')}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    inspectorMode === 'preview'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Media Player &amp; Preview
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInspectorMode('editor')}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    inspectorMode === 'editor'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Text / Code Editor
+                </button>
               </div>
 
-              <textarea
-                value={vfsContent}
-                onChange={(e) => setVfsContent(e.target.value)}
-                rows={15}
-                spellCheck={false}
-                placeholder="Select a file from workspace.zip or enter a virtual path above to create one..."
-                className="w-full p-3.5 font-mono text-xs bg-slate-950 text-slate-100 rounded-lg focus:outline-none leading-relaxed"
+              <button
+                type="button"
+                onClick={() => onNavigate('media-player')}
+                className="text-xs font-medium text-blue-700 hover:text-blue-900 hover:underline underline-offset-4 whitespace-nowrap"
+              >
+                Open Full Media Player &rarr;
+              </button>
+            </div>
+
+            {inspectorMode === 'preview' ? (
+              <WorkspaceMediaPlayer
+                item={activeMediaItem}
+                loading={loadingVfsFile}
+                hasPrev={activeVfsIndex > 0}
+                hasNext={activeVfsIndex >= 0 && activeVfsIndex < filteredVfsEntries.length - 1}
+                playlistPosition={
+                  activeVfsIndex >= 0
+                    ? { current: activeVfsIndex + 1, total: filteredVfsEntries.length }
+                    : null
+                }
+                onPrev={() => handleStepVfsMedia(-1)}
+                onNext={() => handleStepVfsMedia(1)}
+                onDownload={activeMediaItem?.blobUrl ? handleDownloadActiveFile : undefined}
+                onEditText={
+                  activeMediaItem?.kind === 'text' ? () => setInspectorMode('editor') : undefined
+                }
+                emptyTitle="Select a media file or upload images, videos, or PDFs"
+                emptyDescription="Click any image, video, audio file, or PDF in workspace.zip to play it directly here."
               />
-            </form>
+            ) : (
+              <div className="bg-white border border-slate-200 rounded-xl p-5">
+                <form onSubmit={handleSaveVfsFile} className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-3 border-b border-slate-200">
+                    <div className="flex-1">
+                      <label htmlFor="vfs-path" className="block text-xs font-medium text-slate-700 mb-1">
+                        Virtual Path inside <span className="font-mono">workspace.zip</span>
+                      </label>
+                      <input
+                        id="vfs-path"
+                        type="text"
+                        required
+                        value={selectedVfsPath || newVfsPath}
+                        onChange={(e) => {
+                          setSelectedVfsPath('');
+                          setNewVfsPath(e.target.value);
+                        }}
+                        placeholder="docs/readme.md"
+                        className="w-full h-9 px-3 font-mono text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <select
+                        aria-label="Content encoding"
+                        value={vfsEncoding}
+                        onChange={(e) => setVfsEncoding(e.target.value as 'utf-8' | 'base64')}
+                        className="h-9 px-2.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                      >
+                        <option value="utf-8">UTF-8</option>
+                        <option value="base64">Base64</option>
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={savingVfs}
+                        className="h-9 px-4 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{savingVfs ? 'Writing...' : 'Write to ZIP'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <textarea
+                    value={vfsContent}
+                    onChange={(e) => setVfsContent(e.target.value)}
+                    rows={15}
+                    spellCheck={false}
+                    placeholder="Select a text file from workspace.zip or enter a virtual path above to create one..."
+                    className="w-full p-3.5 font-mono text-xs bg-slate-950 text-slate-100 rounded-lg focus:outline-none leading-relaxed"
+                  />
+                </form>
+              </div>
+            )}
           </section>
         </div>
       )}

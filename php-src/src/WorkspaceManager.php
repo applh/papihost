@@ -17,8 +17,8 @@ final class WorkspaceManager
 {
     private const DEFAULT_MAX_DBS = 10;
     private const DEFAULT_MAX_VFS_ENTRIES = 500;
-    private const DEFAULT_MAX_FILE_BYTES = 5242880; // 5 MB
-    private const DEFAULT_MAX_IMPORT_ZIP_BYTES = 20971520; // 20 MB
+    private const DEFAULT_MAX_FILE_BYTES = 26214400; // 25 MB
+    private const DEFAULT_MAX_IMPORT_ZIP_BYTES = 52428800; // 50 MB
 
     /** @var array<string, mixed> */
     private array $config;
@@ -113,6 +113,8 @@ final class WorkspaceManager
             'max_vfs_entries' => $this->maxVfsEntries(),
             'vfs_bytes' => $vfsInfo['archive_bytes'],
             'vfs_uncompressed_bytes' => $vfsInfo['uncompressed_bytes'],
+            'max_single_file_bytes' => $this->maxSingleFileBytes(),
+            'max_import_zip_bytes' => $this->maxImportZipBytes(),
             'total_bytes' => $totalBytes,
             'quota_bytes' => $quotaBytes,
             'usage_percent' => $quotaBytes > 0 ? round(min(100, ($totalBytes / $quotaBytes) * 100), 1) : 0.0,
@@ -467,6 +469,7 @@ final class WorkspaceManager
                     'path' => $cleanPath,
                     'size' => strlen($content),
                     'compressed_size' => (int) ($stat['comp_size'] ?? 0),
+                    'mime_type' => $this->guessMimeType($cleanPath),
                     'encoding' => $isBinary ? 'base64' : 'utf-8',
                     'content' => $isBinary ? base64_encode($content) : $content,
                     'sha256' => hash('sha256', $content),
@@ -1056,5 +1059,37 @@ final class WorkspaceManager
         if (!extension_loaded('pdo_sqlite')) {
             throw new \RuntimeException('PHP pdo_sqlite extension is required for member SQLite databases.');
         }
+    }
+
+    private function guessMimeType(string $virtualPath): string
+    {
+        $ext = strtolower(pathinfo($virtualPath, PATHINFO_EXTENSION));
+        return match ($ext) {
+            'png' => 'image/png',
+            'jpg', 'jpeg' => 'image/jpeg',
+            'webp' => 'image/webp',
+            'gif' => 'image/gif',
+            'avif' => 'image/avif',
+            'bmp' => 'image/bmp',
+            'ico' => 'image/x-icon',
+            'svg' => 'image/svg+xml',
+            'mp4', 'm4v' => 'video/mp4',
+            'webm' => 'video/webm',
+            'mov' => 'video/quicktime',
+            'ogv' => 'video/ogg',
+            'mp3' => 'audio/mpeg',
+            'wav' => 'audio/wav',
+            'ogg' => 'audio/ogg',
+            'm4a' => 'audio/mp4',
+            'aac' => 'audio/aac',
+            'flac' => 'audio/flac',
+            'opus' => 'audio/opus',
+            'pdf' => 'application/pdf',
+            'json' => 'application/json',
+            'md', 'markdown' => 'text/markdown',
+            'csv' => 'text/csv',
+            'txt', 'log' => 'text/plain',
+            default => 'application/octet-stream',
+        };
     }
 }
