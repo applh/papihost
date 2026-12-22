@@ -3,7 +3,7 @@
 > **Instructions**: Attach this file at the start of every Google AI Studio conversation and replace the latest sprint section with the handoff block generated at the end of each conversation.
 
 ## Current Status
-- **Active Phase**: **Sprint 1 Complete** — Ready to start **Sprint 2**
+- **Active Phase**: **Sprint 2 Complete** — Ready to start **Sprint 3**
 - **Target Runtime**: PHP 8.1+ on IONOS Shared Hosting (Apache 2.4, `pdo_sqlite`, `zip`, `fileinfo`, OPcache; zero Composer dependencies)
 - **Next Conversation Mode**: **Build / Code Mode** (Thinking: Medium, Temperature: `0.2`)
 
@@ -33,7 +33,7 @@
 ## Completed Sprints Log
 
 - [x] **Sprint 1**: Core Foundations (`CacheConfig`, `CacheException*`, `SafePath`, `DomainRegistry`, `public/cache/public/.htaccess`, `tests/sprint1_test.php`)
-- [ ] **Sprint 2**: SQLite Hybrid Store (`CacheEntry`, `CacheStore` with `<= 64 KB` BLOB / `> 64 KB` disk + `flock()`)
+- [x] **Sprint 2**: SQLite Hybrid Store (`CacheEntry`, `CacheStore` with `<= 64 KB` BLOB / `> 64 KB` disk + `flock()`, `tests/sprint2_test.php`)
 - [ ] **Sprint 3**: Secure Lazy ZIP Extractor (`ZipCacheExtractor` + `WorkspaceManager` invalidation hook)
 - [ ] **Sprint 4**: HTTP Responder (`WorkspaceAccessInterface`, `MemberWorkspaceAccess`, `HttpFileResponder` with `304` & `206 Range`)
 - [ ] **Sprint 5**: Multi-Domain Public Cache (`PublicPageCache`, `FrontController` Stage-1 integration, `public/.htaccess` bypass, `config.example.php`)
@@ -78,3 +78,30 @@
   - `public function all(): array`
   - `public function cacheFilePath(): string`
   - `public function clearMemoryCache(): void`
+
+### Sprint 2 — Files Created
+- `php-src/src/Cache/CacheEntry.php`
+- `php-src/src/Cache/CacheStore.php`
+- `php-src/tests/sprint2_test.php`
+
+### Sprint 2 — Public Signatures (`namespace PapiHost\Cache`)
+- `final class CacheEntry`:
+  - Constants: `TIER_PUBLIC = 'public'`, `TIER_PRIVATE_ZIP = 'private_zip'`, `STORAGE_BLOB = 'blob'`, `STORAGE_DISK = 'disk'`
+  - Readonly properties: `string $cacheKey`, `string $tier`, `?string $domain`, `string $sourceId`, `string $sourceHash`, `string $entryPath`, `string $storageMode`, `?string $blobData`, `?string $diskPath`, `string $mimeType`, `string $etag`, `int $sizeBytes`, `int $createdAt`, `int $lastAccessedAt`, `?int $expiresAt`
+  - `public function __construct(...)`
+  - `public static function fromRow(array $row): self`
+  - `public function isBlob(): bool`
+  - `public function isDisk(): bool`
+  - `public function isExpired(?int $now = null): bool`
+  - `public function withLastAccessedAt(int $lastAccessedAt): self`
+  - `public function toMetadataArray(): array`
+- `final class CacheStore`:
+  - `public function __construct(CacheConfig $config, ?callable $clock = null)`
+  - `public function config(): CacheConfig`
+  - `public function pdo(): \PDO`
+  - `public function withLock(string $cacheKey, callable $callback): mixed`
+  - `public function get(string $cacheKey): ?CacheEntry`
+  - `public function putFromStream(string $cacheKey, array $meta, $stream, int $maxBytes): CacheEntry`
+  - `public function delete(string $cacheKey): bool`
+  - `public function invalidateBySource(string $sourceId, ?string $keepSourceHash = null): int`
+  - `public function resolveAbsoluteDiskPath(CacheEntry $entry): string`
