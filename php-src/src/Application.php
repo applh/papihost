@@ -87,7 +87,16 @@ final class Application
         $database = new DatabaseManager($config);
         $system = new SystemInspector($security, $config);
         $mail = new MailService($config);
-        $workspaces = new WorkspaceManager($security, $config);
+        $cacheStore = null;
+        if (extension_loaded('pdo_sqlite') && (($config['cache']['enabled'] ?? true) !== false)) {
+            try {
+                $cacheStore = new Cache\CacheStore(Cache\CacheConfig::fromArray($config));
+            } catch (\Throwable) {
+                // Non-fatal: versioned sourceHash keys still prevent stale reads if cache store is unavailable
+                $cacheStore = null;
+            }
+        }
+        $workspaces = new WorkspaceManager($security, $config, $cacheStore);
         $members = new MemberManager($security, $config);
 
         return $this->dispatch($action, $body, $files, $deployer, $database, $system, $mail, $members, $workspaces);

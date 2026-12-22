@@ -378,7 +378,10 @@ final class MemberWorkspaceAccess implements WorkspaceAccessInterface
                 && trim($_COOKIE[$sessionName]) !== ''
                 && !headers_sent()
             ) {
-                @session_start(['use_strict_mode' => true]);
+                @session_start([
+                    'use_strict_mode' => true,
+                    'cache_limiter' => '',
+                ]);
                 $sessionStatus = session_status();
             }
         }

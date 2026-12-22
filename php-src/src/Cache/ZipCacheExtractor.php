@@ -394,7 +394,11 @@ final class ZipCacheExtractor
                 );
             }
 
-            $stream = $zip->getStream($normalizedEntry);
+            // Prefer index-bound getStreamIndex() (PHP 8.2+) so the extracted stream is strictly
+            // bound to the exact central-directory index validated above (defeats duplicate-name smuggling).
+            $stream = method_exists($zip, 'getStreamIndex')
+                ? $zip->getStreamIndex($index)
+                : $zip->getStream($normalizedEntry);
             if (!is_resource($stream)) {
                 throw new CacheException(
                     sprintf("Unable to open stream for ZIP entry '%s'.", $normalizedEntry)
@@ -521,6 +525,10 @@ final class ZipCacheExtractor
             throw new CacheSecurityException('ZIP archive path escapes allowed root directories.');
         }
 
+        // Defense-in-depth: reject intermediate symlinks inside an allowed root
+        // (prevents cross-member symlink redirection such as ada-dev/vfs -> bob-dev/vfs)
+        $this->assertNoSymlinkSegmentsWithinRoots($trimmed, $resolvedRoots);
+
         if (!is_file($realZip)) {
             throw new CacheNotFoundException('Resolved ZIP path is not a regular file.');
         }
@@ -530,6 +538,54 @@ final class ZipCacheExtractor
         }
 
         return $realZip;
+    }
+
+    /**
+     * Rejects any symbolic link component inside an allowed root along `$candidatePath`.
+     *
+     * @param string[] $resolvedRoots
+     * @throws CacheSecurityException
+     */
+    private function assertNoSymlinkSegmentsWithinRoots(string $candidatePath, array $resolvedRoots): void
+    {
+        $normalizedCandidate = str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $candidatePath);
+
+        foreach ($this->allowedRoots as $rawRoot) {
+            $realRoot = realpath($rawRoot);
+            if ($realRoot === false || !in_array(rtrim($realRoot, DIRECTORY_SEPARATOR), $resolvedRoots, true)) {
+                continue;
+            }
+
+            $prefixes = array_unique([
+                rtrim(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $rawRoot), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR,
+                rtrim($realRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR,
+            ]);
+
+            foreach ($prefixes as $prefix) {
+                if (!str_starts_with($normalizedCandidate, $prefix)) {
+                    continue;
+                }
+
+                $relative = substr($normalizedCandidate, strlen($prefix));
+                $segments = array_values(array_filter(
+                    explode(DIRECTORY_SEPARATOR, $relative),
+                    static fn(string $seg): bool => $seg !== '' && $seg !== '.'
+                ));
+
+                $cursor = rtrim($prefix, DIRECTORY_SEPARATOR);
+                foreach ($segments as $segment) {
+                    if ($segment === '..') {
+                        throw new CacheSecurityException('ZIP archive path traversal is not permitted.');
+                    }
+                    $cursor .= DIRECTORY_SEPARATOR . $segment;
+                    if (is_link($cursor)) {
+                        throw new CacheSecurityException('ZIP archive path must not traverse symbolic links.');
+                    }
+                }
+
+                return;
+            }
+        }
     }
 
     /**

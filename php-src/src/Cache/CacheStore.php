@@ -97,6 +97,9 @@ final class CacheStore
             throw new CacheException(sprintf("Failed to acquire exclusive lock on '%s'.", $lockPath));
         }
 
+        // Refresh lockfile mtime while locked so GC never treats actively used locks as stale
+        @touch($lockPath);
+
         try {
             return $callback();
         } finally {
@@ -394,7 +397,9 @@ final class CacheStore
         $diskPathsToUnlink = [];
         $deletedCount = 0;
 
-        $this->pdo->beginTransaction();
+        // Use BEGIN IMMEDIATE so SQLite honors busy_timeout instead of failing immediately
+        // on a DEFERRED read-to-write lock upgrade under concurrent IONOS PHP workers.
+        $this->pdo->exec('BEGIN IMMEDIATE');
         try {
             if ($keepSourceHash === null) {
                 $select = $this->pdo->prepare(
@@ -437,10 +442,12 @@ final class CacheStore
                 $deletedCount = $del->rowCount();
             }
 
-            $this->pdo->commit();
+            $this->pdo->exec('COMMIT');
         } catch (\Throwable $e) {
-            if ($this->pdo->inTransaction()) {
-                $this->pdo->rollBack();
+            try {
+                $this->pdo->exec('ROLLBACK');
+            } catch (\Throwable) {
+                // Ignore rollback failure when transaction is no longer active
             }
             throw new CacheException('Failed to invalidate cache entries by source.', 0, $e);
         }
@@ -483,9 +490,14 @@ final class CacheStore
             // Set busy_timeout first so journal_mode / schema DDL wait gracefully under contention
             $pdo->exec('PRAGMA busy_timeout = 5000');
 
-            // Strictly allowlisted from CacheConfig ('DELETE' default for IONOS NFS safety, or 'WAL')
+            // Strictly allowlisted from CacheConfig ('DELETE' default for IONOS NFS safety, or 'WAL').
+            // Check current mode first to avoid unnecessary write-lock acquisition on hot read paths.
             $journalMode = $this->config->sqliteJournalMode === 'WAL' ? 'WAL' : 'DELETE';
-            $pdo->exec('PRAGMA journal_mode = ' . $journalMode);
+            $currentMode = strtolower((string) $pdo->query('PRAGMA journal_mode')->fetchColumn());
+            if ($currentMode !== strtolower($journalMode)) {
+                $pdo->exec('PRAGMA journal_mode = ' . $journalMode);
+            }
+
             $pdo->exec('PRAGMA synchronous = NORMAL');
             $pdo->exec('PRAGMA temp_store = MEMORY');
 
@@ -502,6 +514,16 @@ final class CacheStore
     private function initializeSchema(): void
     {
         try {
+            // Fast read-only check avoids issuing DDL write locks on every hot HTTP request
+            $existingObjects = (int) $this->pdo->query(
+                "SELECT COUNT(*) FROM sqlite_master "
+                . "WHERE name IN ('cache_entries', 'idx_cache_lru', 'idx_cache_source', 'idx_cache_expires')"
+            )->fetchColumn();
+
+            if ($existingObjects >= 4) {
+                return;
+            }
+
             $this->pdo->exec(
                 "CREATE TABLE IF NOT EXISTS cache_entries (
                     cache_key        TEXT PRIMARY KEY,

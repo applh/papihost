@@ -62,6 +62,7 @@ final class WorkspaceManager
         $mainDb = $dirs['db'] . DIRECTORY_SEPARATOR . 'main.sqlite';
         if (!is_file($mainDb) && extension_loaded('pdo_sqlite')) {
             $pdo = new PDO('sqlite:' . $mainDb);
+            $pdo->exec('PRAGMA busy_timeout = 5000');
             $pdo->exec('PRAGMA journal_mode = DELETE');
             $pdo = null;
         }
@@ -197,6 +198,7 @@ final class WorkspaceManager
         }
 
         $pdo = new PDO('sqlite:' . $dbPath);
+        $pdo->exec('PRAGMA busy_timeout = 5000');
         $pdo->exec('PRAGMA journal_mode = DELETE');
         $pdo = null;
 
@@ -457,14 +459,16 @@ final class WorkspaceManager
                 }
 
                 $size = (int) ($stat['size'] ?? 0);
-                if ($size > $this->maxSingleFileBytes()) {
+                if ($size < 0 || $size > $this->maxSingleFileBytes()) {
                     throw new \RuntimeException('File exceeds maximum readable single-file size limit.');
                 }
 
-                $content = $zip->getFromName($cleanPath);
-                if (!is_string($content)) {
-                    throw new \RuntimeException('Failed to read file from workspace ZIP.');
-                }
+                $content = $this->readZipEntryStreamBounded(
+                    $zip,
+                    $cleanPath,
+                    isset($stat['index']) ? (int) $stat['index'] : null,
+                    $this->maxSingleFileBytes()
+                );
 
                 $isBinary = str_contains($content, "\0") || !mb_check_encoding($content, 'UTF-8');
 
@@ -700,7 +704,7 @@ final class WorkspaceManager
                             continue;
                         }
 
-                        // Reject POSIX symlinks stored in ZIP external attributes
+                        // Reject POSIX symlinks and non-regular file types stored in ZIP external attributes
                         $opsys = 0;
                         $attr = 0;
                         if ($src->getExternalAttributesIndex($i, $opsys, $attr)) {
@@ -708,26 +712,24 @@ final class WorkspaceManager
                             if ($posixMode === 0120000) {
                                 throw new \InvalidArgumentException('Symbolic links inside imported ZIP archives are not allowed.');
                             }
+                            if ($posixMode !== 0 && $posixMode !== 0100000) {
+                                throw new \InvalidArgumentException('Non-regular file entries inside imported ZIP archives are not allowed.');
+                            }
                         }
 
                         $cleanPath = $this->normalizeVirtualPath($rawName, false);
                         $uncompressedSize = (int) ($stat['size'] ?? 0);
-                        if ($uncompressedSize > $this->maxSingleFileBytes()) {
+                        if ($uncompressedSize < 0 || $uncompressedSize > $this->maxSingleFileBytes()) {
                             throw new \InvalidArgumentException(
                                 sprintf('Imported file "%s" exceeds single-file size limit.', $cleanPath)
                             );
                         }
 
-                        $data = $src->getFromIndex($i);
-                        if (!is_string($data)) {
-                            throw new \InvalidArgumentException('Could not read entry "' . $cleanPath . '" from uploaded ZIP.');
-                        }
+                        $remainingQuota = max(0, $quotaBytes - $totalIncomingBytes);
+                        $entryByteCap = min($this->maxSingleFileBytes(), $remainingQuota);
+                        $data = $this->readZipEntryStreamBounded($src, $rawName, $i, $entryByteCap);
 
                         $actualSize = strlen($data);
-                        if ($actualSize > $this->maxSingleFileBytes()) {
-                            throw new \InvalidArgumentException('Imported file "' . $cleanPath . '" exceeds single-file size limit.');
-                        }
-
                         $totalIncomingBytes += $actualSize;
                         $validatedEntries[$cleanPath] = $data;
 
@@ -1069,6 +1071,53 @@ final class WorkspaceManager
         if (!extension_loaded('pdo_sqlite')) {
             throw new \RuntimeException('PHP pdo_sqlite extension is required for member SQLite databases.');
         }
+    }
+
+    /**
+     * Streams a ZIP entry in 64 KB chunks while enforcing an actual decompressed byte cap
+     * so forged-header Zip Bombs abort immediately without exhausting PHP memory.
+     */
+    private function readZipEntryStreamBounded(ZipArchive $zip, string $entryName, ?int $index, int $maxBytes): string
+    {
+        $stream = ($index !== null && method_exists($zip, 'getStreamIndex'))
+            ? $zip->getStreamIndex($index)
+            : $zip->getStream($entryName);
+
+        if (!is_resource($stream)) {
+            throw new \RuntimeException('Could not open stream for ZIP entry "' . $entryName . '".');
+        }
+
+        $buffer = '';
+        $total = 0;
+
+        try {
+            while (!feof($stream)) {
+                $chunk = fread($stream, 65536);
+                if ($chunk === false) {
+                    throw new \RuntimeException('Failed reading stream for ZIP entry "' . $entryName . '".');
+                }
+                if ($chunk === '') {
+                    $meta = stream_get_meta_data($stream);
+                    if ($meta['eof']) {
+                        break;
+                    }
+                    continue;
+                }
+
+                $total += strlen($chunk);
+                if ($total > $maxBytes) {
+                    throw new \InvalidArgumentException(
+                        sprintf('ZIP entry "%s" exceeded maximum allowed decompressed size (%d bytes).', $entryName, $maxBytes)
+                    );
+                }
+
+                $buffer .= $chunk;
+            }
+        } finally {
+            @fclose($stream);
+        }
+
+        return $buffer;
     }
 
     private function invalidateWorkspaceCache(string $memberId): void

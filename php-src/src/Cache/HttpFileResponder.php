@@ -41,7 +41,9 @@ final class HttpFileResponder
         'text/ecmascript' => true,
         'text/xml' => true,
         'application/xml' => true,
+        'text/xsl' => true,
         'application/mathml+xml' => true,
+        'application/x-httpd-php' => true,
         'application/x-shockwave-flash' => true,
         'multipart/related' => true,
         'message/rfc822' => true,
@@ -613,6 +615,13 @@ final class HttpFileResponder
         if ($plan['sendBody'] && ini_get('zlib.output_compression')) {
             @ini_set('zlib.output_compression', '0');
         }
+        if ($plan['status'] === 206 && function_exists('apache_setenv')) {
+            @apache_setenv('no-gzip', '1');
+        }
+
+        // Remove any ambient PHP session cache_limiter headers so ETag/Cache-Control stay authoritative
+        @header_remove('Pragma');
+        @header_remove('Expires');
 
         http_response_code($plan['status']);
 

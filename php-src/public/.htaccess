@@ -18,6 +18,11 @@
   # Pass Authorization header through CGI/FastCGI/PHP-FPM
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
+  # Block direct external HTTP requests to /cache/ (prevent cross-domain cache
+  # enumeration and cookie-check bypass) while allowing internal Apache rewrites
+  RewriteCond %{THE_REQUEST} ^[A-Z]+\s+/+cache(?:/|\s|\?) [NC]
+  RewriteRule ^ - [R=404,L]
+
   # ---------------------------------------------------------------------------
   # Tier-1 Public Cache Bypass (0 ms PHP boot on IONOS Apache 2.4)
   # Applies strictly to GET/HEAD, empty query string, validated lowercase
@@ -87,6 +92,11 @@
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteCond %{REQUEST_FILENAME} !-d
   RewriteRule ^ index.php [QSA,L]
+</IfModule>
+
+<IfModule mod_setenvif.c>
+  # Prevent mod_deflate from re-encoding PHP 206 Partial Content streams on /workspace/
+  SetEnvIfNoCase Request_URI "^/workspace/" no-gzip
 </IfModule>
 
 <IfModule mod_deflate.c>

@@ -19,8 +19,8 @@ RemoveType .php .php3 .php4 .php5 .php7 .php8 .phtml .phar .pht .phps .cgi .pl .
   </IfModule>
 </FilesMatch>
 
-# Defense-in-depth: block any script or config file (including double extensions like .php.jpg)
-<FilesMatch "\.(?:php[0-9]?|phtml|phar|pht|phps|cgi|pl|py|sh|inc|ini)(?:\.|$)">
+# Defense-in-depth: block any script or config file (case-insensitive, including double extensions like .PHP.jpg)
+<FilesMatch "(?i)\.(?:php[0-9]?|phtml|phar|pht|phps|cgi|pl|py|sh|shtml|asp|aspx|jsp|inc|ini|htaccess|htpasswd)(?:\.|$)">
   SetHandler default-handler
   <IfModule mod_authz_core.c>
     Require all denied
@@ -33,4 +33,5 @@ RemoveType .php .php3 .php4 .php5 .php7 .php8 .phtml .phar .pht .phps .cgi .pl .
 
 <IfModule mod_headers.c>
   Header always set X-Content-Type-Options "nosniff"
+  Header always set X-PapiHost-Cache "HIT"
 </IfModule>

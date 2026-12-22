@@ -6,6 +6,7 @@ namespace PapiHost;
 use PapiHost\Cache\CacheConfig;
 use PapiHost\Cache\CacheEntry;
 use PapiHost\Cache\CacheException;
+use PapiHost\Cache\CacheGarbageCollector;
 use PapiHost\Cache\CacheNotFoundException;
 use PapiHost\Cache\CacheSecurityException;
 use PapiHost\Cache\CacheStore;
@@ -525,6 +526,7 @@ final class FrontController
             'Last-Modified' => $lastModified,
             'Cache-Control' => 'public, max-age=' . $ttl,
             'X-Content-Type-Options' => 'nosniff',
+            'X-PapiHost-Cache' => 'MISS',
         ];
 
         $ifNoneMatch = self::readServerHeader($srv, 'HTTP_IF_NONE_MATCH');
@@ -576,6 +578,13 @@ final class FrontController
         }
 
         if ($result['entry'] instanceof CacheEntry && $result['store'] instanceof CacheStore && $result['config'] instanceof CacheConfig) {
+            if ($result['config']->enabled && $result['config']->probabilisticGcPercent > 0) {
+                try {
+                    (new CacheGarbageCollector($result['store'], $result['config']))->maybeRun();
+                } catch (\Throwable) {
+                    // Best-effort probabilistic fallback GC must never fail file delivery
+                }
+            }
             $responder = new HttpFileResponder($result['store'], $result['config']);
             $responder->respond($result['entry'], true);
         }
