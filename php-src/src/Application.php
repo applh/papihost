@@ -415,6 +415,34 @@ final class Application
                 return (new Domains\ReverseProxyHandler($config))->probeUpstream($targetUrl, $blocked, $timeout);
             })(),
 
+            'domains.zip.stage' => (new Domains\DomainManager($security, $config))->stageZip($body),
+
+            'domains.zip.fetch_url' => (new Domains\DomainManager($security, $config))->fetchZipFromUrl(
+                (string) ($body['url'] ?? ''),
+                isset($body['branch']) && is_string($body['branch']) ? (string) $body['branch'] : null,
+                isset($body['sha256']) && is_string($body['sha256']) ? (string) $body['sha256'] : null
+            ),
+
+            'domains.zip.inspect' => (new Domains\DomainManager($security, $config))->inspectZip(
+                isset($body['upload_id']) && is_string($body['upload_id'])
+                    ? (string) $body['upload_id']
+                    : (isset($_GET['upload_id']) && is_string($_GET['upload_id']) ? (string) $_GET['upload_id'] : null),
+                isset($body['host']) && is_string($body['host'])
+                    ? (string) $body['host']
+                    : (isset($_GET['host']) && is_string($_GET['host']) ? (string) $_GET['host'] : null),
+                isset($body['zip_docroot']) && is_string($body['zip_docroot'])
+                    ? (string) $body['zip_docroot']
+                    : null
+            ),
+
+            'domains.zip.publish' => (new Domains\DomainManager($security, $config))->publishZip($body),
+
+            'domains.zip.docroot' => (new Domains\DomainManager($security, $config))->setZipDocroot(
+                (string) ($body['host'] ?? ''),
+                (string) ($body['zip_docroot'] ?? ''),
+                array_key_exists('zip_spa_fallback', $body) ? (bool) $body['zip_spa_fallback'] : null
+            ),
+
             default => throw new \InvalidArgumentException('Unknown API action: ' . $action),
         };
     }

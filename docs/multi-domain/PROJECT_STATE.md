@@ -2,7 +2,7 @@
 
 > **Phase 1 Status (`single_html` + `proxy`)**: **Implemented** — Sprints 1–6 completed across PHP agent, Next.js Console, tests, and IONOS documentation.
 >
-> **Phase 2 Status (`zip_site` — Upload, GitHub Repo & Direct URL + Document Root Selection)**: **In Progress** — Q8–Q12 locked; **Sprints 7–9 completed**; ready for **Sprint 10** (Root Admin REST API `domains.zip.*`, `ROOT_ADMIN_ONLY_TOOLS` MCP tools, and Next.js `phpClient.ts` bridge).
+> **Phase 2 Status (`zip_site` — Upload, GitHub Repo & Direct URL + Document Root Selection)**: **In Progress** — Q8–Q12 locked; **Sprints 7–10 completed**; ready for **Sprint 11** (Next.js Console `DomainZipPicker`, `lib/domainValidation.ts` + tests, and `DomainsPanel` 3rd `ZIP Site` mode).
 
 ---
 
@@ -42,7 +42,7 @@
 - [x] **Sprint 7**: Additive SQLite Migration (`PRAGMA table_info` + 8 `zip_*` columns incl. `zip_source_type`, `zip_source_url`), `DomainRecord::MODE_ZIP_SITE`, `DomainRegistry` `zip_*` compilation, `DomainManager` metadata preservation & `config.example.php` limits
 - [x] **Sprint 8**: `DomainZipService` (chunked staging, GitHub/direct HTTPS URL fetch with `ProxySecurityGuard` IP pinning, central-directory folder tree inspection, atomic `site.zip` publish, instant docroot switch) & `DomainManager` wiring
 - [x] **Sprint 9**: `PublicPageCache::putFromStream()`, lazy `ZipSiteHandler` (docroot confinement, `getStreamIndex()`, `ETag`/`304`, optional SPA fallback) & `FrontController` dispatch
-- [ ] **Sprint 10**: Root Admin REST API (`domains.zip.*` incl. `fetch_url`), `ROOT_ADMIN_ONLY_TOOLS` MCP (`papihost_domains_zip_*`), `phpClient.ts` allowlist & 60 s timeout
+- [x] **Sprint 10**: Root Admin REST API (`domains.zip.*` incl. `fetch_url`), `ROOT_ADMIN_ONLY_TOOLS` MCP (`papihost_domains_zip_*`), `phpClient.ts` allowlist & 60 s timeout
 - [ ] **Sprint 11**: Next.js Console `DomainZipPicker` (Upload `.zip` + GitHub Repo + Direct ZIP URL tabs, `jszip` folder tree, chunk uploader, docroot switcher & 1-click re-sync), `lib/domainValidation.ts` + unit tests, `DomainsPanel` 3rd mode
 - [ ] **Sprint 12**: Adversarial ZIP & remote-URL SSRF security audit, Phase 2 fixtures in `php-src/tests/multi_domain_test.php` & final IONOS runbook sign-off
 
@@ -89,6 +89,18 @@
 - **`PapiHost\FrontController`** (`php-src/src/FrontController.php`):
   - Dispatches `mode === 'zip_site'` to `ZipSiteHandler` inside `prepareFrontSiteResponse()` and adds `streamZipEntry()` in `tryHandleFrontSite()` for chunked 64 KB streaming of large uncached ZIP entries.
 
+## Sprint 10 Handoff Notes (Exact Implemented Signatures)
+
+- **`PapiHost\Application`** (`php-src/src/Application.php`):
+  - Routed signed Root Admin REST actions: `domains.zip.stage` (`DomainManager::stageZip`), `domains.zip.fetch_url` (`DomainManager::fetchZipFromUrl`), `domains.zip.inspect` (`DomainManager::inspectZip`), `domains.zip.publish` (`DomainManager::publishZip`), and `domains.zip.docroot` (`DomainManager::setZipDocroot`).
+- **`PapiHost\McpServer`** (`php-src/src/McpServer.php`):
+  - Added `'domains.zip.stage'`, `'domains.zip.fetch_url'`, `'domains.zip.publish'`, and `'domains.zip.docroot'` to `WRITE_ACTIONS`.
+  - Registered `'papihost_domains_zip_stage'`, `'papihost_domains_zip_fetch_url'`, `'papihost_domains_zip_inspect'`, `'papihost_domains_zip_publish'`, and `'papihost_domains_zip_set_docroot'` strictly inside `ROOT_ADMIN_ONLY_TOOLS`, mapped them in `mapToolToAction()`, updated `papihost_domains_list`/`upsert`/`delete` descriptions/schemas for `zip_site` & `zip_spa_fallback`, and exposed JSON schemas for all 5 ZIP tools in `getAllTools()`.
+- **`PapiHost\SeoControl`** (`php-src/src/SeoControl.php`):
+  - Verified host-aware `robots.txt` and `sitemap.xml` compatibility for `zip_site` domains (reads compiled `seo_allow_bots` & `primary_host` from `DomainRegistry` via `FrontController`; no changes needed).
+- **`lib/server/phpClient.ts`**:
+  - Added all 5 `domains.zip.*` actions to `ALLOWED_PHP_ACTIONS`, marked the 4 mutating actions (`stage`, `fetch_url`, `publish`, `docroot`) in `WRITE_ACTIONS` so read-only hosts block them on the Next.js control plane, and enabled the 60 s `isLongRunning` timeout for `action.startsWith('domains.zip.')`.
+
 ---
 
 ## Key Artifacts & File Inventory
@@ -97,7 +109,7 @@
 - `README.md` — Multi-domain pack overview covering Single HTML, Site Proxy & Phase 2 ZIP Site (Upload, GitHub Repo & Direct URL)
 - `AI_STUDIO_PLAYBOOK.md` — Google AI Studio workflow, multi-domain extension best practices & mandatory Solutions/Pros/Cons/Recommendation protocol
 - `ARCHITECTURE.md` — Shared DocumentRoot pipeline, extension invariants, SQLite migrations, Phase 1 engines & Phase 2 `zip_site` engine + GitHub/URL fetch + security matrix
-- `AGILE_IMPLEMENTATION_PLAN.md` — Phase 1 (Sprints 1–6 done) + Phase 2 (Sprints 7–9 done; Sprints 10–12 ready-to-paste AI Studio prompts)
+- `AGILE_IMPLEMENTATION_PLAN.md` — Phase 1 (Sprints 1–6 done) + Phase 2 (Sprints 7–10 done; Sprints 11–12 ready-to-paste AI Studio prompts)
 - `IONOS_DEPLOYMENT.md` — IONOS Domain Center, SSL, PHP `zip`/inode/chunking setup, Phase 1 & Phase 2 `curl` smoke tests, and recovery guide
 - `PROJECT_STATE.md` — This state tracker
 

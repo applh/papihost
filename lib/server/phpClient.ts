@@ -67,6 +67,11 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'domains.html.set',
   'domains.cache.purge',
   'domains.test_proxy',
+  'domains.zip.stage',
+  'domains.zip.fetch_url',
+  'domains.zip.inspect',
+  'domains.zip.publish',
+  'domains.zip.docroot',
 ]);
 
 const WRITE_ACTIONS = new Set([
@@ -96,6 +101,10 @@ const WRITE_ACTIONS = new Set([
   'domains.delete',
   'domains.html.set',
   'domains.cache.purge',
+  'domains.zip.stage',
+  'domains.zip.fetch_url',
+  'domains.zip.publish',
+  'domains.zip.docroot',
 ]);
 
 export interface PhpAgentResponse {
@@ -135,7 +144,8 @@ export async function callPhpAgentByCredentials(
     action === 'workspace.vfs.write' ||
     action === 'workspace.vfs.read' ||
     action === 'workspace.vfs.import' ||
-    action === 'workspace.vfs.export';
+    action === 'workspace.vfs.export' ||
+    action.startsWith('domains.zip.');
   const timeoutMs = isLongRunning ? 60000 : 15000;
 
   const result = await dispatchPhpHostRequest({

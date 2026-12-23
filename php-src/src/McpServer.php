@@ -53,6 +53,10 @@ final class McpServer
         'domains.delete',
         'domains.html.set',
         'domains.cache.purge',
+        'domains.zip.stage',
+        'domains.zip.fetch_url',
+        'domains.zip.publish',
+        'domains.zip.docroot',
     ];
 
     /** @var string[] */
@@ -67,6 +71,11 @@ final class McpServer
         'papihost_domains_set_html',
         'papihost_domains_purge_cache',
         'papihost_domains_test_proxy',
+        'papihost_domains_zip_stage',
+        'papihost_domains_zip_fetch_url',
+        'papihost_domains_zip_inspect',
+        'papihost_domains_zip_publish',
+        'papihost_domains_zip_set_docroot',
     ];
 
     /** @var string[] */
@@ -990,6 +999,11 @@ final class McpServer
                 'payload' => ['host' => (string) ($args['host'] ?? '')],
             ],
             'papihost_domains_test_proxy' => ['action' => 'domains.test_proxy', 'payload' => $args],
+            'papihost_domains_zip_stage' => ['action' => 'domains.zip.stage', 'payload' => $args],
+            'papihost_domains_zip_fetch_url' => ['action' => 'domains.zip.fetch_url', 'payload' => $args],
+            'papihost_domains_zip_inspect' => ['action' => 'domains.zip.inspect', 'payload' => $args],
+            'papihost_domains_zip_publish' => ['action' => 'domains.zip.publish', 'payload' => $args],
+            'papihost_domains_zip_set_docroot' => ['action' => 'domains.zip.docroot', 'payload' => $args],
             default => null,
         };
     }
@@ -1302,16 +1316,16 @@ final class McpServer
                 'mode' => ['type' => 'string', 'enum' => ['replace', 'merge']],
             ], ['member_id', 'zip_base64']),
             $this->toolDef('papihost_domains_list', '[root_admin only] List dynamically managed multi-domain configurations served by this shared document root.', [
-                'search' => ['type' => 'string', 'description' => 'Optional hostname, alias, or target URL filter.'],
-                'mode' => ['type' => 'string', 'enum' => ['single_html', 'proxy', '']],
+                'search' => ['type' => 'string', 'description' => 'Optional hostname, alias, docroot, source URL, or target URL filter.'],
+                'mode' => ['type' => 'string', 'enum' => ['single_html', 'proxy', 'zip_site', '']],
             ]),
             $this->toolDef('papihost_domains_get', '[root_admin only] Fetch configuration details (and optional HTML body) for a managed domain.', [
                 'host' => ['type' => 'string', 'description' => 'Primary domain hostname (e.g. launch.example.com).'],
                 'include_html' => ['type' => 'boolean', 'description' => 'Include raw HTML content when in single_html mode.'],
             ], ['host']),
-            $this->toolDef('papihost_domains_upsert', '[root_admin only] Create or update a managed domain in single_html or proxy mode, compile OPcache registry, and purge stale cache.', [
+            $this->toolDef('papihost_domains_upsert', '[root_admin only] Create or update a managed domain in single_html, proxy, or zip_site mode, compile OPcache registry, and purge stale cache.', [
                 'host' => ['type' => 'string', 'description' => 'Primary domain hostname.'],
-                'mode' => ['type' => 'string', 'enum' => ['single_html', 'proxy']],
+                'mode' => ['type' => 'string', 'enum' => ['single_html', 'proxy', 'zip_site']],
                 'enabled' => ['type' => 'boolean'],
                 'aliases' => ['type' => 'array', 'items' => ['type' => 'string']],
                 'canonical_redirect' => ['type' => 'boolean', 'description' => 'Redirect alias hostnames to primary host with 301.'],
@@ -1324,9 +1338,10 @@ final class McpServer
                 'proxy_rewrite_redirects' => ['type' => 'boolean'],
                 'proxy_timeout_sec' => ['type' => 'integer'],
                 'proxy_max_bytes' => ['type' => 'integer'],
+                'zip_spa_fallback' => ['type' => 'boolean', 'description' => 'Fallback extensionless 404 routes to <zip_docroot>/index.html in zip_site mode.'],
                 'notes' => ['type' => 'string'],
             ], ['host', 'mode']),
-            $this->toolDef('papihost_domains_delete', '[root_admin only] Delete a managed domain, remove its stored HTML, purge its public cache, and recompile DomainRegistry.', [
+            $this->toolDef('papihost_domains_delete', '[root_admin only] Delete a managed domain, remove its stored HTML and site.zip archive, purge its public cache, and recompile DomainRegistry.', [
                 'host' => ['type' => 'string', 'description' => 'Primary domain hostname to remove.'],
             ], ['host']),
             $this->toolDef('papihost_domains_get_html', '[root_admin only] Read the stored Single-HTML document for a managed domain.', [
@@ -1344,6 +1359,41 @@ final class McpServer
                 'host' => ['type' => 'string', 'description' => 'Optional existing proxy hostname to probe.'],
                 'timeout_sec' => ['type' => 'integer', 'description' => 'Timeout in seconds (1-15).'],
             ]),
+            $this->toolDef('papihost_domains_zip_stage', '[root_admin only] Stage a sequential base64 chunk of a site ZIP archive outside public/ for inspection and publishing to a zip_site domain.', [
+                'upload_id' => ['type' => 'string', 'description' => 'Staged upload ID (dzip_...); omit on chunk_index 0 to allocate a new ID.'],
+                'chunk_index' => ['type' => 'integer', 'description' => 'Zero-based sequential chunk index.'],
+                'total_chunks' => ['type' => 'integer', 'description' => 'Total number of chunks (1-200).'],
+                'chunk_base64' => ['type' => 'string', 'description' => 'Base64-encoded chunk bytes.'],
+                'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 checksum verified on the final chunk.'],
+            ], ['chunk_index', 'total_chunks', 'chunk_base64']),
+            $this->toolDef('papihost_domains_zip_fetch_url', '[root_admin only] Safely download a site ZIP archive from a GitHub repository URL (repo, /tree/<branch>[/<folder>], or release ZIP) or any public HTTPS .zip URL into private staging and inspect its folder tree.', [
+                'url' => ['type' => 'string', 'description' => 'Public HTTPS GitHub repository URL or direct .zip URL.'],
+                'branch' => ['type' => 'string', 'description' => 'Optional GitHub branch, tag, or commit ref override.'],
+                'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 digest of the downloaded archive.'],
+            ], ['url']),
+            $this->toolDef('papihost_domains_zip_inspect', '[root_admin only] Inspect folders, candidate index.html document roots, file counts, and static-only security warnings inside a staged upload_id or already-published zip_site domain.', [
+                'upload_id' => ['type' => 'string', 'description' => 'Completed staged upload ID (dzip_...).'],
+                'host' => ['type' => 'string', 'description' => 'Existing zip_site hostname to inspect its published site.zip archive.'],
+                'zip_docroot' => ['type' => 'string', 'description' => 'Optional relative folder inside the archive to inspect specifically.'],
+            ]),
+            $this->toolDef('papihost_domains_zip_publish', '[root_admin only] Validate a selected folder as zip_docroot, atomically publish a staged ZIP archive to storage/domains/<host>/site.zip, update SQLite, purge public cache, and recompile OPcache DomainRegistry.', [
+                'host' => ['type' => 'string', 'description' => 'Primary domain hostname (e.g. site.example.com).'],
+                'upload_id' => ['type' => 'string', 'description' => 'Completed staged upload ID (dzip_...) returned by stage or fetch_url.'],
+                'zip_docroot' => ['type' => 'string', 'description' => 'Relative folder inside the ZIP to serve as document root (empty string for archive root).'],
+                'zip_spa_fallback' => ['type' => 'boolean', 'description' => 'Serve <zip_docroot>/index.html on extensionless 404 routes for SPAs.'],
+                'enabled' => ['type' => 'boolean'],
+                'aliases' => ['type' => 'array', 'items' => ['type' => 'string']],
+                'canonical_redirect' => ['type' => 'boolean'],
+                'cache_public' => ['type' => 'boolean'],
+                'cache_ttl_sec' => ['type' => 'integer'],
+                'seo_allow_bots' => ['type' => 'boolean'],
+                'notes' => ['type' => 'string'],
+            ], ['host', 'upload_id']),
+            $this->toolDef('papihost_domains_zip_set_docroot', '[root_admin only] Instantly switch the active zip_docroot folder (and/or zip_spa_fallback) on an existing zip_site domain without re-uploading site.zip, purging caches and recompiling DomainRegistry.', [
+                'host' => ['type' => 'string', 'description' => 'Existing zip_site domain hostname.'],
+                'zip_docroot' => ['type' => 'string', 'description' => 'New relative folder inside site.zip to serve as document root (empty string for archive root).'],
+                'zip_spa_fallback' => ['type' => 'boolean', 'description' => 'Optional SPA fallback toggle update.'],
+            ], ['host', 'zip_docroot']),
         ];
     }
 
