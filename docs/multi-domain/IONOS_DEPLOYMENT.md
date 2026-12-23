@@ -1,6 +1,6 @@
 # IONOS Shared Hosting Multi-Domain Deployment Runbook
 
-Step-by-step operations guide for serving multiple independent domains from a single `php-src/public/` DocumentRoot on **IONOS shared hosting**.
+Step-by-step operations guide for serving multiple independent domains (`single_html`, `proxy`, and Phase 2 `zip_site`) from a single `php-src/public/` DocumentRoot on **IONOS shared hosting**.
 
 ---
 
@@ -21,39 +21,62 @@ Step-by-step operations guide for serving multiple independent domains from a si
    curl -I https://launch.example.com/
    ```
 
-## 3. Configure Management-Plane Isolation (`config/config.php`)
+## 3. Configure Management-Plane Isolation & ZIP Limits (`config/config.php`)
 
-Before onboarding customer or proxied domains, explicitly list your administration hostname(s) in `php-src/config/config.php`:
+Before onboarding customer, proxied, or ZIP-hosted domains, explicitly list your administration hostname(s) and confirm `domains_manager` limits in `php-src/config/config.php`:
 
 ```php
 'management_hosts' => [
     'admin.applh.com',
     'applh.com',
 ],
+
+'domains_manager' => [
+    'storage_dir' => $baseDir . '/storage/domains',
+    'sqlite_path' => $baseDir . '/storage/data/domains.sqlite',
+    'max_html_bytes' => 2 * 1024 * 1024,               // 2 MB Single-HTML cap
+    'max_zip_bytes' => 50 * 1024 * 1024,               // 50 MB compressed ZIP upload cap
+    'max_zip_uncompressed_bytes' => 150 * 1024 * 1024, // 150 MB uncompressed ceiling
+    'max_zip_single_file_bytes' => 20 * 1024 * 1024,   // 20 MB single asset ceiling
+    'max_zip_files' => 5000,                           // Max entries per ZIP archive
+    'staged_zip_ttl_sec' => 3600,                      // Prune stale _staging/ uploads after 1 hour
+    'allowed_zip_hosts' => [],                         // Empty = any public HTTPS URL (SSRF-guarded); or restrict e.g. ['github.com', 'codeload.github.com']
+],
 ```
 
 > **Safety Tip**: Test `/api/health` and `/mcp` on your management host **immediately** after saving `config.php`. If `management_hosts` is left empty `[]`, PapiHost preserves backward-compatible access on all hosts until you populate it.
 
-## 4. Verify Directory Permissions on IONOS
+## 4. Verify PHP Extensions & Directory Permissions on IONOS
 
-Ensure PHP workers can write to private domain storage, SQLite data, OPcache config, and public cache:
+Verify PHP `8.1+` has `pdo_sqlite`, `zip` (`ZipArchive`), `curl`, `openssl`, and `fileinfo` enabled (all standard on IONOS PHP 8.1/8.2/8.3):
 
 ```bash
+php -m | grep -iE 'pdo_sqlite|zip|curl|fileinfo|openssl'
+```
+
+Ensure PHP workers can write to private domain storage (including `_staging/`), SQLite data, OPcache config, and public cache:
+
+```bash
+mkdir -p /kunden/homepages/.../papihost/storage/domains/_staging
 chmod 750 /kunden/homepages/.../papihost/storage/data
 chmod 750 /kunden/homepages/.../papihost/storage/domains
+chmod 750 /kunden/homepages/.../papihost/storage/domains/_staging
 chmod 750 /kunden/homepages/.../papihost/config
 chmod 755 /kunden/homepages/.../papihost/public/cache/public
 ```
 
+> **IONOS Inode & Upload Advantage (`zip_site`)**: Each ZIP-hosted site consumes only **1 inode** in `storage/domains/<host>/site.zip` (plus on-demand hot files in `public/cache/public/<host>/`), avoiding IONOS's 262k webspace file limit. Chunked staging (`1.5 MB` raw / `~2 MB` base64 per chunk via `domains.zip.stage`) also avoids IONOS `post_max_size` / `upload_max_filesize` caps and PHP 30 s execution timeouts.
+
 ## 5. Run Local / Server PHP CLI Verification
 
 ```bash
-php -l php-src/src/Domains/*.php php-src/src/FrontController.php php-src/src/Application.php php-src/src/McpServer.php php-src/src/SeoControl.php
+php -l php-src/src/Domains/*.php php-src/src/FrontController.php php-src/src/Application.php php-src/src/McpServer.php php-src/src/SeoControl.php php-src/src/Cache/PublicPageCache.php php-src/src/Cache/DomainRegistry.php
 php php-src/tests/multi_domain_test.php
 ```
 
 ## 6. Production Smoke Tests (`curl`)
 
+### Phase 1 Checks (`single_html` & `proxy`)
 ```bash
 # 1. Single-HTML cold MISS followed by warm 0 ms Apache HIT
 curl -i https://launch.example.com/
@@ -70,8 +93,29 @@ curl -i https://launch.example.com/api/health
 curl -s https://launch.example.com/robots.txt
 ```
 
+### Phase 2 Checks (`zip_site` — After Sprints 7–12)
+```bash
+# 5. ZIP Site cold MISS (X-PapiHost-Cache: MISS) followed by warm 0 ms Apache HIT (X-PapiHost-Cache: HIT)
+curl -I https://site.example.com/
+curl -I https://site.example.com/
+
+# 6. Static asset MIME type & caching inside selected zip_docroot
+curl -I https://site.example.com/assets/app.js
+
+# 7. ETag / 304 Not Modified revalidation (must return 304 without decompressing)
+ETAG=$(curl -sI https://site.example.com/ | awk -F': ' '/^etag:/I {print $2}' | tr -d '\r')
+curl -I -H "If-None-Match: $ETAG" https://site.example.com/
+
+# 8. Security & docroot confinement checks (ALL must return 404 — never leak sibling folders or scripts)
+curl -i https://site.example.com/../secret.txt
+curl -i https://site.example.com/.env
+curl -i https://site.example.com/index.php
+```
+
 ## 7. Troubleshooting & Rollback
 
+- **Wrong Subfolder Selected as Document Root (`zip_site`)**: Open the domain in the Console (or call `domains.zip.docroot` / `papihost_domains_zip_set_docroot`) and pick the right folder from the already-stored `site.zip`. Switching takes `< 10 ms`, purges `public/cache/public/<host>`, and requires **no re-upload**.
+- **SPA Client-Side Routes Returning 404 (`zip_site`)**: Enable **SPA Fallback (`zip_spa_fallback`)** for React/Vite/Vue/Next static exports so extensionless paths (e.g., `/pricing/pro`) serve `<zip_docroot>/index.html` while missing `.js`/`.css`/image files still return `404`.
+- **Stale Assets After ZIP Re-Publish or HTML Update**: Click **Purge Cache** in the Console (or call `domains.cache.purge`), which clears `public/cache/public/<host>` and all aliases.
 - **502 Bad Gateway on a Proxy Domain**: Run `Test Upstream` in the Console (`domains.test_proxy`) to inspect DNS resolution, blocked private IPs, TLS errors, or upstream timeout.
-- **Stale HTML After Update**: Click **Purge Cache** in the Console (or call `domains.cache.purge`), which clears `public/cache/public/<host>` and all aliases.
 - **Emergency Lockout Recovery**: If a typo in `management_hosts` blocks your Console/MCP host, edit `php-src/config/config.php` via IONOS SFTP/Webspace Explorer to fix or temporarily set `'management_hosts' => []`.

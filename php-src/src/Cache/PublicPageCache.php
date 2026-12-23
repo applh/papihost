@@ -186,6 +186,85 @@ final class PublicPageCache
     }
 
     /**
+     * Atomically streams an open PHP resource (such as a `ZipArchive::getStreamIndex()` handle)
+     * into `public/cache/public/{host}{normalizedUri}` using 64 KB chunks, a dot-prefixed temp file
+     * with `LOCK_EX`, and atomic `rename()`, enforcing a strict decompressed byte ceiling.
+     *
+     * Note: Does not close `$stream`; the caller retains ownership of the input resource lifecycle.
+     *
+     * @param resource $stream Readable PHP stream resource.
+     * @return string The absolute path to the written cached file.
+     * @throws CacheSecurityException On invalid stream, unsafe host/URI, symlink escape, or byte cap exceeded.
+     * @throws CacheException On read/write/rename failure.
+     */
+    public function putFromStream(string $host, string $uri, mixed $stream, ?int $maxBytes = null): string
+    {
+        if (!is_resource($stream)) {
+            throw new CacheSecurityException('Public cache input stream must be a valid readable resource.');
+        }
+
+        $safeHost = SafePath::sanitizeHost($host);
+        $safeUri = SafePath::normalizePublicUri($uri);
+        [$targetPath, $parentDir] = $this->prepareTargetDirectory($safeHost, $safeUri);
+
+        $tmpFile = $this->createTempPath($parentDir);
+        $dst = @fopen($tmpFile, 'wb');
+        if ($dst === false) {
+            throw new CacheException(sprintf("Unable to open temporary public cache file for '%s'.", $safeUri));
+        }
+
+        $totalBytes = 0;
+        $effectiveMaxBytes = $maxBytes !== null
+            ? max(1, min($this->config->maxSingleEntryBytes, $maxBytes))
+            : $this->config->maxSingleEntryBytes;
+
+        try {
+            if (!@flock($dst, LOCK_EX)) {
+                throw new CacheException('Unable to lock temporary public cache file.');
+            }
+
+            while (!feof($stream)) {
+                $chunk = fread($stream, self::STREAM_CHUNK_BYTES);
+                if ($chunk === false) {
+                    throw new CacheException('Failed reading source stream while populating public cache.');
+                }
+                if ($chunk === '') {
+                    break;
+                }
+
+                $chunkLen = strlen($chunk);
+                $totalBytes += $chunkLen;
+                if ($totalBytes > $effectiveMaxBytes) {
+                    throw new CacheSecurityException(
+                        sprintf('Public cache stream exceeds maximum allowed size (%d bytes).', $effectiveMaxBytes)
+                    );
+                }
+
+                $offset = 0;
+                while ($offset < $chunkLen) {
+                    $written = @fwrite($dst, $offset === 0 ? $chunk : substr($chunk, $offset));
+                    if ($written === false || $written === 0) {
+                        throw new CacheException('Failed writing chunk to temporary public cache file.');
+                    }
+                    $offset += $written;
+                }
+            }
+
+            fflush($dst);
+            @flock($dst, LOCK_UN);
+        } catch (\Throwable $e) {
+            @flock($dst, LOCK_UN);
+            @fclose($dst);
+            @unlink($tmpFile);
+            throw $e;
+        }
+
+        @fclose($dst);
+
+        return $this->finalizeAtomicWrite($tmpFile, $targetPath, $safeUri);
+    }
+
+    /**
      * Returns the confined absolute path of a cached public file if present and readable,
      * or `null` on a cache miss.
      *

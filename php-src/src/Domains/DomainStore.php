@@ -49,7 +49,7 @@ final class DomainStore
 
         $trimmedSearch = strtolower(trim($search));
         if ($trimmedSearch !== '') {
-            $where[] = '(host LIKE :search OR aliases_json LIKE :search OR proxy_target_url LIKE :search OR notes LIKE :search)';
+            $where[] = '(host LIKE :search OR aliases_json LIKE :search OR proxy_target_url LIKE :search OR zip_docroot LIKE :search OR zip_source_url LIKE :search OR notes LIKE :search)';
             $params[':search'] = '%' . $trimmedSearch . '%';
         }
 
@@ -111,13 +111,19 @@ final class DomainStore
                     cache_public, cache_ttl_sec, seo_allow_bots,
                     html_sha256, html_size_bytes, html_updated_at,
                     proxy_target_url, proxy_path_mode, proxy_rewrite_redirects,
-                    proxy_timeout_sec, proxy_max_bytes, notes, created_at, updated_at
+                    proxy_timeout_sec, proxy_max_bytes,
+                    zip_docroot, zip_sha256, zip_size_bytes, zip_file_count,
+                    zip_updated_at, zip_spa_fallback, zip_source_type, zip_source_url,
+                    notes, created_at, updated_at
                 ) VALUES (
                     :host, :enabled, :mode, :aliases_json, :canonical_redirect,
                     :cache_public, :cache_ttl_sec, :seo_allow_bots,
                     :html_sha256, :html_size_bytes, :html_updated_at,
                     :proxy_target_url, :proxy_path_mode, :proxy_rewrite_redirects,
-                    :proxy_timeout_sec, :proxy_max_bytes, :notes, :created_at, :updated_at
+                    :proxy_timeout_sec, :proxy_max_bytes,
+                    :zip_docroot, :zip_sha256, :zip_size_bytes, :zip_file_count,
+                    :zip_updated_at, :zip_spa_fallback, :zip_source_type, :zip_source_url,
+                    :notes, :created_at, :updated_at
                 )
                 ON CONFLICT(host) DO UPDATE SET
                     enabled = excluded.enabled,
@@ -135,6 +141,14 @@ final class DomainStore
                     proxy_rewrite_redirects = excluded.proxy_rewrite_redirects,
                     proxy_timeout_sec = excluded.proxy_timeout_sec,
                     proxy_max_bytes = excluded.proxy_max_bytes,
+                    zip_docroot = excluded.zip_docroot,
+                    zip_sha256 = excluded.zip_sha256,
+                    zip_size_bytes = excluded.zip_size_bytes,
+                    zip_file_count = excluded.zip_file_count,
+                    zip_updated_at = excluded.zip_updated_at,
+                    zip_spa_fallback = excluded.zip_spa_fallback,
+                    zip_source_type = excluded.zip_source_type,
+                    zip_source_url = excluded.zip_source_url,
                     notes = excluded.notes,
                     updated_at = excluded.updated_at'
             );
@@ -156,6 +170,14 @@ final class DomainStore
                 ':proxy_rewrite_redirects' => $record->proxyRewriteRedirects ? 1 : 0,
                 ':proxy_timeout_sec' => $record->proxyTimeoutSec,
                 ':proxy_max_bytes' => $record->proxyMaxBytes,
+                ':zip_docroot' => $record->zipDocroot,
+                ':zip_sha256' => $record->zipSha256,
+                ':zip_size_bytes' => $record->zipSizeBytes,
+                ':zip_file_count' => $record->zipFileCount,
+                ':zip_updated_at' => $record->zipUpdatedAt,
+                ':zip_spa_fallback' => $record->zipSpaFallback ? 1 : 0,
+                ':zip_source_type' => $record->zipSourceType,
+                ':zip_source_url' => $record->zipSourceUrl,
                 ':notes' => $record->notes,
                 ':created_at' => $record->createdAt,
                 ':updated_at' => $record->updatedAt,
@@ -191,6 +213,82 @@ final class DomainStore
             ':sha256' => $sha256,
             ':size_bytes' => max(0, $sizeBytes),
             ':html_updated_at' => $htmlUpdatedAt,
+            ':updated_at' => $updatedAt,
+            ':host' => strtolower(trim($host)),
+        ]);
+
+        return $stmt->rowCount() > 0;
+    }
+
+    public function updateZipMetadata(
+        string $host,
+        string $zipDocroot,
+        ?string $zipSha256,
+        int $zipSizeBytes,
+        int $zipFileCount,
+        ?string $zipUpdatedAt,
+        bool $zipSpaFallback,
+        string $zipSourceType,
+        ?string $zipSourceUrl,
+        string $updatedAt
+    ): bool {
+        $cleanSourceType = in_array($zipSourceType, DomainRecord::ALLOWED_ZIP_SOURCE_TYPES, true)
+            ? $zipSourceType
+            : DomainRecord::ZIP_SOURCE_UPLOAD;
+
+        $stmt = $this->pdo()->prepare(
+            'UPDATE domains
+             SET mode = :mode,
+                 zip_docroot = :zip_docroot,
+                 zip_sha256 = :zip_sha256,
+                 zip_size_bytes = :zip_size_bytes,
+                 zip_file_count = :zip_file_count,
+                 zip_updated_at = :zip_updated_at,
+                 zip_spa_fallback = :zip_spa_fallback,
+                 zip_source_type = :zip_source_type,
+                 zip_source_url = :zip_source_url,
+                 updated_at = :updated_at
+             WHERE host = :host'
+        );
+        $stmt->execute([
+            ':mode' => DomainRecord::MODE_ZIP_SITE,
+            ':zip_docroot' => trim(str_replace('\\', '/', trim($zipDocroot)), '/'),
+            ':zip_sha256' => $zipSha256,
+            ':zip_size_bytes' => max(0, $zipSizeBytes),
+            ':zip_file_count' => max(0, $zipFileCount),
+            ':zip_updated_at' => $zipUpdatedAt,
+            ':zip_spa_fallback' => $zipSpaFallback ? 1 : 0,
+            ':zip_source_type' => $cleanSourceType,
+            ':zip_source_url' => $zipSourceUrl,
+            ':updated_at' => $updatedAt,
+            ':host' => strtolower(trim($host)),
+        ]);
+
+        return $stmt->rowCount() > 0;
+    }
+
+    public function updateZipDocroot(
+        string $host,
+        string $zipDocroot,
+        int $zipFileCount,
+        bool $zipSpaFallback,
+        string $zipUpdatedAt,
+        string $updatedAt
+    ): bool {
+        $stmt = $this->pdo()->prepare(
+            'UPDATE domains
+             SET zip_docroot = :zip_docroot,
+                 zip_file_count = :zip_file_count,
+                 zip_spa_fallback = :zip_spa_fallback,
+                 zip_updated_at = :zip_updated_at,
+                 updated_at = :updated_at
+             WHERE host = :host'
+        );
+        $stmt->execute([
+            ':zip_docroot' => trim(str_replace('\\', '/', trim($zipDocroot)), '/'),
+            ':zip_file_count' => max(0, $zipFileCount),
+            ':zip_spa_fallback' => $zipSpaFallback ? 1 : 0,
+            ':zip_updated_at' => $zipUpdatedAt,
             ':updated_at' => $updatedAt,
             ':host' => strtolower(trim($host)),
         ]);
@@ -250,15 +348,61 @@ final class DomainStore
                 proxy_rewrite_redirects INTEGER NOT NULL DEFAULT 1,
                 proxy_timeout_sec INTEGER NOT NULL DEFAULT 12,
                 proxy_max_bytes INTEGER NOT NULL DEFAULT 5242880,
+                zip_docroot TEXT NOT NULL DEFAULT "",
+                zip_sha256 TEXT NULL,
+                zip_size_bytes INTEGER NOT NULL DEFAULT 0,
+                zip_file_count INTEGER NOT NULL DEFAULT 0,
+                zip_updated_at TEXT NULL,
+                zip_spa_fallback INTEGER NOT NULL DEFAULT 0,
+                zip_source_type TEXT NOT NULL DEFAULT "upload",
+                zip_source_url TEXT NULL,
                 notes TEXT NOT NULL DEFAULT "",
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )'
         );
 
+        $this->migrateSchema($pdo);
+
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_domains_mode_enabled ON domains (mode, enabled)');
 
         $this->pdo = $pdo;
         return $this->pdo;
+    }
+
+    /**
+     * Idempotently adds Phase 2 zip_site columns to pre-existing Phase 1 domains.sqlite files
+     * without dropping tables or mutating existing single_html/proxy rows.
+     */
+    private function migrateSchema(\PDO $pdo): void
+    {
+        $stmt = $pdo->query('PRAGMA table_info(domains)');
+        $rows = $stmt !== false ? $stmt->fetchAll(\PDO::FETCH_ASSOC) : [];
+
+        $existingColumns = [];
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                if (is_array($row) && isset($row['name']) && is_string($row['name'])) {
+                    $existingColumns[strtolower($row['name'])] = true;
+                }
+            }
+        }
+
+        $additiveColumns = [
+            'zip_docroot' => 'TEXT NOT NULL DEFAULT ""',
+            'zip_sha256' => 'TEXT NULL',
+            'zip_size_bytes' => 'INTEGER NOT NULL DEFAULT 0',
+            'zip_file_count' => 'INTEGER NOT NULL DEFAULT 0',
+            'zip_updated_at' => 'TEXT NULL',
+            'zip_spa_fallback' => 'INTEGER NOT NULL DEFAULT 0',
+            'zip_source_type' => 'TEXT NOT NULL DEFAULT "upload"',
+            'zip_source_url' => 'TEXT NULL',
+        ];
+
+        foreach ($additiveColumns as $column => $definition) {
+            if (!isset($existingColumns[$column])) {
+                $pdo->exec(sprintf('ALTER TABLE domains ADD COLUMN %s %s', $column, $definition));
+            }
+        }
     }
 }

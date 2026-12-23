@@ -165,11 +165,19 @@ return [
     // Example: ['admin.applh.com', 'applh.com']
     'management_hosts' => [],
 
-    // Dynamic Root Admin multi-domain manager (SQLite registry + private Single-HTML storage)
+    // Dynamic Root Admin multi-domain manager (SQLite registry + private Single-HTML & ZIP-Site storage)
     'domains_manager' => [
         'storage_dir' => $baseDir . '/storage/domains',
         'sqlite_path' => $baseDir . '/storage/data/domains.sqlite',
-        'max_html_bytes' => 2 * 1024 * 1024, // 2 MB cap for Single-HTML domains
+        'max_html_bytes' => 2 * 1024 * 1024,               // 2 MB cap for Single-HTML domains
+        'max_zip_bytes' => 50 * 1024 * 1024,               // 50 MB compressed ZIP upload/download cap
+        'max_zip_uncompressed_bytes' => 150 * 1024 * 1024, // 150 MB total uncompressed ceiling
+        'max_zip_single_file_bytes' => 20 * 1024 * 1024,   // 20 MB single asset ceiling
+        'max_zip_files' => 5000,                           // Max entries per ZIP site archive
+        'staged_zip_ttl_sec' => 3600,                      // Auto-prune incomplete _staging/ uploads after 1 hour
+        // Optional remote ZIP host allowlist (empty = any public HTTPS host guarded by ProxySecurityGuard;
+        // set e.g. ['github.com', 'codeload.github.com', 'objects.githubusercontent.com'] for strict lockdown)
+        'allowed_zip_hosts' => [],
     ],
 
     // Static multi-domain front-site registry (merged with dynamic domains.sqlite into config/domains.cache.php)

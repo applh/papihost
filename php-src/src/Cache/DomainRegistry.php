@@ -197,6 +197,8 @@ final class DomainRegistry
             if ($rawMode === '') {
                 if (isset($entry['proxy_target_url']) && is_string($entry['proxy_target_url']) && trim($entry['proxy_target_url']) !== '') {
                     $rawMode = 'proxy';
+                } elseif (isset($entry['zip_file']) && is_string($entry['zip_file']) && trim($entry['zip_file']) !== '') {
+                    $rawMode = 'zip_site';
                 } elseif (isset($entry['html_file']) && is_string($entry['html_file']) && trim($entry['html_file']) !== '') {
                     $rawMode = 'single_html';
                 } else {
@@ -239,6 +241,18 @@ final class DomainRegistry
             $normalizedEntry['proxy_max_bytes'] = isset($entry['proxy_max_bytes']) && is_int($entry['proxy_max_bytes'])
                 ? max(1024, min(10 * 1024 * 1024, $entry['proxy_max_bytes']))
                 : (5 * 1024 * 1024);
+            $normalizedEntry['zip_file'] = isset($entry['zip_file']) && is_string($entry['zip_file']) && trim($entry['zip_file']) !== ''
+                ? trim($entry['zip_file'])
+                : null;
+            $normalizedEntry['zip_docroot'] = isset($entry['zip_docroot']) && is_string($entry['zip_docroot'])
+                ? trim(str_replace('\\', '/', trim($entry['zip_docroot'])), '/')
+                : '';
+            $normalizedEntry['zip_sha256'] = isset($entry['zip_sha256']) && is_string($entry['zip_sha256']) && trim($entry['zip_sha256']) !== ''
+                ? trim($entry['zip_sha256'])
+                : null;
+            $normalizedEntry['zip_spa_fallback'] = array_key_exists('zip_spa_fallback', $entry)
+                ? (bool) $entry['zip_spa_fallback']
+                : false;
             $normalizedEntry['workspace_member_id'] = isset($entry['workspace_member_id'])
                 && is_string($entry['workspace_member_id'])
                 && trim($entry['workspace_member_id']) !== ''

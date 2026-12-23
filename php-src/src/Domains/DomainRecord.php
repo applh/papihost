@@ -10,20 +10,33 @@ final class DomainRecord
 {
     public const MODE_SINGLE_HTML = 'single_html';
     public const MODE_PROXY = 'proxy';
+    public const MODE_ZIP_SITE = 'zip_site';
 
     public const PATH_MODE_PASSTHROUGH = 'passthrough';
     public const PATH_MODE_ROOT_ONLY = 'root_only';
+
+    public const ZIP_SOURCE_UPLOAD = 'upload';
+    public const ZIP_SOURCE_GITHUB = 'github';
+    public const ZIP_SOURCE_URL = 'url';
 
     /** @var string[] */
     public const ALLOWED_MODES = [
         self::MODE_SINGLE_HTML,
         self::MODE_PROXY,
+        self::MODE_ZIP_SITE,
     ];
 
     /** @var string[] */
     public const ALLOWED_PROXY_PATH_MODES = [
         self::PATH_MODE_PASSTHROUGH,
         self::PATH_MODE_ROOT_ONLY,
+    ];
+
+    /** @var string[] */
+    public const ALLOWED_ZIP_SOURCE_TYPES = [
+        self::ZIP_SOURCE_UPLOAD,
+        self::ZIP_SOURCE_GITHUB,
+        self::ZIP_SOURCE_URL,
     ];
 
     /**
@@ -48,7 +61,15 @@ final class DomainRecord
         public readonly int $proxyMaxBytes,
         public readonly string $notes,
         public readonly string $createdAt,
-        public readonly string $updatedAt
+        public readonly string $updatedAt,
+        public readonly string $zipDocroot = '',
+        public readonly ?string $zipSha256 = null,
+        public readonly int $zipSizeBytes = 0,
+        public readonly int $zipFileCount = 0,
+        public readonly ?string $zipUpdatedAt = null,
+        public readonly bool $zipSpaFallback = false,
+        public readonly string $zipSourceType = self::ZIP_SOURCE_UPLOAD,
+        public readonly ?string $zipSourceUrl = null
     ) {
     }
 
@@ -94,6 +115,27 @@ final class DomainRecord
             ? trim($row['html_updated_at'])
             : null;
 
+        $zipDocroot = isset($row['zip_docroot']) && is_string($row['zip_docroot'])
+            ? trim(str_replace('\\', '/', trim($row['zip_docroot'])), '/')
+            : '';
+
+        $zipSha256 = isset($row['zip_sha256']) && is_string($row['zip_sha256']) && trim($row['zip_sha256']) !== ''
+            ? trim($row['zip_sha256'])
+            : null;
+
+        $zipUpdatedAt = isset($row['zip_updated_at']) && is_string($row['zip_updated_at']) && trim($row['zip_updated_at']) !== ''
+            ? trim($row['zip_updated_at'])
+            : null;
+
+        $zipSourceType = strtolower(trim((string) ($row['zip_source_type'] ?? self::ZIP_SOURCE_UPLOAD)));
+        if (!in_array($zipSourceType, self::ALLOWED_ZIP_SOURCE_TYPES, true)) {
+            $zipSourceType = self::ZIP_SOURCE_UPLOAD;
+        }
+
+        $zipSourceUrl = isset($row['zip_source_url']) && is_string($row['zip_source_url']) && trim($row['zip_source_url']) !== ''
+            ? trim($row['zip_source_url'])
+            : null;
+
         return new self(
             host: strtolower(trim((string) ($row['host'] ?? ''))),
             enabled: (int) ($row['enabled'] ?? 1) === 1,
@@ -113,7 +155,15 @@ final class DomainRecord
             proxyMaxBytes: max(1024, min(10 * 1024 * 1024, (int) ($row['proxy_max_bytes'] ?? (5 * 1024 * 1024)))),
             notes: (string) ($row['notes'] ?? ''),
             createdAt: (string) ($row['created_at'] ?? gmdate('c')),
-            updatedAt: (string) ($row['updated_at'] ?? gmdate('c'))
+            updatedAt: (string) ($row['updated_at'] ?? gmdate('c')),
+            zipDocroot: $zipDocroot,
+            zipSha256: $zipSha256,
+            zipSizeBytes: max(0, (int) ($row['zip_size_bytes'] ?? 0)),
+            zipFileCount: max(0, (int) ($row['zip_file_count'] ?? 0)),
+            zipUpdatedAt: $zipUpdatedAt,
+            zipSpaFallback: (int) ($row['zip_spa_fallback'] ?? 0) === 1,
+            zipSourceType: $zipSourceType,
+            zipSourceUrl: $zipSourceUrl
         );
     }
 
@@ -141,6 +191,14 @@ final class DomainRecord
             'proxy_rewrite_redirects' => $this->proxyRewriteRedirects,
             'proxy_timeout_sec' => $this->proxyTimeoutSec,
             'proxy_max_bytes' => $this->proxyMaxBytes,
+            'zip_docroot' => $this->zipDocroot,
+            'zip_sha256' => $this->zipSha256,
+            'zip_size_bytes' => $this->zipSizeBytes,
+            'zip_file_count' => $this->zipFileCount,
+            'zip_updated_at' => $this->zipUpdatedAt,
+            'zip_spa_fallback' => $this->zipSpaFallback,
+            'zip_source_type' => $this->zipSourceType,
+            'zip_source_url' => $this->zipSourceUrl,
             'notes' => $this->notes,
             'created_at' => $this->createdAt,
             'updated_at' => $this->updatedAt,
@@ -152,10 +210,10 @@ final class DomainRecord
      *
      * @return array<string, mixed>
      */
-    public function toRegistryEntry(?string $htmlFilePath): array
+    public function toRegistryEntry(?string $htmlFilePath, ?string $zipFilePath = null): array
     {
         return [
-            'app' => $this->mode === self::MODE_PROXY ? 'proxy' : 'single_html',
+            'app' => $this->mode,
             'mode' => $this->mode,
             'enabled' => $this->enabled,
             'aliases' => $this->aliases,
@@ -170,6 +228,10 @@ final class DomainRecord
             'proxy_rewrite_redirects' => $this->proxyRewriteRedirects,
             'proxy_timeout_sec' => $this->proxyTimeoutSec,
             'proxy_max_bytes' => $this->proxyMaxBytes,
+            'zip_file' => $this->mode === self::MODE_ZIP_SITE ? $zipFilePath : null,
+            'zip_docroot' => $this->mode === self::MODE_ZIP_SITE ? $this->zipDocroot : '',
+            'zip_sha256' => $this->mode === self::MODE_ZIP_SITE ? $this->zipSha256 : null,
+            'zip_spa_fallback' => $this->mode === self::MODE_ZIP_SITE ? $this->zipSpaFallback : false,
             'public_root' => null,
             'workspace_member_id' => null,
             'source' => 'dynamic',

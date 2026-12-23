@@ -29,6 +29,7 @@ final class DomainManager
     private readonly DomainStore $store;
     private readonly DomainRegistry $registry;
     private readonly PublicPageCache $publicCache;
+    private readonly DomainZipService $zipService;
     private readonly string $domainsStorageDir;
     private readonly int $maxHtmlBytes;
 
@@ -40,7 +41,8 @@ final class DomainManager
         array $config,
         ?DomainStore $store = null,
         ?DomainRegistry $registry = null,
-        ?PublicPageCache $publicCache = null
+        ?PublicPageCache $publicCache = null,
+        ?DomainZipService $zipService = null
     ) {
         $this->security = $security;
         $this->config = $config;
@@ -70,6 +72,7 @@ final class DomainManager
             1024,
             min(10 * 1024 * 1024, (int) ($dmCfg['max_html_bytes'] ?? self::DEFAULT_MAX_HTML_BYTES))
         );
+        $this->zipService = $zipService ?? new DomainZipService($this->domainsStorageDir, $dmCfg);
     }
 
     public function store(): DomainStore
@@ -80,6 +83,11 @@ final class DomainManager
     public function registry(): DomainRegistry
     {
         return $this->registry;
+    }
+
+    public function zipService(): DomainZipService
+    {
+        return $this->zipService;
     }
 
     public function domainsStorageDir(): string
@@ -103,6 +111,7 @@ final class DomainManager
         $items = [];
         $singleHtmlCount = 0;
         $proxyCount = 0;
+        $zipSiteCount = 0;
         $enabledCount = 0;
 
         foreach ($records as $record) {
@@ -110,6 +119,8 @@ final class DomainManager
                 $singleHtmlCount++;
             } elseif ($record->mode === DomainRecord::MODE_PROXY) {
                 $proxyCount++;
+            } elseif ($record->mode === DomainRecord::MODE_ZIP_SITE) {
+                $zipSiteCount++;
             }
             if ($record->enabled) {
                 $enabledCount++;
@@ -118,6 +129,9 @@ final class DomainManager
             $arr = $record->toArray();
             $arr['html_present'] = $record->mode === DomainRecord::MODE_SINGLE_HTML
                 ? $this->hasHtmlFile($record->host)
+                : false;
+            $arr['zip_present'] = $record->mode === DomainRecord::MODE_ZIP_SITE
+                ? $this->hasZipFile($record->host)
                 : false;
             $items[] = $arr;
         }
@@ -129,7 +143,13 @@ final class DomainManager
                 'enabled' => $enabledCount,
                 'single_html' => $singleHtmlCount,
                 'proxy' => $proxyCount,
+                'zip_site' => $zipSiteCount,
                 'max_html_bytes' => $this->maxHtmlBytes,
+                'max_zip_bytes' => $this->zipService->maxZipBytes(),
+                'max_zip_uncompressed_bytes' => $this->zipService->maxUncompressedBytes(),
+                'max_zip_single_file_bytes' => $this->zipService->maxSingleFileBytes(),
+                'max_zip_files' => $this->zipService->maxZipFiles(),
+                'allowed_zip_hosts' => $this->zipService->allowedZipHosts(),
                 'management_hosts' => $this->configuredManagementHosts(),
             ],
         ];
@@ -151,6 +171,9 @@ final class DomainManager
         $result = $record->toArray();
         $result['html_present'] = $record->mode === DomainRecord::MODE_SINGLE_HTML
             ? $this->hasHtmlFile($record->host)
+            : false;
+        $result['zip_present'] = $record->mode === DomainRecord::MODE_ZIP_SITE
+            ? $this->hasZipFile($record->host)
             : false;
 
         if ($includeHtml && $record->mode === DomainRecord::MODE_SINGLE_HTML) {
@@ -178,7 +201,7 @@ final class DomainManager
         $mode = strtolower(trim((string) ($input['mode'] ?? ($existing?->mode ?? DomainRecord::MODE_SINGLE_HTML))));
         if (!in_array($mode, DomainRecord::ALLOWED_MODES, true)) {
             throw new \InvalidArgumentException(
-                sprintf("Invalid domain mode '%s'. Allowed modes: single_html, proxy.", $mode)
+                sprintf("Invalid domain mode '%s'. Allowed modes: single_html, proxy, zip_site.", $mode)
             );
         }
 
@@ -190,13 +213,15 @@ final class DomainManager
             ? (bool) $input['canonical_redirect']
             : ($existing?->canonicalRedirect ?? true);
 
+        $defaultCachePublic = $mode !== DomainRecord::MODE_PROXY;
         $cachePublic = array_key_exists('cache_public', $input)
             ? (bool) $input['cache_public']
-            : ($existing?->cachePublic ?? ($mode === DomainRecord::MODE_SINGLE_HTML));
+            : ($existing?->cachePublic ?? $defaultCachePublic);
 
+        $defaultCacheTtl = $mode === DomainRecord::MODE_PROXY ? 300 : 3600;
         $cacheTtlSec = array_key_exists('cache_ttl_sec', $input)
             ? max(0, min(86400 * 30, (int) $input['cache_ttl_sec']))
-            : ($existing?->cacheTtlSec ?? ($mode === DomainRecord::MODE_SINGLE_HTML ? 3600 : 300));
+            : ($existing?->cacheTtlSec ?? $defaultCacheTtl);
 
         $seoAllowBots = array_key_exists('seo_allow_bots', $input)
             ? (bool) $input['seo_allow_bots']
@@ -256,6 +281,17 @@ final class DomainManager
             $htmlUpdatedAt = $now;
         }
 
+        $zipDocroot = $existing?->zipDocroot ?? '';
+        $zipSha256 = $existing?->zipSha256;
+        $zipSizeBytes = $existing?->zipSizeBytes ?? 0;
+        $zipFileCount = $existing?->zipFileCount ?? 0;
+        $zipUpdatedAt = $existing?->zipUpdatedAt;
+        $zipSpaFallback = array_key_exists('zip_spa_fallback', $input)
+            ? (bool) $input['zip_spa_fallback']
+            : ($existing?->zipSpaFallback ?? false);
+        $zipSourceType = $existing?->zipSourceType ?? DomainRecord::ZIP_SOURCE_UPLOAD;
+        $zipSourceUrl = $existing?->zipSourceUrl;
+
         $record = new DomainRecord(
             host: $host,
             enabled: $enabled,
@@ -275,7 +311,15 @@ final class DomainManager
             proxyMaxBytes: $proxyMaxBytes,
             notes: $notes,
             createdAt: $existing?->createdAt ?? $now,
-            updatedAt: $now
+            updatedAt: $now,
+            zipDocroot: $zipDocroot,
+            zipSha256: $zipSha256,
+            zipSizeBytes: $zipSizeBytes,
+            zipFileCount: $zipFileCount,
+            zipUpdatedAt: $zipUpdatedAt,
+            zipSpaFallback: $zipSpaFallback,
+            zipSourceType: $zipSourceType,
+            zipSourceUrl: $zipSourceUrl
         );
 
         $saved = $this->store->upsert($record);
@@ -291,6 +335,9 @@ final class DomainManager
         $out = $saved->toArray();
         $out['html_present'] = $saved->mode === DomainRecord::MODE_SINGLE_HTML
             ? $this->hasHtmlFile($saved->host)
+            : false;
+        $out['zip_present'] = $saved->mode === DomainRecord::MODE_ZIP_SITE
+            ? $this->hasZipFile($saved->host)
             : false;
 
         return [
@@ -367,7 +414,284 @@ final class DomainManager
     }
 
     /**
-     * Deletes a managed domain, removes its stored HTML file, purges its public cache,
+     * Stages a sequential base64 chunk of a site ZIP archive outside public/.
+     *
+     * @param array<string, mixed> $params
+     * @return array<string, mixed>
+     */
+    public function stageZip(array $params): array
+    {
+        $this->assertWritable();
+        return $this->zipService->stageZipChunk($params);
+    }
+
+    /**
+     * Safely downloads a ZIP archive from a GitHub repository URL or direct HTTPS `.zip` URL
+     * into private staging, runs folder-tree inspection, and returns `upload_id` + folder tree.
+     *
+     * @param (callable(string): string[])|null $dnsResolver
+     * @param (callable(string, string, int, string, string, int): array{status: int, headers: array<string, string>, bytes_written: int})|null $httpFetcher
+     * @return array<string, mixed>
+     */
+    public function fetchZipFromUrl(
+        string $rawUrl,
+        ?string $branch = null,
+        ?string $expectedSha256 = null,
+        ?callable $dnsResolver = null,
+        ?callable $httpFetcher = null
+    ): array {
+        $this->assertWritable();
+        $blockedHosts = $this->allSelfBlockedHosts();
+        return $this->zipService->fetchZipFromUrl(
+            $rawUrl,
+            $branch,
+            $expectedSha256,
+            $blockedHosts,
+            $dnsResolver,
+            $httpFetcher
+        );
+    }
+
+    /**
+     * Inspects folders and candidate document roots inside either a staged `upload_id`
+     * or an already-published `zip_site` domain archive (`host`).
+     *
+     * @return array<string, mixed>
+     */
+    public function inspectZip(?string $uploadId = null, ?string $rawHost = null, ?string $selectedDocroot = null): array
+    {
+        $cleanUploadId = trim((string) ($uploadId ?? ''));
+        if ($cleanUploadId !== '') {
+            return $this->zipService->inspectStagedUpload($cleanUploadId, $selectedDocroot);
+        }
+
+        $cleanHost = trim((string) ($rawHost ?? ''));
+        if ($cleanHost === '') {
+            throw new \InvalidArgumentException('Either upload_id or host is required to inspect a ZIP archive.');
+        }
+
+        $host = $this->sanitizeHostOrFail($cleanHost, 'host');
+        $record = $this->store->findByHost($host);
+        if ($record === null) {
+            throw new \InvalidArgumentException(sprintf("Domain '%s' was not found.", $host));
+        }
+
+        if (!$this->hasZipFile($host)) {
+            throw new \InvalidArgumentException(sprintf("No published site.zip archive exists for domain '%s'.", $host));
+        }
+
+        $docrootToInspect = $selectedDocroot !== null ? $selectedDocroot : $record->zipDocroot;
+        $inspection = $this->zipService->inspectZipFolders($this->resolveZipFilePath($host), $docrootToInspect);
+        $inspection['host'] = $host;
+        $inspection['zip_docroot'] = $record->zipDocroot;
+        $inspection['zip_spa_fallback'] = $record->zipSpaFallback;
+        $inspection['zip_sha256'] = $record->zipSha256;
+        $inspection['zip_size_bytes'] = $record->zipSizeBytes;
+        $inspection['zip_source_type'] = $record->zipSourceType;
+        $inspection['zip_source_url'] = $record->zipSourceUrl;
+
+        return $inspection;
+    }
+
+    /**
+     * Atomically publishes a completed staged ZIP upload (`upload_id`) with the chosen `zip_docroot`
+     * to a new or existing domain, updates SQLite metadata, purges public caches, and recompiles
+     * the OPcache DomainRegistry.
+     *
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public function publishZip(array $input): array
+    {
+        $this->assertWritable();
+
+        $host = $this->sanitizeHostOrFail((string) ($input['host'] ?? ''), 'host');
+        $uploadId = trim((string) ($input['upload_id'] ?? ''));
+        if ($uploadId === '') {
+            throw new \InvalidArgumentException('upload_id is required to publish a ZIP site.');
+        }
+
+        $rawDocroot = (string) ($input['zip_docroot'] ?? '');
+        $existing = $this->store->findByHost($host);
+        $now = gmdate('c');
+
+        $enabled = array_key_exists('enabled', $input)
+            ? (bool) $input['enabled']
+            : ($existing?->enabled ?? true);
+
+        $canonicalRedirect = array_key_exists('canonical_redirect', $input)
+            ? (bool) $input['canonical_redirect']
+            : ($existing?->canonicalRedirect ?? true);
+
+        $cachePublic = array_key_exists('cache_public', $input)
+            ? (bool) $input['cache_public']
+            : ($existing?->cachePublic ?? true);
+
+        $cacheTtlSec = array_key_exists('cache_ttl_sec', $input)
+            ? max(0, min(86400 * 30, (int) $input['cache_ttl_sec']))
+            : ($existing?->cacheTtlSec ?? 3600);
+
+        $seoAllowBots = array_key_exists('seo_allow_bots', $input)
+            ? (bool) $input['seo_allow_bots']
+            : ($existing?->seoAllowBots ?? false);
+
+        $zipSpaFallback = array_key_exists('zip_spa_fallback', $input)
+            ? (bool) $input['zip_spa_fallback']
+            : ($existing?->zipSpaFallback ?? false);
+
+        $notes = array_key_exists('notes', $input)
+            ? mb_substr(trim((string) $input['notes']), 0, 500)
+            : ($existing?->notes ?? '');
+
+        $aliases = array_key_exists('aliases', $input)
+            ? $this->normalizeAliases($input['aliases'], $host)
+            : ($existing?->aliases ?? []);
+        $this->assertNoHostCollisions($host, $aliases);
+
+        $overrideSourceType = isset($input['zip_source_type']) && is_string($input['zip_source_type']) && trim($input['zip_source_type']) !== ''
+            ? strtolower(trim($input['zip_source_type']))
+            : null;
+        $overrideSourceUrl = isset($input['zip_source_url']) && is_string($input['zip_source_url']) && trim($input['zip_source_url']) !== ''
+            ? trim($input['zip_source_url'])
+            : null;
+
+        $published = $this->zipService->publishStagedZip(
+            $host,
+            $uploadId,
+            $rawDocroot,
+            $overrideSourceType,
+            $overrideSourceUrl
+        );
+
+        $record = new DomainRecord(
+            host: $host,
+            enabled: $enabled,
+            mode: DomainRecord::MODE_ZIP_SITE,
+            aliases: $aliases,
+            canonicalRedirect: $canonicalRedirect,
+            cachePublic: $cachePublic,
+            cacheTtlSec: $cacheTtlSec,
+            seoAllowBots: $seoAllowBots,
+            htmlSha256: $existing?->htmlSha256,
+            htmlSizeBytes: $existing?->htmlSizeBytes ?? 0,
+            htmlUpdatedAt: $existing?->htmlUpdatedAt,
+            proxyTargetUrl: $existing?->proxyTargetUrl,
+            proxyPathMode: $existing?->proxyPathMode ?? DomainRecord::PATH_MODE_PASSTHROUGH,
+            proxyRewriteRedirects: $existing?->proxyRewriteRedirects ?? true,
+            proxyTimeoutSec: $existing?->proxyTimeoutSec ?? 12,
+            proxyMaxBytes: $existing?->proxyMaxBytes ?? (5 * 1024 * 1024),
+            notes: $notes,
+            createdAt: $existing?->createdAt ?? $now,
+            updatedAt: $now,
+            zipDocroot: $published['zip_docroot'],
+            zipSha256: $published['zip_sha256'],
+            zipSizeBytes: $published['zip_size_bytes'],
+            zipFileCount: $published['zip_file_count'],
+            zipUpdatedAt: $now,
+            zipSpaFallback: $zipSpaFallback,
+            zipSourceType: $published['zip_source_type'],
+            zipSourceUrl: $published['zip_source_url']
+        );
+
+        $saved = $this->store->upsert($record);
+
+        $hostsToPurge = array_values(array_unique(array_merge(
+            [$host],
+            $aliases,
+            $existing?->aliases ?? []
+        )));
+        $purgedFiles = $this->purgeHostsCache($hostsToPurge);
+        $compiledCount = $this->rebuildRegistry();
+
+        $out = $saved->toArray();
+        $out['html_present'] = false;
+        $out['zip_present'] = $this->hasZipFile($saved->host);
+
+        return [
+            'created' => $existing === null,
+            'domain' => $out,
+            'zip_docroot' => $published['zip_docroot'],
+            'zip_sha256' => $published['zip_sha256'],
+            'zip_size_bytes' => $published['zip_size_bytes'],
+            'zip_file_count' => $published['zip_file_count'],
+            'zip_source_type' => $published['zip_source_type'],
+            'zip_source_url' => $published['zip_source_url'],
+            'zip_spa_fallback' => $zipSpaFallback,
+            'has_index_html' => $published['has_index_html'],
+            'warnings' => $published['warnings'],
+            'purged_cache_files' => $purgedFiles,
+            'compiled_hosts' => $compiledCount,
+        ];
+    }
+
+    /**
+     * Switches `zip_docroot` (and optionally `zip_spa_fallback`) on an existing `zip_site` domain
+     * without re-uploading `site.zip`, purges public caches, and recompiles the OPcache registry.
+     *
+     * @return array<string, mixed>
+     */
+    public function setZipDocroot(string $rawHost, string $rawDocroot, ?bool $zipSpaFallback = null): array
+    {
+        $this->assertWritable();
+
+        $host = $this->sanitizeHostOrFail($rawHost, 'host');
+        $record = $this->store->findByHost($host);
+        if ($record === null) {
+            throw new \InvalidArgumentException(sprintf("Domain '%s' was not found.", $host));
+        }
+        if ($record->mode !== DomainRecord::MODE_ZIP_SITE) {
+            throw new \InvalidArgumentException(
+                sprintf("Domain '%s' is in '%s' mode. Publish a ZIP archive before switching zip_docroot.", $host, $record->mode)
+            );
+        }
+        if (!$this->hasZipFile($host)) {
+            throw new \InvalidArgumentException(sprintf("No published site.zip archive exists for domain '%s'.", $host));
+        }
+
+        $docroot = $this->zipService->normalizeDocroot($rawDocroot);
+        $inspection = $this->zipService->inspectZipFolders($this->resolveZipFilePath($host), $docroot);
+        $selectedInfo = $inspection['selected_docroot_info'];
+        if (!is_array($selectedInfo)) {
+            throw new \InvalidArgumentException(
+                sprintf("Selected document root '%s' does not exist in site.zip.", $docroot === '' ? '/' : $docroot)
+            );
+        }
+        $fileCount = (int) ($selectedInfo['total_files'] ?? 0);
+        if ($fileCount < 1) {
+            throw new \InvalidArgumentException(
+                sprintf("Selected document root '%s' contains no servable static files.", $docroot === '' ? '/' : $docroot)
+            );
+        }
+
+        $spaFallback = $zipSpaFallback ?? $record->zipSpaFallback;
+        $now = gmdate('c');
+        $this->store->updateZipDocroot($host, $docroot, $fileCount, $spaFallback, $now, $now);
+
+        $hostsToPurge = array_values(array_unique(array_merge([$host], $record->aliases)));
+        $purgedFiles = $this->purgeHostsCache($hostsToPurge);
+        $compiledCount = $this->rebuildRegistry();
+
+        $updated = $this->store->findByHost($host) ?? $record;
+        $out = $updated->toArray();
+        $out['html_present'] = false;
+        $out['zip_present'] = true;
+
+        return [
+            'host' => $host,
+            'domain' => $out,
+            'zip_docroot' => $docroot,
+            'zip_file_count' => $fileCount,
+            'zip_spa_fallback' => $spaFallback,
+            'has_index_html' => (bool) ($selectedInfo['has_index_html'] ?? false),
+            'warnings' => is_array($inspection['warnings'] ?? null) ? $inspection['warnings'] : [],
+            'zip_updated_at' => $now,
+            'purged_cache_files' => $purgedFiles,
+            'compiled_hosts' => $compiledCount,
+        ];
+    }
+
+    /**
+     * Deletes a managed domain, removes its stored HTML and ZIP files, purges its public cache,
      * and recompiles the OPcache DomainRegistry.
      *
      * @return array<string, mixed>
@@ -384,6 +708,7 @@ final class DomainManager
 
         $deleted = $this->store->delete($host);
         $this->deleteHtmlFile($host);
+        $this->zipService->deleteSiteZip($host);
 
         $hostsToPurge = array_values(array_unique(array_merge([$host], $existing->aliases)));
         $purgedFiles = $this->purgeHostsCache($hostsToPurge);
@@ -447,7 +772,10 @@ final class DomainManager
             $htmlFilePath = $record->mode === DomainRecord::MODE_SINGLE_HTML
                 ? $this->resolveHtmlFilePath($record->host)
                 : null;
-            $merged[$record->host] = $record->toRegistryEntry($htmlFilePath);
+            $zipFilePath = $record->mode === DomainRecord::MODE_ZIP_SITE
+                ? $this->resolveZipFilePath($record->host)
+                : null;
+            $merged[$record->host] = $record->toRegistryEntry($htmlFilePath, $zipFilePath);
         }
 
         $this->registry->rebuild($merged);
@@ -468,6 +796,24 @@ final class DomainManager
     public function hasHtmlFile(string $host): bool
     {
         $path = $this->resolveHtmlFilePath($host);
+        clearstatcache(true, $path);
+        return !is_link($path) && is_file($path) && is_readable($path);
+    }
+
+    /**
+     * Resolves the confined disk path for a domain's ZIP site archive outside public/.
+     */
+    public function resolveZipFilePath(string $host): string
+    {
+        $safeHost = $this->sanitizeHostOrFail($host, 'host');
+        return $this->domainsStorageDir
+            . DIRECTORY_SEPARATOR . $safeHost
+            . DIRECTORY_SEPARATOR . 'site.zip';
+    }
+
+    public function hasZipFile(string $host): bool
+    {
+        $path = $this->resolveZipFilePath($host);
         clearstatcache(true, $path);
         return !is_link($path) && is_file($path) && is_readable($path);
     }
@@ -697,6 +1043,24 @@ final class DomainManager
         }
 
         return $host;
+    }
+
+    /**
+     * Collects all hostnames managed by this PapiHost instance (management hosts + managed domains + aliases)
+     * to prevent outbound self-fetching loops during remote ZIP downloads.
+     *
+     * @return string[]
+     */
+    private function allSelfBlockedHosts(): array
+    {
+        $hosts = $this->configuredManagementHosts();
+        foreach ($this->store->listAll() as $record) {
+            $hosts[] = $record->host;
+            foreach ($record->aliases as $alias) {
+                $hosts[] = $alias;
+            }
+        }
+        return array_values(array_unique($hosts));
     }
 
     private function assertWritable(): void

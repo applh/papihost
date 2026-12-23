@@ -19,6 +19,7 @@ use PapiHost\Cache\WorkspaceAccessInterface;
 use PapiHost\Cache\ZipCacheExtractor;
 use PapiHost\Domains\ReverseProxyHandler;
 use PapiHost\Domains\SingleHtmlHandler;
+use PapiHost\Domains\ZipSiteHandler;
 
 /**
  * Single front controller for all public HTTP requests routed through public/index.php.
@@ -105,7 +106,7 @@ final class FrontController
             $this->handleWorkspaceFile((string) $route['member_id'], (string) $route['entry_path'], $srv);
         }
 
-        // 3. Stage-1 multi-domain front-site handler (canonical 301, single_html, proxy, or static public_root)
+        // 3. Stage-1 multi-domain front-site handler (canonical 301, single_html, proxy, zip_site, or static public_root)
         $this->tryHandleFrontSite($rawUriPath, $srv);
 
         // 4. Default LandingPage (management hosts) / 404 fallback
@@ -598,6 +599,21 @@ final class FrontController
             ];
         }
 
+        if ($mode === 'zip_site') {
+            $handler = new ZipSiteHandler($config, $cacheConfig);
+            $plan = $handler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv);
+            return [
+                'status' => $plan['status'],
+                'headers' => $plan['headers'],
+                'sendBody' => $plan['sendBody'],
+                'file_path' => $plan['file_path'] ?? '',
+                'body' => $plan['body'],
+                'cache_uri' => $plan['cache_uri'],
+                'cached_path' => $plan['cached_path'],
+                'zip_stream' => $plan['zip_stream'],
+            ];
+        }
+
         if ($method !== 'GET' && $method !== 'HEAD') {
             return null;
         }
@@ -774,10 +790,69 @@ final class FrontController
                         @fclose($fp);
                     }
                 }
+            } elseif (isset($plan['zip_stream']) && is_array($plan['zip_stream']) && class_exists(\ZipArchive::class)) {
+                $this->streamZipEntry($plan['zip_stream']);
             }
         }
 
         exit;
+    }
+
+    /**
+     * Streams a large uncached `zip_site` entry directly from `ZipArchive::RDONLY` in 64 KB chunks
+     * bound to its validated central-directory index and enforcing its decompressed byte ceiling.
+     *
+     * @param array<string, mixed> $descriptor
+     */
+    private function streamZipEntry(array $descriptor): void
+    {
+        $zipPath = is_string($descriptor['zip_path'] ?? null) ? $descriptor['zip_path'] : '';
+        $entryIndex = isset($descriptor['entry_index']) ? (int) $descriptor['entry_index'] : -1;
+        $entryName = is_string($descriptor['entry_name'] ?? null) ? $descriptor['entry_name'] : '';
+        $maxBytes = isset($descriptor['max_bytes']) ? max(1, (int) $descriptor['max_bytes']) : (20 * 1024 * 1024);
+
+        if ($zipPath === '' || $entryIndex < 0 || $entryName === '' || is_link($zipPath) || !is_file($zipPath)) {
+            return;
+        }
+
+        $zip = new \ZipArchive();
+        if ($zip->open($zipPath, \ZipArchive::RDONLY) !== true) {
+            return;
+        }
+
+        try {
+            $stream = method_exists($zip, 'getStreamIndex')
+                ? $zip->getStreamIndex($entryIndex)
+                : $zip->getStream($entryName);
+            if (!is_resource($stream)) {
+                return;
+            }
+
+            $sentBytes = 0;
+            try {
+                while (!feof($stream)) {
+                    if (connection_aborted() !== 0) {
+                        break;
+                    }
+                    $remaining = $maxBytes - $sentBytes;
+                    if ($remaining <= 0) {
+                        break;
+                    }
+                    $readLen = min(self::STREAM_CHUNK_BYTES, $remaining);
+                    $chunk = fread($stream, $readLen);
+                    if ($chunk === false || $chunk === '') {
+                        break;
+                    }
+                    $sentBytes += strlen($chunk);
+                    echo $chunk;
+                    flush();
+                }
+            } finally {
+                @fclose($stream);
+            }
+        } finally {
+            $zip->close();
+        }
     }
 
     /**
