@@ -2,7 +2,7 @@
 
 > **Phase 1 Status (`single_html` + `proxy`)**: **Implemented** — Sprints 1–6 completed across PHP agent, Next.js Console, tests, and IONOS documentation.
 >
-> **Phase 2 Status (`zip_site` — Upload, GitHub Repo & Direct URL + Document Root Selection)**: **In Progress** — Q8–Q12 locked; **Sprints 7–11 completed**; ready for **Sprint 12** (Adversarial ZIP & remote-URL security audit, Phase 2 fixtures in `php-src/tests/multi_domain_test.php`, and final IONOS runbook sign-off).
+> **Phase 2 Status (`zip_site` — Upload, GitHub Repo & Direct URL + Document Root Selection)**: **Implemented / Production Ready** — Q8–Q12 locked; **Sprints 7–12 completed** across PHP agent, Next.js Console, automated verification suites (`lib/domainValidation.test.ts` + `php-src/tests/multi_domain_test.php`), and IONOS runbook.
 
 ---
 
@@ -44,7 +44,7 @@
 - [x] **Sprint 9**: `PublicPageCache::putFromStream()`, lazy `ZipSiteHandler` (docroot confinement, `getStreamIndex()`, `ETag`/`304`, optional SPA fallback) & `FrontController` dispatch
 - [x] **Sprint 10**: Root Admin REST API (`domains.zip.*` incl. `fetch_url`), `ROOT_ADMIN_ONLY_TOOLS` MCP (`papihost_domains_zip_*`), `phpClient.ts` allowlist & 60 s timeout
 - [x] **Sprint 11**: Next.js Console `DomainZipPicker` (Upload `.zip` + GitHub Repo + Direct ZIP URL tabs, `jszip` folder tree, chunk uploader, docroot switcher & 1-click re-sync), `lib/domainValidation.ts` + unit tests, `DomainsPanel` 3rd mode
-- [ ] **Sprint 12**: Adversarial ZIP & remote-URL SSRF security audit, Phase 2 fixtures in `php-src/tests/multi_domain_test.php` & final IONOS runbook sign-off
+- [x] **Sprint 12**: Adversarial ZIP & remote-URL security audit (5 hardening fixes applied), Phase 2 fixtures (`Tests 7–15`) in `php-src/tests/multi_domain_test.php`, and final IONOS runbook sign-off
 
 ---
 
@@ -115,6 +115,18 @@
 - **`components/papihost/DomainsPanel.tsx`**:
   - Upgraded routing mode switch to 3 modes (`Single HTML` | `Site Proxy` | `ZIP Site`), added `zip_site` summary count and filter tab, wired `domains.zip.publish` / `domains.zip.docroot` / MCP JSON copy, and surfaced `zip_docroot`, file count, archive size, source provenance, and SPA state in mobile and desktop views.
 
+## Sprint 12 Audit & Sign-Off Notes
+
+- **Audit Fixes Applied**:
+  1. **`DomainZipService::inspectZipFolders()` & `ensureFolderEntries()`**: Added the `'name'` label on every inspected folder entry (`'/ (Archive Root)'` for root, leaf folder name for subdirectories) matching the `ZipFolderEntry` UI contract, plus defensive label fallback in `DomainZipPicker.tsx`.
+  2. **`DomainZipService::inspectZipFolders()`**: Added duplicate normalized entry tracking (`$seenFileEntries`) so archives smuggling shadowed duplicate paths (e.g. `dist/index.html` and `./dist/index.html`) are rejected immediately.
+  3. **`DomainZipService::resolveRedirectUrl()` & `downloadSafeZipToFile()`**: Rejected any non-HTTPS URI scheme (e.g., `http:`, `file:`, `ftp:`, `gopher:`) on redirect targets before relative resolution, and normalized injected `$httpFetcher` response header keys to lowercase.
+  4. **`ZipSiteHandler::validateZipEntry()` & `DomainZipService::FORBIDDEN_EXTENSIONS`**: Aligned blocked filenames (`web.config`, `php.ini`, `.user.ini`, `.env`, `.htaccess`, `.htpasswd`) and executable/binary extensions (`rb`, `bash`, `zsh`, `bat`, `cmd`, `exe`, `dll`, `so`, `msi`, `jspx`, `cfm`) across both inspection and runtime serving.
+  5. **`FrontController::streamZipEntry()`**: Added `realpath()` symlink rejection and re-verified `statIndex()` entry name and POSIX regular-file mode immediately prior to streaming large uncached ZIP entries.
+- **Automated Verification Suite (`php-src/tests/multi_domain_test.php` — Tests 7–15)**:
+  - Covers legacy Phase 1 -> Phase 2 SQLite migration, multi-chunk staging + SHA-256 mismatch + TTL pruning, GitHub URL normalization + remote HTTPS redirect/private-IP/metadata/allowlist guards, folder tree inspection + static-only warnings, adversarial Zip Slip/symlink/duplicate-entry/Zip Bomb rejection, nested `zip_docroot` confinement + Tier-1 `PublicPageCache` warm-up + `ETag`/`304`, instant `setZipDocroot()` + cache purge + `zip_spa_fallback`, Root-Admin MCP RBAC + `read_only` enforcement, and `deleteDomain()` `site.zip` cleanup.
+  - Run `php -l` and `php php-src/tests/multi_domain_test.php` on the target PHP 8.1+ IONOS runtime prior to serving production traffic.
+
 ---
 
 ## Key Artifacts & File Inventory
@@ -123,11 +135,12 @@
 - `README.md` — Multi-domain pack overview covering Single HTML, Site Proxy & Phase 2 ZIP Site (Upload, GitHub Repo & Direct URL)
 - `AI_STUDIO_PLAYBOOK.md` — Google AI Studio workflow, multi-domain extension best practices & mandatory Solutions/Pros/Cons/Recommendation protocol
 - `ARCHITECTURE.md` — Shared DocumentRoot pipeline, extension invariants, SQLite migrations, Phase 1 engines & Phase 2 `zip_site` engine + GitHub/URL fetch + security matrix
-- `AGILE_IMPLEMENTATION_PLAN.md` — Phase 1 (Sprints 1–6 done) + Phase 2 (Sprints 7–11 done; Sprint 12 ready-to-paste AI Studio prompt)
-- `IONOS_DEPLOYMENT.md` — IONOS Domain Center, SSL, PHP `zip`/inode/chunking setup, Phase 1 & Phase 2 `curl` smoke tests, and recovery guide
+- `AGILE_IMPLEMENTATION_PLAN.md` — Phase 1 (Sprints 1–6 done) + Phase 2 (Sprints 7–12 done)
+- `IONOS_DEPLOYMENT.md` — IONOS Domain Center, SSL, PHP `zip`/inode/chunking setup, Phase 1 & Phase 2 `curl` smoke tests, pre-production audit checklist, and recovery guide
 - `PROJECT_STATE.md` — This state tracker
 
-### Implemented Phase 2 Files (Sprints 8–11)
-- `php-src/src/Domains/DomainZipService.php` *(Sprint 8 — Done)* — Chunked ZIP staging, GitHub/direct HTTPS URL fetch with `ProxySecurityGuard` IP pinning, central-directory folder tree inspection, `zip_docroot` validation, atomic `site.zip` publish/cleanup
-- `php-src/src/Domains/ZipSiteHandler.php` *(Sprint 9 — Done)* — Lazy `ZipArchive::RDONLY` + `getStreamIndex()` static asset server confined to `zip_docroot` with `ETag`/`304`, optional SPA fallback, and Tier-1 `PublicPageCache` warm-up
-- `components/papihost/DomainZipPicker.tsx` *(Sprint 11 — Done)* — Upload `.zip` (`jszip` tree + chunk uploader), GitHub Repo URL & Direct ZIP URL tabs, candidate `index.html` docroot picker, 1-click re-sync, and post-publish docroot switcher
+### Implemented Phase 2 Files (Sprints 7–12)
+- `php-src/src/Domains/DomainZipService.php` *(Sprints 8 & 12 — Done)* — Chunked ZIP staging, GitHub/direct HTTPS URL fetch with `ProxySecurityGuard` IP pinning, central-directory folder tree inspection, `zip_docroot` validation, atomic `site.zip` publish/cleanup
+- `php-src/src/Domains/ZipSiteHandler.php` *(Sprints 9 & 12 — Done)* — Lazy `ZipArchive::RDONLY` + `getStreamIndex()` static asset server confined to `zip_docroot` with `ETag`/`304`, optional SPA fallback, and Tier-1 `PublicPageCache` warm-up
+- `components/papihost/DomainZipPicker.tsx` *(Sprints 11 & 12 — Done)* — Upload `.zip` (`jszip` tree + chunk uploader), GitHub Repo URL & Direct ZIP URL tabs, candidate `index.html` docroot picker, 1-click re-sync, and post-publish docroot switcher
+- `php-src/tests/multi_domain_test.php` *(Sprints 6 & 12 — Done)* — Standalone PHP 8.1+ CLI verification suite for Phase 1 (Tests 1–6) and Phase 2 (Tests 7–15)

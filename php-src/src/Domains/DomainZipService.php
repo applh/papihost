@@ -58,6 +58,17 @@ final class DomainZipService
         'asp',
         'aspx',
         'jsp',
+        'jspx',
+        'cfm',
+        'rb',
+        'bash',
+        'zsh',
+        'bat',
+        'cmd',
+        'exe',
+        'dll',
+        'so',
+        'msi',
         'htaccess',
         'htpasswd',
         'ini',
@@ -746,10 +757,11 @@ final class DomainZipService
             );
         }
 
-        /** @var array<string, array{path: string, depth: int, has_index_html: bool, direct_files: int, total_files: int, total_bytes: int, sample_files: string[]}> $folders */
+        /** @var array<string, array{path: string, name: string, depth: int, has_index_html: bool, direct_files: int, total_files: int, total_bytes: int, sample_files: string[]}> $folders */
         $folders = [
             '' => [
                 'path' => '',
+                'name' => '/ (Archive Root)',
                 'depth' => 0,
                 'has_index_html' => false,
                 'direct_files' => 0,
@@ -771,6 +783,8 @@ final class DomainZipService
         $skippedMacos = [];
         /** @var array<string, bool> $topLevelDirs */
         $topLevelDirs = [];
+        /** @var array<string, bool> $seenFileEntries */
+        $seenFileEntries = [];
 
         try {
             for ($i = 0; $i < $totalEntries; $i++) {
@@ -823,6 +837,12 @@ final class DomainZipService
                 }
 
                 $normalizedEntry = $this->validateZipEntryOrThrow($rawName);
+                if (isset($seenFileEntries[$normalizedEntry])) {
+                    throw new \InvalidArgumentException(
+                        sprintf("ZIP archive contains duplicate entry path '%s'.", $normalizedEntry)
+                    );
+                }
+                $seenFileEntries[$normalizedEntry] = true;
 
                 $entrySize = (int) ($stat['size'] ?? 0);
                 if ($entrySize < 0) {
@@ -1262,7 +1282,8 @@ final class DomainZipService
                     $this->maxZipBytes
                 );
                 $status = (int) ($response['status'] ?? 0);
-                $headers = is_array($response['headers'] ?? null) ? $response['headers'] : [];
+                $rawHeaders = is_array($response['headers'] ?? null) ? $response['headers'] : [];
+                $headers = array_change_key_case($rawHeaders, CASE_LOWER);
                 $bytesWritten = (int) ($response['bytes_written'] ?? 0);
             } else {
                 $response = $this->executePinnedCurlDownload(
@@ -1467,8 +1488,12 @@ final class DomainZipService
             throw new \InvalidArgumentException('Invalid redirect Location header.');
         }
 
-        if (preg_match('/^https?:\/\//i', $trimmed) === 1) {
+        if (preg_match('/^https:\/\//i', $trimmed) === 1) {
             return $trimmed;
+        }
+
+        if (preg_match('/^[a-z][a-z0-9+.-]*:/i', $trimmed) === 1) {
+            throw new \InvalidArgumentException('Remote ZIP download redirects must stay on https://.');
         }
 
         $baseParts = parse_url($baseUrl);
@@ -1752,7 +1777,7 @@ final class DomainZipService
     }
 
     /**
-     * @param array<string, array{path: string, depth: int, has_index_html: bool, direct_files: int, total_files: int, total_bytes: int, sample_files: string[]}> $folders
+     * @param array<string, array{path: string, name: string, depth: int, has_index_html: bool, direct_files: int, total_files: int, total_bytes: int, sample_files: string[]}> $folders
      * @param string[] $dirSegments
      */
     private function ensureFolderEntries(array &$folders, array $dirSegments): void
@@ -1763,6 +1788,7 @@ final class DomainZipService
             if (!isset($folders[$prefix])) {
                 $folders[$prefix] = [
                     'path' => $prefix,
+                    'name' => $segment,
                     'depth' => $idx + 1,
                     'has_index_html' => false,
                     'direct_files' => 0,

@@ -815,12 +815,38 @@ final class FrontController
             return;
         }
 
+        $realZipPath = realpath($zipPath);
+        if ($realZipPath === false || !is_file($realZipPath)) {
+            return;
+        }
+
         $zip = new \ZipArchive();
-        if ($zip->open($zipPath, \ZipArchive::RDONLY) !== true) {
+        if ($zip->open($realZipPath, \ZipArchive::RDONLY) !== true) {
             return;
         }
 
         try {
+            $stat = $zip->statIndex($entryIndex);
+            if (!is_array($stat)) {
+                return;
+            }
+            try {
+                if (SafePath::normalizeZipEntry((string) ($stat['name'] ?? '')) !== $entryName) {
+                    return;
+                }
+            } catch (CacheSecurityException) {
+                return;
+            }
+
+            $opsys = 0;
+            $attr = 0;
+            if ($zip->getExternalAttributesIndex($entryIndex, $opsys, $attr)) {
+                $posixMode = ($attr >> 16) & 0170000;
+                if ($posixMode !== 0 && $posixMode !== 0100000) {
+                    return;
+                }
+            }
+
             $stream = method_exists($zip, 'getStreamIndex')
                 ? $zip->getStreamIndex($entryIndex)
                 : $zip->getStream($entryName);

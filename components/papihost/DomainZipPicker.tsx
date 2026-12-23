@@ -536,12 +536,14 @@ export default function DomainZipPicker({
     if (!inspection) return [];
     const q = folderFilter.trim().toLowerCase();
     if (!q) return inspection.folders;
-    return inspection.folders.filter(
-      (f) =>
+    return inspection.folders.filter((f) => {
+      const label = f.name || f.path.split('/').pop() || '/ (Archive Root)';
+      return (
         f.path.toLowerCase().includes(q) ||
-        f.name.toLowerCase().includes(q) ||
+        label.toLowerCase().includes(q) ||
         f.sample_files.some((s) => s.toLowerCase().includes(q))
-    );
+      );
+    });
   }, [inspection, folderFilter]);
 
   const selectedFolderInfo: ZipFolderEntry | null = useMemo(() => {
@@ -1058,7 +1060,9 @@ export default function DomainZipPicker({
                         <Folder className="w-4 h-4 text-slate-400 shrink-0" />
                       )}
                       <span className="font-mono truncate">
-                        {folder.path === '' ? '/ (Archive Root)' : folder.name}
+                        {folder.path === ''
+                          ? '/ (Archive Root)'
+                          : folder.name || folder.path.split('/').pop() || folder.path}
                       </span>
                       {folder.has_index_html && (
                         <span className="text-[11px] font-medium text-emerald-700 shrink-0">

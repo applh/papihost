@@ -38,6 +38,31 @@ final class ZipSiteHandler
     private const STREAM_CHUNK_BYTES = 65536;          // 64 KB
     private const INLINE_BODY_THRESHOLD_BYTES = 524288; // 512 KB for uncached/SPA inline responses
 
+    /** @var string[] */
+    private const FORBIDDEN_FILENAMES = [
+        '.htaccess',
+        '.htpasswd',
+        'php.ini',
+        '.user.ini',
+        'web.config',
+        '.env',
+    ];
+
+    /** @var string[] */
+    private const FORBIDDEN_EXTRA_EXTENSIONS = [
+        'jspx',
+        'cfm',
+        'rb',
+        'bash',
+        'zsh',
+        'bat',
+        'cmd',
+        'exe',
+        'dll',
+        'so',
+        'msi',
+    ];
+
     private readonly CacheConfig $cacheConfig;
     private readonly string $domainsStorageDir;
     private readonly int $maxSingleFileBytes;
@@ -501,6 +526,14 @@ final class ZipSiteHandler
         // (blocks dotfiles, __MACOSX, .php/.phtml/.phar/.htaccess/.env, double extensions)
         $segments = explode('/', $relativeInsideDocroot);
         if (isset($segments[0]) && $segments[0] === '__MACOSX') {
+            return null;
+        }
+        $leafLower = strtolower($segments[count($segments) - 1]);
+        if (in_array($leafLower, self::FORBIDDEN_FILENAMES, true)) {
+            return null;
+        }
+        $leafExt = strtolower((string) pathinfo($leafLower, PATHINFO_EXTENSION));
+        if ($leafExt !== '' && in_array($leafExt, self::FORBIDDEN_EXTRA_EXTENSIONS, true)) {
             return null;
         }
         try {

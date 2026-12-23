@@ -17,7 +17,7 @@ Each sprint maps to **one focused Google AI Studio conversation**, produces work
 
 ---
 
-## Phase 2 Roadmap — ZIP Archive Site (Upload, GitHub Repo & Direct URL) & Document Root Selection (Sprints 7–12)
+## Phase 2 Roadmap — ZIP Archive Site (Upload, GitHub Repo & Direct URL) & Document Root Selection (Sprints 7–12 — Completed)
 
 **Goal**: Enable the Root Admin to supply a site `.zip` archive via **local upload**, a **GitHub repository URL**, or a **direct HTTPS `.zip` URL**, browse folders inside the archive, select any folder (or archive root) as the document root for a new or existing domain, and serve the site with **1-inode private storage + 0 ms Apache `PublicPageCache` acceleration**, instant document-root switching, and 1-click re-sync.
 
@@ -28,7 +28,7 @@ Each sprint maps to **one focused Google AI Studio conversation**, produces work
 | **9** | Done | Lazy `ZipSiteHandler` & Tier-1 `PublicPageCache` Delivery | `php-src/src/Domains/ZipSiteHandler.php`, `FrontController` `mode='zip_site'` dispatch, `PublicPageCache::putFromStream()` | Serves exact files, clean `/about` -> `/about/index.html`, optional SPA fallback, `ETag`/`304`, `X-Robots-Tag`; strictly confines to `zip_docroot`; warms `PublicPageCache` for 0 ms Apache hits | Security Build Mode |
 | **10** | Done | Root Admin REST API, Scoped MCP Tools & `phpClient` Bridge | `domains.zip.*` (incl. `fetch_url`) in `Application.php`, `papihost_domains_zip_*` in `McpServer::ROOT_ADMIN_ONLY_TOOLS`, `lib/server/phpClient.ts` allowlist & 60 s timeout | Non-root tokens rejected on `/mcp`; read-only hosts reject write actions; `domains.list` summary counts `zip_site` domains; `SeoControl` works cleanly | Build / Code Mode |
 | **11** | Done | Console UI — Upload/GitHub/URL Source Tabs, Folder Tree Picker & Docroot Switcher | `lib/domainValidation.ts` + tests, `components/papihost/DomainZipPicker.tsx` (`jszip` local tree + GitHub/Direct URL fetcher + 1-click re-sync), `DomainsPanel.tsx` 3rd mode | Supports Upload `.zip`, GitHub Repo URL, or Direct ZIP URL; auto-highlights `index.html` roots & URL subpath; post-publish docroot switcher; `npm run build` + `npm run lint` + `node --test` pass | Build / Code Mode |
-| **12** | Next | Adversarial Security Audit, E2E Suite & IONOS Runbook | Adversarial ZIP & remote-URL SSRF fixtures in `php-src/tests/multi_domain_test.php`, final `IONOS_DEPLOYMENT.md` & `PROJECT_STATE.md` Phase 2 sign-off | Zip Slip, symlink, `.php`/`.htaccess` filter, Zip Bomb, SSRF/redirect/IP-pinning blocks, GitHub URL normalization, sibling-folder escape (`404`), docroot switch + cache purge all verified green | Review & Audit Mode |
+| **12** | Done | Adversarial Security Audit, E2E Suite & IONOS Runbook | Adversarial ZIP & remote-URL fixtures in `php-src/tests/multi_domain_test.php`, audit hardening fixes, final `IONOS_DEPLOYMENT.md` & `PROJECT_STATE.md` Phase 2 sign-off | Zip Slip, symlink, duplicate entry, `.php`/`.htaccess`/`web.config` filter, Zip Bomb, remote-URL/redirect/IP-pinning blocks, GitHub URL normalization, sibling-folder escape (`404`), docroot switch + cache purge all covered & verified | Review & Audit Mode |
 
 ---
 

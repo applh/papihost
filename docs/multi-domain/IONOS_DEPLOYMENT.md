@@ -93,29 +93,43 @@ curl -i https://launch.example.com/api/health
 curl -s https://launch.example.com/robots.txt
 ```
 
-### Phase 2 Checks (`zip_site` — After Sprints 7–12)
+### Phase 2 Checks (`zip_site` — Upload, GitHub Repo & Direct HTTPS URL)
 ```bash
 # 5. ZIP Site cold MISS (X-PapiHost-Cache: MISS) followed by warm 0 ms Apache HIT (X-PapiHost-Cache: HIT)
 curl -I https://site.example.com/
 curl -I https://site.example.com/
 
-# 6. Static asset MIME type & caching inside selected zip_docroot
+# 6. Clean directory URL & static asset MIME type inside selected zip_docroot
+curl -I https://site.example.com/about
 curl -I https://site.example.com/assets/app.js
 
 # 7. ETag / 304 Not Modified revalidation (must return 304 without decompressing)
 ETAG=$(curl -sI https://site.example.com/ | awk -F': ' '/^etag:/I {print $2}' | tr -d '\r')
 curl -I -H "If-None-Match: $ETAG" https://site.example.com/
 
-# 8. Security & docroot confinement checks (ALL must return 404 — never leak sibling folders or scripts)
+# 8. Optional SPA fallback check (only when zip_spa_fallback=true: route returns 200, missing .js returns 404)
+curl -I https://site.example.com/pricing/enterprise
+curl -I https://site.example.com/assets/does-not-exist.js
+
+# 9. Security & docroot confinement checks (ALL must return 404 — never leak sibling folders, scripts, or config)
 curl -i https://site.example.com/../secret.txt
 curl -i https://site.example.com/.env
+curl -i https://site.example.com/web.config
 curl -i https://site.example.com/index.php
 ```
+
+### Phase 2 Pre-Production Audit Sign-Off Checklist
+- [ ] `php -l` passes cleanly on all `php-src/src/**/*.php` files on the target PHP 8.1+ IONOS runtime.
+- [ ] `php php-src/tests/multi_domain_test.php` exits `0` with zero failures (covers Phase 1 + Phase 2 legacy migration, chunked staging, GitHub/HTTPS URL redirect & private-IP guards, Zip Slip/symlink/duplicate-entry/Zip Bomb rejections, docroot confinement, Tier-1 cache warm/purge, SPA fallback, and Root-Admin MCP RBAC).
+- [ ] `management_hosts` is explicitly populated in `php-src/config/config.php` so `/api`, `/mcp`, and `/workspace` are unreachable from hosted customer domains.
+- [ ] Optional `domains_manager.allowed_zip_hosts` is configured if your organization restricts remote archive downloads to approved hosts (e.g. `['github.com', 'codeload.github.com', 'objects.githubusercontent.com']`).
+- [ ] `storage/domains/_staging` is chmod `750` outside `public/` and never web-accessible.
 
 ## 7. Troubleshooting & Rollback
 
 - **Wrong Subfolder Selected as Document Root (`zip_site`)**: Open the domain in the Console (or call `domains.zip.docroot` / `papihost_domains_zip_set_docroot`) and pick the right folder from the already-stored `site.zip`. Switching takes `< 10 ms`, purges `public/cache/public/<host>`, and requires **no re-upload**.
-- **SPA Client-Side Routes Returning 404 (`zip_site`)**: Enable **SPA Fallback (`zip_spa_fallback`)** for React/Vite/Vue/Next static exports so extensionless paths (e.g., `/pricing/pro`) serve `<zip_docroot>/index.html` while missing `.js`/`.css`/image files still return `404`.
+- **Re-Syncing a GitHub Repo or Direct URL Archive**: Open the domain in Edit mode and click **Re-Sync from URL** to pull the latest commit/release into `_staging/`, confirm the folder root, and publish atomically.
+- **SPA Client-Side Routes Returning 404 (`zip_site`)**: Enable **SPA Fallback (`zip_spa_fallback`)** for React/Vite/Vue/Next static exports so extensionless paths (e.g., `/pricing/pro`) serve `<zip_docroot>/index.html` (`X-PapiHost-SPA-Fallback: 1`) while missing `.js`/`.css`/image files still return `404`.
 - **Stale Assets After ZIP Re-Publish or HTML Update**: Click **Purge Cache** in the Console (or call `domains.cache.purge`), which clears `public/cache/public/<host>` and all aliases.
 - **502 Bad Gateway on a Proxy Domain**: Run `Test Upstream` in the Console (`domains.test_proxy`) to inspect DNS resolution, blocked private IPs, TLS errors, or upstream timeout.
 - **Emergency Lockout Recovery**: If a typo in `management_hosts` blocks your Console/MCP host, edit `php-src/config/config.php` via IONOS SFTP/Webspace Explorer to fix or temporarily set `'management_hosts' => []`.
