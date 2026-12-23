@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildZipFolderTree,
   filterDomainsList,
   isRestrictedIpLiteral,
   isValidFqdn,
   normalizeHostname,
+  normalizeZipDocroot,
   parseAliasesInput,
+  parseGitHubOrZipUrl,
   validateDomainForm,
   validateProxyTargetUrl,
-} from './domainValidation';
+} from './domainValidation.ts';
 
 test('normalizeHostname strips scheme, port, path, and trailing dots', () => {
   assert.equal(normalizeHostname('HTTPS://Launch.Example.COM:443/hello'), 'launch.example.com');
@@ -57,7 +60,94 @@ test('validateProxyTargetUrl enforces safe http/https URLs and blocks self-proxy
   assert.equal(validateProxyTargetUrl('https://my-site.com', ['my-site.com']).ok, false);
 });
 
-test('validateDomainForm validates both single_html and proxy modes cleanly', () => {
+test('normalizeZipDocroot normalizes valid paths and rejects traversal, dotfiles, and __MACOSX', () => {
+  assert.deepEqual(normalizeZipDocroot(''), { ok: true, normalized: '' });
+  assert.deepEqual(normalizeZipDocroot('/'), { ok: true, normalized: '' });
+  assert.deepEqual(normalizeZipDocroot('/site/dist/'), { ok: true, normalized: 'site/dist' });
+
+  assert.equal(normalizeZipDocroot('../secret').ok, false);
+  assert.equal(normalizeZipDocroot('site\\dist').ok, false);
+  assert.equal(normalizeZipDocroot('C:/site/dist').ok, false);
+  assert.equal(normalizeZipDocroot('site/.git').ok, false);
+  assert.equal(normalizeZipDocroot('__MACOSX/site').ok, false);
+  assert.equal(normalizeZipDocroot('site//dist').ok, false);
+});
+
+test('parseGitHubOrZipUrl parses GitHub repo, tree+subpath, release zip, direct HTTPS zip, and blocks unsafe URLs', () => {
+  const repoRoot = parseGitHubOrZipUrl('https://github.com/acme/landing-page.git#readme');
+  assert.equal(repoRoot.ok, true);
+  if (repoRoot.ok) {
+    assert.equal(repoRoot.sourceType, 'github');
+    assert.equal(repoRoot.normalizedUrl, 'https://github.com/acme/landing-page');
+    assert.equal(repoRoot.branch, null);
+    assert.equal(repoRoot.suggestedSubpath, null);
+  }
+
+  const treeSub = parseGitHubOrZipUrl('https://github.com/acme/landing-page/tree/main/apps/web/dist');
+  assert.equal(treeSub.ok, true);
+  if (treeSub.ok) {
+    assert.equal(treeSub.sourceType, 'github');
+    assert.equal(treeSub.branch, 'main');
+    assert.equal(treeSub.suggestedSubpath, 'apps/web/dist');
+  }
+
+  const directZip = parseGitHubOrZipUrl('https://cdn.example.org/releases/v2/site.zip');
+  assert.equal(directZip.ok, true);
+  if (directZip.ok) {
+    assert.equal(directZip.sourceType, 'url');
+    assert.equal(directZip.hostname, 'cdn.example.org');
+  }
+
+  assert.equal(parseGitHubOrZipUrl('http://cdn.example.org/site.zip').ok, false);
+  assert.equal(parseGitHubOrZipUrl('https://127.0.0.1/site.zip').ok, false);
+  assert.equal(parseGitHubOrZipUrl('https://169.254.169.254/latest/site.zip').ok, false);
+  assert.equal(parseGitHubOrZipUrl('https://user:pass@cdn.example.org/site.zip').ok, false);
+  assert.equal(parseGitHubOrZipUrl('https://cdn.example.org:8443/site.zip').ok, false);
+  assert.equal(parseGitHubOrZipUrl('https://github.com/acme/repo/releases/tag/v1').ok, false);
+  assert.equal(parseGitHubOrZipUrl('https://my-site.com/site.zip', '', ['my-site.com']).ok, false);
+});
+
+test('buildZipFolderTree detects candidate docroots, matches GitHub subpath, warns on executables, and rejects Zip Slip', () => {
+  const tree = buildZipFolderTree(
+    [
+      { path: 'repo-main/', dir: true },
+      { path: 'repo-main/README.md', size: 120 },
+      { path: 'repo-main/dist/', dir: true },
+      { path: 'repo-main/dist/index.html', size: 1024 },
+      { path: 'repo-main/dist/assets/app.js', size: 4096 },
+      { path: 'repo-main/dist/shell.php', size: 512 },
+      { path: 'repo-main/docs/index.html', size: 800 },
+      { path: 'repo-main/.env', size: 64 },
+      { path: '__MACOSX/repo-main/._index.html', size: 100 },
+    ],
+    { suggestedSubpath: 'docs' }
+  );
+
+  assert.equal(tree.ok, true);
+  assert.equal(tree.servable_files, 4);
+  assert.equal(tree.skipped_executables_count, 2); // shell.php + .env
+  assert.equal(tree.skipped_macos_count, 1);
+  assert.equal(tree.suggested_docroot, 'repo-main/docs');
+  assert.deepEqual(tree.candidate_docroots, ['repo-main/docs', 'repo-main/dist']);
+  assert.ok(tree.warnings.length >= 2);
+
+  // Without suggestedSubpath, preferred build folder `dist` wins over `docs`
+  const defaultTree = buildZipFolderTree([
+    { path: 'repo-main/docs/index.html', size: 800 },
+    { path: 'repo-main/dist/index.html', size: 1024 },
+  ]);
+  assert.equal(defaultTree.suggested_docroot, 'repo-main/dist');
+
+  // Zip Slip entry fails closed
+  const evilTree = buildZipFolderTree([
+    { path: 'site/index.html', size: 100 },
+    { path: '../../etc/passwd', size: 50 },
+  ]);
+  assert.equal(evilTree.ok, false);
+  assert.ok(evilTree.errors.length >= 1);
+});
+
+test('validateDomainForm validates single_html, proxy, and zip_site modes cleanly', () => {
   const singleOk = validateDomainForm(
     {
       host: 'launch.example.com',
@@ -101,15 +191,88 @@ test('validateDomainForm validates both single_html and proxy modes cleanly', ()
   });
   assert.equal(proxyBad.ok, false);
   assert.ok(proxyBad.errors.length >= 1);
+
+  const zipOk = validateDomainForm(
+    {
+      host: 'static.example.com',
+      mode: 'zip_site',
+      enabled: true,
+      aliasesText: 'www.static.example.com',
+      canonicalRedirect: true,
+      cachePublic: true,
+      cacheTtlSec: 3600,
+      seoAllowBots: true,
+      html: '',
+      proxyTargetUrl: '',
+      proxyPathMode: 'passthrough',
+      proxyRewriteRedirects: true,
+      proxyTimeoutSec: 12,
+      proxyMaxBytes: 5 * 1024 * 1024,
+      zipDocroot: '/repo-main/dist/',
+      zipSpaFallback: true,
+      notes: 'Static SPA',
+    },
+    { requireZipArchive: true, hasZipArchive: true }
+  );
+  assert.equal(zipOk.ok, true);
+  assert.equal(zipOk.normalizedZipDocroot, 'repo-main/dist');
+
+  const zipMissing = validateDomainForm(
+    {
+      host: 'static.example.com',
+      mode: 'zip_site',
+      enabled: true,
+      aliasesText: '',
+      canonicalRedirect: true,
+      cachePublic: true,
+      cacheTtlSec: 3600,
+      seoAllowBots: false,
+      html: '',
+      proxyTargetUrl: '',
+      proxyPathMode: 'passthrough',
+      proxyRewriteRedirects: true,
+      proxyTimeoutSec: 12,
+      proxyMaxBytes: 5 * 1024 * 1024,
+      zipDocroot: '../bad',
+      notes: '',
+    },
+    { requireZipArchive: true, hasZipArchive: false }
+  );
+  assert.equal(zipMissing.ok, false);
+  assert.ok(zipMissing.errors.length >= 2);
 });
 
-test('filterDomainsList filters by search query and mode', () => {
+test('filterDomainsList filters by search query and mode including zip_site metadata', () => {
   const list = [
-    { host: 'launch.example.com', aliases: ['www.launch.example.com'], mode: 'single_html' as const, proxy_target_url: null, notes: 'Promo' },
-    { host: 'docs.example.com', aliases: [], mode: 'proxy' as const, proxy_target_url: 'https://docs.upstream.dev', notes: 'Docs mirror' },
+    {
+      host: 'launch.example.com',
+      aliases: ['www.launch.example.com'],
+      mode: 'single_html' as const,
+      proxy_target_url: null,
+      notes: 'Promo',
+    },
+    {
+      host: 'docs.example.com',
+      aliases: [],
+      mode: 'proxy' as const,
+      proxy_target_url: 'https://docs.upstream.dev',
+      notes: 'Docs mirror',
+    },
+    {
+      host: 'app.example.com',
+      aliases: [],
+      mode: 'zip_site' as const,
+      proxy_target_url: null,
+      zip_docroot: 'repo-main/dist',
+      zip_source_url: 'https://github.com/acme/web-app',
+      notes: 'Marketing bundle',
+    },
   ];
-  assert.equal(filterDomainsList(list, '', 'all').length, 2);
+  assert.equal(filterDomainsList(list, '', 'all').length, 3);
   assert.equal(filterDomainsList(list, '', 'proxy').length, 1);
+  assert.equal(filterDomainsList(list, '', 'zip_site').length, 1);
   assert.equal(filterDomainsList(list, 'upstream', 'all').length, 1);
+  assert.equal(filterDomainsList(list, 'github.com/acme', 'zip_site').length, 1);
+  assert.equal(filterDomainsList(list, 'repo-main/dist', 'all').length, 1);
   assert.equal(filterDomainsList(list, 'promo', 'single_html').length, 1);
 });

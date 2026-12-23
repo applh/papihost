@@ -8,6 +8,7 @@ import {
   Copy,
   Eye,
   FileCode2,
+  FolderArchive,
   Globe,
   Link2,
   Pencil,
@@ -25,6 +26,10 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_MAX_HTML_BYTES,
+  DEFAULT_MAX_ZIP_BYTES,
+  DEFAULT_MAX_ZIP_FILES,
+  DEFAULT_MAX_ZIP_SINGLE_FILE_BYTES,
+  DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES,
   filterDomainsList,
   utf8ByteLength,
   validateDomainForm,
@@ -39,8 +44,10 @@ import type {
   ManagedDomainsSummary,
   NavSection,
   ProxyProbeResult,
+  StagedZipInfo,
 } from './types';
 import { formatBytes, formatShortTime } from './types';
+import DomainZipPicker from './DomainZipPicker';
 
 interface DomainsPanelProps {
   token: string;
@@ -93,7 +100,7 @@ function createEmptyForm(mode: ManagedDomainMode = 'single_html'): DomainFormInp
     aliasesText: '',
     canonicalRedirect: true,
     cachePublic: true,
-    cacheTtlSec: mode === 'single_html' ? 300 : 120,
+    cacheTtlSec: mode === 'zip_site' ? 3600 : mode === 'single_html' ? 300 : 120,
     seoAllowBots: false,
     html: '',
     proxyTargetUrl: '',
@@ -101,6 +108,10 @@ function createEmptyForm(mode: ManagedDomainMode = 'single_html'): DomainFormInp
     proxyRewriteRedirects: true,
     proxyTimeoutSec: 8,
     proxyMaxBytes: 5 * 1024 * 1024,
+    zipDocroot: '',
+    zipSpaFallback: false,
+    zipSourceType: 'upload',
+    zipSourceUrl: '',
     notes: '',
   };
 }
@@ -112,8 +123,18 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
     enabled: 0,
     single_html: 0,
     proxy: 0,
+    zip_site: 0,
   });
   const [maxHtmlBytes, setMaxHtmlBytes] = useState<number>(DEFAULT_MAX_HTML_BYTES);
+  const [maxZipBytes, setMaxZipBytes] = useState<number>(DEFAULT_MAX_ZIP_BYTES);
+  const [maxZipUncompressedBytes, setMaxZipUncompressedBytes] = useState<number>(
+    DEFAULT_MAX_ZIP_UNCOMPRESSED_BYTES
+  );
+  const [maxZipSingleFileBytes, setMaxZipSingleFileBytes] = useState<number>(
+    DEFAULT_MAX_ZIP_SINGLE_FILE_BYTES
+  );
+  const [maxZipFiles, setMaxZipFiles] = useState<number>(DEFAULT_MAX_ZIP_FILES);
+  const [allowedZipHosts, setAllowedZipHosts] = useState<string[]>([]);
   const [managementHosts, setManagementHosts] = useState<string[]>([]);
 
   const [loading, setLoading] = useState(false);
@@ -127,11 +148,15 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
   // Editor state
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingHost, setEditingHost] = useState<string | null>(null);
+  const [editingRecord, setEditingRecord] = useState<ManagedDomainRecord | null>(null);
   const [form, setForm] = useState<DomainFormInput>(() => createEmptyForm('single_html'));
   const [formErrors, setFormErrors] = useState<string[]>([]);
   const [loadingHtml, setLoadingHtml] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showHtmlPreview, setShowHtmlPreview] = useState(false);
+
+  // ZIP Site staging state
+  const [stagedZip, setStagedZip] = useState<StagedZipInfo | null>(null);
 
   // Proxy probe state
   const [probing, setProbing] = useState(false);
@@ -161,6 +186,52 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
     [activeHost, token]
   );
 
+  const applyDomainsListData = useCallback((data: Record<string, unknown>) => {
+    const items = Array.isArray(data.domains) ? (data.domains as ManagedDomainRecord[]) : [];
+    const sum = (data.summary && typeof data.summary === 'object'
+      ? data.summary
+      : {}) as Partial<ManagedDomainsSummary>;
+
+    setDomains(items);
+    setSummary({
+      total: Number(sum.total ?? items.length),
+      enabled: Number(sum.enabled ?? items.filter((d) => d.enabled).length),
+      single_html: Number(
+        sum.single_html ?? items.filter((d) => d.mode === 'single_html').length
+      ),
+      proxy: Number(sum.proxy ?? items.filter((d) => d.mode === 'proxy').length),
+      zip_site: Number(sum.zip_site ?? items.filter((d) => d.mode === 'zip_site').length),
+    });
+
+    const htmlLimit = Number(sum.max_html_bytes ?? data.max_html_bytes ?? 0);
+    if (htmlLimit > 0) setMaxHtmlBytes(htmlLimit);
+
+    const zipLimit = Number(sum.max_zip_bytes ?? data.max_zip_bytes ?? 0);
+    if (zipLimit > 0) setMaxZipBytes(zipLimit);
+
+    const zipUncompLimit = Number(sum.max_zip_uncompressed_bytes ?? 0);
+    if (zipUncompLimit > 0) setMaxZipUncompressedBytes(zipUncompLimit);
+
+    const zipSingleLimit = Number(sum.max_zip_single_file_bytes ?? 0);
+    if (zipSingleLimit > 0) setMaxZipSingleFileBytes(zipSingleLimit);
+
+    const zipFilesLimit = Number(sum.max_zip_files ?? 0);
+    if (zipFilesLimit > 0) setMaxZipFiles(zipFilesLimit);
+
+    if (Array.isArray(sum.allowed_zip_hosts)) {
+      setAllowedZipHosts(sum.allowed_zip_hosts.map(String));
+    }
+
+    const mgmtHosts = Array.isArray(sum.management_hosts)
+      ? sum.management_hosts
+      : Array.isArray(data.management_hosts)
+        ? data.management_hosts
+        : null;
+    if (mgmtHosts) {
+      setManagementHosts(mgmtHosts.map(String));
+    }
+  }, []);
+
   const loadDomains = useCallback(async () => {
     if (!activeHost) return;
     setLoading(true);
@@ -171,38 +242,13 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
         setError(res?.error || 'Failed to load managed domains from PHP host.');
         return;
       }
-      const data = res.data || {};
-      const items = Array.isArray(data.domains) ? (data.domains as ManagedDomainRecord[]) : [];
-      setDomains(items);
-      if (data.summary) {
-        setSummary({
-          total: Number(data.summary.total ?? items.length),
-          enabled: Number(data.summary.enabled ?? items.filter((d) => d.enabled).length),
-          single_html: Number(
-            data.summary.single_html ?? items.filter((d) => d.mode === 'single_html').length
-          ),
-          proxy: Number(data.summary.proxy ?? items.filter((d) => d.mode === 'proxy').length),
-        });
-      } else {
-        setSummary({
-          total: items.length,
-          enabled: items.filter((d) => d.enabled).length,
-          single_html: items.filter((d) => d.mode === 'single_html').length,
-          proxy: items.filter((d) => d.mode === 'proxy').length,
-        });
-      }
-      if (typeof data.max_html_bytes === 'number' && data.max_html_bytes > 0) {
-        setMaxHtmlBytes(data.max_html_bytes);
-      }
-      if (Array.isArray(data.management_hosts)) {
-        setManagementHosts(data.management_hosts.map(String));
-      }
+      applyDomainsListData((res.data || {}) as Record<string, unknown>);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Network error loading domains.');
     } finally {
       setLoading(false);
     }
-  }, [activeHost, proxyCall]);
+  }, [activeHost, applyDomainsListData, proxyCall]);
 
   useEffect(() => {
     if (!activeHost) return;
@@ -223,32 +269,7 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
           setError(res?.error || 'Failed to load managed domains from PHP host.');
           return;
         }
-        const data = res.data || {};
-        const items = Array.isArray(data.domains) ? (data.domains as ManagedDomainRecord[]) : [];
-        setDomains(items);
-        if (data.summary) {
-          setSummary({
-            total: Number(data.summary.total ?? items.length),
-            enabled: Number(data.summary.enabled ?? items.filter((d) => d.enabled).length),
-            single_html: Number(
-              data.summary.single_html ?? items.filter((d) => d.mode === 'single_html').length
-            ),
-            proxy: Number(data.summary.proxy ?? items.filter((d) => d.mode === 'proxy').length),
-          });
-        } else {
-          setSummary({
-            total: items.length,
-            enabled: items.filter((d) => d.enabled).length,
-            single_html: items.filter((d) => d.mode === 'single_html').length,
-            proxy: items.filter((d) => d.mode === 'proxy').length,
-          });
-        }
-        if (typeof data.max_html_bytes === 'number' && data.max_html_bytes > 0) {
-          setMaxHtmlBytes(data.max_html_bytes);
-        }
-        if (Array.isArray(data.management_hosts)) {
-          setManagementHosts(data.management_hosts.map(String));
-        }
+        applyDomainsListData((res.data || {}) as Record<string, unknown>);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -259,7 +280,7 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
     return () => {
       cancelled = true;
     };
-  }, [activeHost, token]);
+  }, [activeHost, applyDomainsListData, token]);
 
   const filteredDomains = useMemo(
     () => filterDomainsList(domains, searchQuery, modeFilter),
@@ -268,8 +289,17 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
 
   const htmlBytes = useMemo(() => utf8ByteLength(form.html), [form.html]);
 
+  const hasExistingLiveZip = Boolean(
+    editingRecord &&
+      editingRecord.mode === 'zip_site' &&
+      editingRecord.zip_present !== false &&
+      editingRecord.zip_sha256
+  );
+
   function openCreateEditor(initialMode: ManagedDomainMode = 'single_html') {
     setEditingHost(null);
+    setEditingRecord(null);
+    setStagedZip(null);
     setForm(createEmptyForm(initialMode));
     setFormErrors([]);
     setProbeResult(null);
@@ -280,6 +310,8 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
 
   async function openEditEditor(record: ManagedDomainRecord) {
     setEditingHost(record.host);
+    setEditingRecord(record);
+    setStagedZip(null);
     setForm({
       host: record.host,
       mode: record.mode,
@@ -295,6 +327,10 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
       proxyRewriteRedirects: record.proxy_rewrite_redirects,
       proxyTimeoutSec: record.proxy_timeout_sec,
       proxyMaxBytes: record.proxy_max_bytes,
+      zipDocroot: record.zip_docroot ?? '',
+      zipSpaFallback: Boolean(record.zip_spa_fallback),
+      zipSourceType: record.zip_source_type ?? 'upload',
+      zipSourceUrl: record.zip_source_url ?? '',
       notes: record.notes,
     });
     setFormErrors([]);
@@ -319,21 +355,31 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
   function closeEditor() {
     setEditorOpen(false);
     setEditingHost(null);
+    setEditingRecord(null);
+    setStagedZip(null);
     setFormErrors([]);
     setProbeResult(null);
   }
 
   function handleModeSwitch(nextMode: ManagedDomainMode) {
-    setForm((prev) => ({
-      ...prev,
-      mode: nextMode,
-      cacheTtlSec:
-        prev.cacheTtlSec === 300 && nextMode === 'proxy'
-          ? 120
-          : prev.cacheTtlSec === 120 && nextMode === 'single_html'
-            ? 300
-            : prev.cacheTtlSec,
-    }));
+    setForm((prev) => {
+      const isDefaultTtl =
+        prev.cacheTtlSec === 120 || prev.cacheTtlSec === 300 || prev.cacheTtlSec === 3600;
+      return {
+        ...prev,
+        mode: nextMode,
+        cacheTtlSec: isDefaultTtl
+          ? nextMode === 'zip_site'
+            ? 3600
+            : nextMode === 'single_html'
+              ? 300
+              : 120
+          : prev.cacheTtlSec,
+      };
+    });
+    if (nextMode !== 'zip_site') {
+      setStagedZip(null);
+    }
     setFormErrors([]);
     setProbeResult(null);
   }
@@ -371,22 +417,52 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
       if (form.html.length > 0 || !editingHost) {
         payload.html = form.html;
       }
-    } else {
+    } else if (form.mode === 'proxy') {
       payload.proxy_target_url = validated.normalizedProxyUrl;
       payload.proxy_path_mode = form.proxyPathMode;
       payload.proxy_rewrite_redirects = form.proxyRewriteRedirects;
       payload.proxy_timeout_sec = Math.min(25, Math.max(1, Math.round(form.proxyTimeoutSec)));
       payload.proxy_max_bytes = form.proxyMaxBytes;
+    } else {
+      payload.zip_spa_fallback = Boolean(form.zipSpaFallback);
     }
 
     return payload;
   }
 
+  function buildZipPublishPayload(validated: ReturnType<typeof validateDomainForm>) {
+    const payload: Record<string, unknown> = {
+      host: validated.normalizedHost,
+      upload_id: stagedZip?.uploadId || '<staged_upload_id>',
+      zip_docroot: validated.normalizedZipDocroot,
+      zip_spa_fallback: Boolean(form.zipSpaFallback),
+      enabled: form.enabled,
+      aliases: validated.normalizedAliases,
+      canonical_redirect: form.canonicalRedirect,
+      cache_public: form.cachePublic,
+      cache_ttl_sec: Math.max(0, Math.round(form.cacheTtlSec)),
+      seo_allow_bots: form.seoAllowBots,
+      notes: form.notes.trim(),
+    };
+    if (stagedZip?.sourceType) {
+      payload.zip_source_type = stagedZip.sourceType;
+    }
+    if (stagedZip?.sourceUrl) {
+      payload.zip_source_url = stagedZip.sourceUrl;
+    }
+    return payload;
+  }
+
   async function handleSubmitDomain(e: React.FormEvent) {
     e.preventDefault();
+    const hasZipArchive = Boolean(
+      stagedZip?.uploadId || (!activeHost && stagedZip) || hasExistingLiveZip
+    );
     const validation = validateDomainForm(form, {
       maxHtmlBytes,
       requireHtml: !editingHost,
+      requireZipArchive: true,
+      hasZipArchive,
     });
 
     if (!validation.ok) {
@@ -411,6 +487,63 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
     setError(null);
     setNotice(null);
     try {
+      if (form.mode === 'zip_site') {
+        if (stagedZip?.uploadId) {
+          const pubPayload = buildZipPublishPayload(validation);
+          const res = await proxyCall('domains.zip.publish', pubPayload);
+          if (!res?.ok) {
+            setFormErrors([res?.error || 'Failed to publish ZIP archive on PHP host.']);
+            return;
+          }
+          const docLabel = validation.normalizedZipDocroot
+            ? `/${validation.normalizedZipDocroot}`
+            : '/ (Archive Root)';
+          setNotice(
+            `Published ZIP site for ${validation.normalizedHost} (docroot ${docLabel}) and recompiled OPcache registry.`
+          );
+          closeEditor();
+          await loadDomains();
+          return;
+        }
+
+        if (!hasExistingLiveZip) {
+          setFormErrors([
+            'Stage a .zip archive (Upload, GitHub Repo, or Direct HTTPS URL) before publishing.',
+          ]);
+          return;
+        }
+
+        // Update domain metadata on existing zip_site
+        const upsertRes = await proxyCall('domains.upsert', buildUpsertPayload(validation));
+        if (!upsertRes?.ok) {
+          setFormErrors([upsertRes?.error || 'Failed to update ZIP domain settings.']);
+          return;
+        }
+
+        const docrootChanged =
+          validation.normalizedZipDocroot !== (editingRecord?.zip_docroot ?? '') ||
+          Boolean(form.zipSpaFallback) !== Boolean(editingRecord?.zip_spa_fallback);
+
+        if (docrootChanged) {
+          const docRes = await proxyCall('domains.zip.docroot', {
+            host: validation.normalizedHost,
+            zip_docroot: validation.normalizedZipDocroot,
+            zip_spa_fallback: Boolean(form.zipSpaFallback),
+          });
+          if (!docRes?.ok) {
+            setFormErrors([docRes?.error || 'Saved metadata, but switching zip_docroot failed.']);
+            return;
+          }
+        }
+
+        setNotice(
+          `Saved ${validation.normalizedHost} (ZIP Site) and recompiled OPcache registry.`
+        );
+        closeEditor();
+        await loadDomains();
+        return;
+      }
+
       const payload = buildUpsertPayload(validation);
       const res = await proxyCall('domains.upsert', payload);
       if (!res?.ok) {
@@ -478,20 +611,39 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
     const validation = validateDomainForm(form, {
       maxHtmlBytes,
       requireHtml: !editingHost,
+      requireZipArchive: false,
     });
     if (!validation.ok) {
       setFormErrors(validation.errors);
       return;
     }
     setFormErrors([]);
-    const mcpBlock = JSON.stringify(
-      {
+
+    let mcpObject: Record<string, unknown>;
+    if (form.mode === 'zip_site') {
+      if (hasExistingLiveZip && !stagedZip?.uploadId) {
+        mcpObject = {
+          tool: 'papihost_domains_zip_set_docroot',
+          arguments: {
+            host: validation.normalizedHost,
+            zip_docroot: validation.normalizedZipDocroot,
+            zip_spa_fallback: Boolean(form.zipSpaFallback),
+          },
+        };
+      } else {
+        mcpObject = {
+          tool: 'papihost_domains_zip_publish',
+          arguments: buildZipPublishPayload(validation),
+        };
+      }
+    } else {
+      mcpObject = {
         tool: 'papihost_domains_upsert',
         arguments: buildUpsertPayload(validation),
-      },
-      null,
-      2
-    );
+      };
+    }
+
+    const mcpBlock = JSON.stringify(mcpObject, null, 2);
     try {
       await navigator.clipboard.writeText(mcpBlock);
       setCopiedPayload(true);
@@ -521,6 +673,7 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
         proxy_rewrite_redirects: record.proxy_rewrite_redirects,
         proxy_timeout_sec: record.proxy_timeout_sec,
         proxy_max_bytes: record.proxy_max_bytes,
+        zip_spa_fallback: Boolean(record.zip_spa_fallback),
         notes: record.notes,
       });
       if (!res?.ok) {
@@ -596,7 +749,7 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
             Multi-Domain Routing
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Serve independent Single HTML pages or hardened read-only site proxies from one shared{' '}
+            Serve Single HTML pages, ZIP archive static sites, or hardened read-only proxies from one shared{' '}
             <code className="font-mono text-xs text-slate-800">public/index.php</code>.
           </p>
         </div>
@@ -653,6 +806,10 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
           <span className="text-slate-300" aria-hidden="true">·</span>
           <span className="tabular-nums">
             <strong className="font-semibold text-slate-900">{summary.proxy}</strong> site proxy
+          </span>
+          <span className="text-slate-300" aria-hidden="true">·</span>
+          <span className="tabular-nums">
+            <strong className="font-semibold text-slate-900">{summary.zip_site}</strong> ZIP sites
           </span>
           <span className="text-slate-300" aria-hidden="true">·</span>
           <span className="tabular-nums">
@@ -752,30 +909,42 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
             {/* Mode Segmented Switch */}
             <div>
               <span className="block text-xs font-medium text-slate-700 mb-1.5">Routing Mode</span>
-              <div className="inline-grid grid-cols-2 border border-slate-300 rounded-lg overflow-hidden bg-slate-50">
+              <div className="inline-grid grid-cols-3 border border-slate-300 rounded-lg overflow-hidden bg-slate-50">
                 <button
                   type="button"
                   onClick={() => handleModeSwitch('single_html')}
-                  className={`h-9 px-4 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
+                  className={`h-9 px-3.5 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                     form.mode === 'single_html'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  <FileCode2 className="w-3.5 h-3.5" />
+                  <FileCode2 className="w-3.5 h-3.5 shrink-0" />
                   <span>Single HTML</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => handleModeSwitch('proxy')}
-                  className={`h-9 px-4 text-xs font-medium inline-flex items-center justify-center gap-1.5 border-l border-slate-300 transition-colors ${
+                  className={`h-9 px-3.5 text-xs font-medium inline-flex items-center justify-center gap-1.5 border-l border-slate-300 transition-colors whitespace-nowrap ${
                     form.mode === 'proxy'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  <Link2 className="w-3.5 h-3.5" />
+                  <Link2 className="w-3.5 h-3.5 shrink-0" />
                   <span>Site Proxy</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleModeSwitch('zip_site')}
+                  className={`h-9 px-3.5 text-xs font-medium inline-flex items-center justify-center gap-1.5 border-l border-slate-300 transition-colors whitespace-nowrap ${
+                    form.mode === 'zip_site'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <FolderArchive className="w-3.5 h-3.5 shrink-0" />
+                  <span>ZIP Site</span>
                 </button>
               </div>
             </div>
@@ -924,7 +1093,7 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
                   </span>
                 </div>
               </div>
-            ) : (
+            ) : form.mode === 'proxy' ? (
               <div className="space-y-4 border border-slate-200 rounded-lg p-4 bg-slate-50/50">
                 <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
                   <div className="flex-1 min-w-0">
@@ -1051,6 +1220,35 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
                   Upstream cookies and hop-by-hop headers are stripped automatically.
                 </p>
               </div>
+            ) : (
+              <DomainZipPicker
+                key={editingRecord?.host ?? 'new-zip-domain'}
+                activeHost={activeHost}
+                editingRecord={editingRecord}
+                primaryHost={form.host}
+                aliasesText={form.aliasesText}
+                zipDocroot={form.zipDocroot ?? ''}
+                zipSpaFallback={Boolean(form.zipSpaFallback)}
+                maxZipBytes={maxZipBytes}
+                maxZipUncompressedBytes={maxZipUncompressedBytes}
+                maxZipSingleFileBytes={maxZipSingleFileBytes}
+                maxZipFiles={maxZipFiles}
+                allowedZipHosts={allowedZipHosts}
+                proxyCall={proxyCall}
+                onDocrootChange={(nextDocroot) =>
+                  setForm((prev) => ({ ...prev, zipDocroot: nextDocroot }))
+                }
+                onSpaFallbackChange={(enabled) =>
+                  setForm((prev) => ({ ...prev, zipSpaFallback: enabled }))
+                }
+                onStagedChange={setStagedZip}
+                onQuickDocrootSaved={(updated) => {
+                  if (updated) {
+                    setEditingRecord(updated);
+                  }
+                  void loadDomains();
+                }}
+              />
             )}
 
             {/* Shared Cache, Redirect, SEO & Notes Settings */}
@@ -1169,11 +1367,15 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
                 >
                   <span>
                     {saving
-                      ? 'Saving...'
+                      ? form.mode === 'zip_site' && stagedZip?.uploadId
+                        ? 'Publishing ZIP...'
+                        : 'Saving...'
                       : activeHost
-                        ? editingHost
-                          ? 'Save Domain'
-                          : 'Create Domain'
+                        ? form.mode === 'zip_site' && stagedZip?.uploadId
+                          ? 'Publish ZIP Site'
+                          : editingHost
+                            ? 'Save Domain'
+                            : 'Create Domain'
                         : 'Validate Configuration'}
                   </span>
                 </button>
@@ -1214,7 +1416,7 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter by hostname, alias, or target URL..."
+                placeholder="Filter by hostname, alias, docroot, or URL..."
                 aria-label="Filter managed domains"
                 className="w-full h-9 pl-9 pr-3 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600"
               />
@@ -1226,13 +1428,14 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
                   { id: 'all', label: 'All' },
                   { id: 'single_html', label: 'Single HTML' },
                   { id: 'proxy', label: 'Site Proxy' },
+                  { id: 'zip_site', label: 'ZIP Site' },
                 ] as const
               ).map((tab, idx) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setModeFilter(tab.id)}
-                  className={`h-8 px-3 text-xs font-medium transition-colors ${
+                  className={`h-8 px-3 text-xs font-medium transition-colors whitespace-nowrap ${
                     idx > 0 ? 'border-l border-slate-300' : ''
                   } ${
                     modeFilter === tab.id
@@ -1258,17 +1461,24 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
               </p>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
                 {domains.length === 0
-                  ? 'Create your first domain in Single HTML or Site Proxy mode. All domains share the same IONOS DocumentRoot.'
+                  ? 'Create your first domain in Single HTML, ZIP Site, or Site Proxy mode. All domains share the same IONOS DocumentRoot.'
                   : 'Try clearing the search term or switching the mode filter.'}
               </p>
               {domains.length === 0 && !activeHost.readOnly && (
-                <div className="pt-2 flex items-center justify-center gap-2">
+                <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={() => openCreateEditor('single_html')}
                     className="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-lg"
                   >
                     New Single HTML Domain
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCreateEditor('zip_site')}
+                    className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg"
+                  >
+                    New ZIP Site
                   </button>
                   <button
                     type="button"
@@ -1318,6 +1528,11 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
                               <FileCode2 className="w-3.5 h-3.5 text-blue-600" />
                               <span>Single HTML</span>
                             </>
+                          ) : record.mode === 'zip_site' ? (
+                            <>
+                              <FolderArchive className="w-3.5 h-3.5 text-teal-600" />
+                              <span>ZIP Site</span>
+                            </>
                           ) : (
                             <>
                               <Link2 className="w-3.5 h-3.5 text-indigo-600" />
@@ -1328,9 +1543,23 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
                         <span className="text-slate-300" aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums break-all">
                           {record.mode === 'single_html'
-                            ? formatBytes(record.html_bytes)
-                            : record.proxy_target_url || '—'}
+                            ? formatBytes(record.html_size_bytes ?? record.html_bytes)
+                            : record.mode === 'zip_site'
+                              ? `${record.zip_docroot ? `/${record.zip_docroot}` : '/'} · ${record.zip_file_count ?? 0} files · ${formatBytes(record.zip_size_bytes)}`
+                              : record.proxy_target_url || '—'}
                         </span>
+                        {record.mode === 'zip_site' && record.zip_source_type && (
+                          <>
+                            <span className="text-slate-300" aria-hidden="true">·</span>
+                            <span>
+                              {record.zip_source_type === 'github'
+                                ? 'GitHub'
+                                : record.zip_source_type === 'url'
+                                  ? 'HTTPS URL'
+                                  : 'Upload'}
+                            </span>
+                          </>
+                        )}
                         <span className="text-slate-300" aria-hidden="true">·</span>
                         <span className="tabular-nums">
                           {record.cache_public ? `Cache ${record.cache_ttl_sec}s` : 'Cache off'}
@@ -1454,6 +1683,11 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
                                   <FileCode2 className="w-3.5 h-3.5 text-blue-600" />
                                   <span>Single HTML</span>
                                 </>
+                              ) : record.mode === 'zip_site' ? (
+                                <>
+                                  <FolderArchive className="w-3.5 h-3.5 text-teal-600" />
+                                  <span>ZIP Site</span>
+                                </>
                               ) : (
                                 <>
                                   <Link2 className="w-3.5 h-3.5 text-indigo-600" />
@@ -1466,7 +1700,25 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
                           <td className="py-3 px-3 align-top">
                             {record.mode === 'single_html' ? (
                               <div className="font-mono tabular-nums text-slate-700">
-                                {formatBytes(record.html_bytes)}
+                                {formatBytes(record.html_size_bytes ?? record.html_bytes)}
+                              </div>
+                            ) : record.mode === 'zip_site' ? (
+                              <div className="space-y-0.5">
+                                <div
+                                  className="font-mono text-slate-800 truncate max-w-[240px]"
+                                  title={record.zip_docroot ? `/${record.zip_docroot}` : '/ (Archive Root)'}
+                                >
+                                  {record.zip_docroot ? `/${record.zip_docroot}` : '/ (Archive Root)'}
+                                </div>
+                                <div className="text-[11px] text-slate-500 tabular-nums">
+                                  {record.zip_file_count ?? 0} files · {formatBytes(record.zip_size_bytes)} ·{' '}
+                                  {record.zip_source_type === 'github'
+                                    ? 'GitHub'
+                                    : record.zip_source_type === 'url'
+                                      ? 'HTTPS URL'
+                                      : 'Upload'}
+                                  {record.zip_spa_fallback ? ' · SPA' : ''}
+                                </div>
                               </div>
                             ) : (
                               <div className="font-mono text-slate-700 truncate max-w-[240px]" title={record.proxy_target_url || ''}>

@@ -2,7 +2,7 @@
 
 > **Phase 1 Status (`single_html` + `proxy`)**: **Implemented** — Sprints 1–6 completed across PHP agent, Next.js Console, tests, and IONOS documentation.
 >
-> **Phase 2 Status (`zip_site` — Upload, GitHub Repo & Direct URL + Document Root Selection)**: **In Progress** — Q8–Q12 locked; **Sprints 7–10 completed**; ready for **Sprint 11** (Next.js Console `DomainZipPicker`, `lib/domainValidation.ts` + tests, and `DomainsPanel` 3rd `ZIP Site` mode).
+> **Phase 2 Status (`zip_site` — Upload, GitHub Repo & Direct URL + Document Root Selection)**: **In Progress** — Q8–Q12 locked; **Sprints 7–11 completed**; ready for **Sprint 12** (Adversarial ZIP & remote-URL security audit, Phase 2 fixtures in `php-src/tests/multi_domain_test.php`, and final IONOS runbook sign-off).
 
 ---
 
@@ -43,7 +43,7 @@
 - [x] **Sprint 8**: `DomainZipService` (chunked staging, GitHub/direct HTTPS URL fetch with `ProxySecurityGuard` IP pinning, central-directory folder tree inspection, atomic `site.zip` publish, instant docroot switch) & `DomainManager` wiring
 - [x] **Sprint 9**: `PublicPageCache::putFromStream()`, lazy `ZipSiteHandler` (docroot confinement, `getStreamIndex()`, `ETag`/`304`, optional SPA fallback) & `FrontController` dispatch
 - [x] **Sprint 10**: Root Admin REST API (`domains.zip.*` incl. `fetch_url`), `ROOT_ADMIN_ONLY_TOOLS` MCP (`papihost_domains_zip_*`), `phpClient.ts` allowlist & 60 s timeout
-- [ ] **Sprint 11**: Next.js Console `DomainZipPicker` (Upload `.zip` + GitHub Repo + Direct ZIP URL tabs, `jszip` folder tree, chunk uploader, docroot switcher & 1-click re-sync), `lib/domainValidation.ts` + unit tests, `DomainsPanel` 3rd mode
+- [x] **Sprint 11**: Next.js Console `DomainZipPicker` (Upload `.zip` + GitHub Repo + Direct ZIP URL tabs, `jszip` folder tree, chunk uploader, docroot switcher & 1-click re-sync), `lib/domainValidation.ts` + unit tests, `DomainsPanel` 3rd mode
 - [ ] **Sprint 12**: Adversarial ZIP & remote-URL SSRF security audit, Phase 2 fixtures in `php-src/tests/multi_domain_test.php` & final IONOS runbook sign-off
 
 ---
@@ -101,6 +101,20 @@
 - **`lib/server/phpClient.ts`**:
   - Added all 5 `domains.zip.*` actions to `ALLOWED_PHP_ACTIONS`, marked the 4 mutating actions (`stage`, `fetch_url`, `publish`, `docroot`) in `WRITE_ACTIONS` so read-only hosts block them on the Next.js control plane, and enabled the 60 s `isLongRunning` timeout for `action.startsWith('domains.zip.')`.
 
+## Sprint 11 Handoff Notes (Exact Implemented Signatures)
+
+- **`lib/domainValidation.ts` & `lib/domainValidation.test.ts`**:
+  - Extended `ManagedDomainMode` with `'zip_site'` and added `ZipSourceType = 'upload' | 'github' | 'url'` plus ZIP size/chunk defaults (`DEFAULT_MAX_ZIP_BYTES`, `ZIP_STAGE_CHUNK_BYTES`).
+  - Added `normalizeZipDocroot(rawDocroot)`, `parseGitHubOrZipUrl(rawUrl, branchOverride, blockedHosts)` (HTTPS-only, port-443-only, blocks private/loopback/metadata IPs, extracts GitHub repo/branch/subpath hints), and pure `buildZipFolderTree(entries, options)` (Zip Slip rejection, static-only skip & warn for executables/dotfiles/`__MACOSX/`, candidate `index.html` ranking & suggested subpath matching).
+  - Updated `validateDomainForm()` for `zip_site` and `filterDomainsList()` to match `zip_docroot` and `zip_source_url`.
+- **`components/papihost/types.ts`**:
+  - Extended `ManagedDomainRecord` with `mode: 'single_html' | 'proxy' | 'zip_site'` and `zip_*` fields (`zip_docroot`, `zip_sha256`, `zip_size_bytes`, `zip_file_count`, `zip_updated_at`, `zip_spa_fallback`, `zip_source_type`, `zip_source_url`, `zip_present`), extended `ManagedDomainsSummary` with `zip_site` and server ZIP limits, and added `ZipFolderEntry`, `ZipInspectResult`, `ZipFetchUrlResult`, and `StagedZipInfo`.
+- **`components/papihost/DomainZipPicker.tsx`**:
+  - Implemented 3 archive source tabs: **Upload `.zip`** (instant client-side `jszip` folder inspection + Web Crypto SHA-256 + 1.5 MB chunked staging to `domains.zip.stage` + authoritative `domains.zip.inspect`), **GitHub Repo** (with optional branch/tag & live URL detection hint), and **Direct ZIP URL** (with optional SHA-256 verification) calling `domains.zip.fetch_url`.
+  - Interactive folder tree with candidate `index.html` quick picks, folder search filter, security filter notices, manual docroot input, `zip_spa_fallback` toggle, post-publish **Switch Docroot Now** (`domains.zip.docroot`), and **Re-Sync from URL** when `zip_source_url` is set.
+- **`components/papihost/DomainsPanel.tsx`**:
+  - Upgraded routing mode switch to 3 modes (`Single HTML` | `Site Proxy` | `ZIP Site`), added `zip_site` summary count and filter tab, wired `domains.zip.publish` / `domains.zip.docroot` / MCP JSON copy, and surfaced `zip_docroot`, file count, archive size, source provenance, and SPA state in mobile and desktop views.
+
 ---
 
 ## Key Artifacts & File Inventory
@@ -109,11 +123,11 @@
 - `README.md` — Multi-domain pack overview covering Single HTML, Site Proxy & Phase 2 ZIP Site (Upload, GitHub Repo & Direct URL)
 - `AI_STUDIO_PLAYBOOK.md` — Google AI Studio workflow, multi-domain extension best practices & mandatory Solutions/Pros/Cons/Recommendation protocol
 - `ARCHITECTURE.md` — Shared DocumentRoot pipeline, extension invariants, SQLite migrations, Phase 1 engines & Phase 2 `zip_site` engine + GitHub/URL fetch + security matrix
-- `AGILE_IMPLEMENTATION_PLAN.md` — Phase 1 (Sprints 1–6 done) + Phase 2 (Sprints 7–10 done; Sprints 11–12 ready-to-paste AI Studio prompts)
+- `AGILE_IMPLEMENTATION_PLAN.md` — Phase 1 (Sprints 1–6 done) + Phase 2 (Sprints 7–11 done; Sprint 12 ready-to-paste AI Studio prompt)
 - `IONOS_DEPLOYMENT.md` — IONOS Domain Center, SSL, PHP `zip`/inode/chunking setup, Phase 1 & Phase 2 `curl` smoke tests, and recovery guide
 - `PROJECT_STATE.md` — This state tracker
 
-### Implemented & Planned Phase 2 Files (Sprints 8–11)
+### Implemented Phase 2 Files (Sprints 8–11)
 - `php-src/src/Domains/DomainZipService.php` *(Sprint 8 — Done)* — Chunked ZIP staging, GitHub/direct HTTPS URL fetch with `ProxySecurityGuard` IP pinning, central-directory folder tree inspection, `zip_docroot` validation, atomic `site.zip` publish/cleanup
 - `php-src/src/Domains/ZipSiteHandler.php` *(Sprint 9 — Done)* — Lazy `ZipArchive::RDONLY` + `getStreamIndex()` static asset server confined to `zip_docroot` with `ETag`/`304`, optional SPA fallback, and Tier-1 `PublicPageCache` warm-up
-- `components/papihost/DomainZipPicker.tsx` *(Sprint 11 — Planned)* — Upload `.zip` (`jszip` tree + chunk uploader), GitHub Repo URL & Direct ZIP URL tabs, candidate `index.html` docroot picker, 1-click re-sync, and post-publish docroot switcher
+- `components/papihost/DomainZipPicker.tsx` *(Sprint 11 — Done)* — Upload `.zip` (`jszip` tree + chunk uploader), GitHub Repo URL & Direct ZIP URL tabs, candidate `index.html` docroot picker, 1-click re-sync, and post-publish docroot switcher

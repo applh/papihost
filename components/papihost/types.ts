@@ -192,20 +192,32 @@ export interface HostHealthData {
 
 export interface ManagedDomainRecord {
   host: string;
-  mode: 'single_html' | 'proxy';
+  mode: 'single_html' | 'proxy' | 'zip_site';
   enabled: boolean;
   aliases: string[];
   canonical_redirect: boolean;
   cache_public: boolean;
   cache_ttl_sec: number;
   seo_allow_bots: boolean;
-  html_bytes: number;
+  html_bytes?: number;
+  html_size_bytes?: number;
   html_sha256: string | null;
+  html_updated_at?: string | null;
+  html_present?: boolean;
   proxy_target_url: string | null;
   proxy_path_mode: 'passthrough' | 'root_only';
   proxy_rewrite_redirects: boolean;
   proxy_timeout_sec: number;
   proxy_max_bytes: number;
+  zip_docroot?: string;
+  zip_sha256?: string | null;
+  zip_size_bytes?: number;
+  zip_file_count?: number;
+  zip_updated_at?: string | null;
+  zip_spa_fallback?: boolean;
+  zip_source_type?: 'upload' | 'github' | 'url';
+  zip_source_url?: string | null;
+  zip_present?: boolean;
   notes: string;
   created_at: string;
   updated_at: string;
@@ -216,6 +228,75 @@ export interface ManagedDomainsSummary {
   enabled: number;
   single_html: number;
   proxy: number;
+  zip_site: number;
+  max_html_bytes?: number;
+  max_zip_bytes?: number;
+  max_zip_uncompressed_bytes?: number;
+  max_zip_single_file_bytes?: number;
+  max_zip_files?: number;
+  allowed_zip_hosts?: string[];
+  management_hosts?: string[];
+}
+
+export interface ZipFolderEntry {
+  path: string;
+  name: string;
+  depth: number;
+  direct_files: number;
+  total_files: number;
+  total_bytes: number;
+  has_index_html: boolean;
+  sample_files: string[];
+}
+
+export interface ZipInspectResult {
+  total_entries: number;
+  servable_files: number;
+  servable_bytes: number;
+  total_uncompressed_bytes: number;
+  folders: ZipFolderEntry[];
+  candidate_docroots: string[];
+  suggested_docroot: string;
+  selected_docroot?: string | null;
+  selected_docroot_info?: ZipFolderEntry | null;
+  warnings: string[];
+  skipped_executables: string[];
+  skipped_executables_count: number;
+  skipped_dotfiles_count: number;
+  skipped_macos_count: number;
+  upload_id?: string;
+  host?: string;
+  source_type?: 'upload' | 'github' | 'url';
+  source_url?: string | null;
+  zip_source_type?: 'upload' | 'github' | 'url';
+  zip_source_url?: string | null;
+  zip_sha256?: string | null;
+  zip_size_bytes?: number;
+}
+
+export interface ZipFetchUrlResult {
+  upload_id: string;
+  source_type: 'github' | 'url';
+  source_url: string;
+  resolved_download_url: string;
+  redirects_followed: number;
+  sha256: string;
+  size_bytes: number;
+  max_zip_bytes: number;
+  suggested_subpath: string | null;
+  suggested_docroot: string;
+  inspection: ZipInspectResult;
+}
+
+export interface StagedZipInfo {
+  uploadId: string | null;
+  sourceType: 'upload' | 'github' | 'url';
+  sourceUrl: string | null;
+  sha256: string | null;
+  sizeBytes: number;
+  fileName: string | null;
+  servableFiles: number;
+  verifiedByServer: boolean;
 }
 
 export interface ProxyProbeResult {
