@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ClipboardList,
   Copy,
+  Globe,
   KeyRound,
   Layers,
   Play,
@@ -48,8 +49,18 @@ const TOTAL_TOOLS_COUNT = PHP_MCP_TOOLS.length;
 const ADMIN_TOOLS_COUNT = PHP_MCP_TOOLS.filter((t) => t.minTier !== 'root_admin').length;
 const MEMBER_TOOLS_COUNT = PHP_MCP_TOOLS.filter((t) => t.minTier === 'member').length;
 const MEMBER_EMAIL_OPTIN_COUNT = PHP_MCP_TOOLS.filter((t) => t.emailOptIn).length;
+const MULTI_DOMAIN_TOOLS = PHP_MCP_TOOLS.filter((t) => t.category === 'domains');
 const DOMAIN_FORMS_TOOLS = PHP_MCP_TOOLS.filter((t) => t.category === 'forms');
 const BUILD_DOMAIN_FORM_PROMPT = PHP_MCP_PROMPTS.find((p) => p.name === 'build-domain-form');
+
+function getDomainToolScopeLabel(toolName: string): string {
+  if (toolName.startsWith('papihost_domains_zip_')) return 'ZIP Site';
+  if (toolName === 'papihost_domains_test_proxy') return 'Site Proxy';
+  if (toolName === 'papihost_domains_get_html' || toolName === 'papihost_domains_set_html') {
+    return 'Single HTML';
+  }
+  return 'All Modes';
+}
 
 const DOCS_TABS: Array<{ id: DocsTab; label: string }> = [
   { id: 'quickstart', label: 'Quickstart & Protocol' },
@@ -618,7 +629,7 @@ export default function McpDocsPanel({
                   <tr>
                     <td className="py-3 px-5 font-medium text-slate-900">Exposed Capabilities</td>
                     <td className="py-3 px-5 text-slate-600 font-mono tabular-nums">
-                      {TOTAL_TOOLS_COUNT} tools · {PHP_MCP_RESOURCES.length} resources · {PHP_MCP_PROMPTS.length} prompts (includes Domain Forms, JIT admin &amp; PHP token tools)
+                      {TOTAL_TOOLS_COUNT} tools · {PHP_MCP_RESOURCES.length} resources · {PHP_MCP_PROMPTS.length} prompts (includes Multi-Domain, Domain Forms, JIT admin &amp; PHP token tools)
                     </td>
                     <td className="py-3 px-5 text-slate-600 font-mono tabular-nums">
                       36 tools · 6 prompts (includes multi-host registry &amp; agent self-upgrade)
@@ -680,7 +691,7 @@ export default function McpDocsPanel({
                 </p>
                 <div className="pt-1 text-xs text-slate-500">
                   Exclusive privileges: <span className="font-mono text-slate-800">papihost_grant_member_admin</span>,{' '}
-                  <span className="font-mono text-slate-800">papihost_revoke_member_admin</span>, domain form mutations &amp; submissions (<span className="font-mono text-slate-800">papihost_forms_*</span>), and minting/revoking admin tokens.
+                  <span className="font-mono text-slate-800">papihost_revoke_member_admin</span>, multi-domain hosting (<span className="font-mono text-slate-800">papihost_domains_*</span>), domain form mutations &amp; submissions (<span className="font-mono text-slate-800">papihost_forms_*</span>), and minting/revoking admin tokens.
                 </div>
               </div>
 
@@ -699,7 +710,7 @@ export default function McpDocsPanel({
                   member with an unexpired <span className="font-mono">admin</span> role. Supports automatic expiration.
                 </p>
                 <div className="pt-1 text-xs text-slate-500">
-                  Guardrail: Cannot grant admin roles, modify member roles/expirations, read domain form submissions, or create/revoke admin tokens.
+                  Guardrail: Cannot grant admin roles, modify member roles/expirations, manage multi-domain configs or domain form submissions, or create/revoke admin tokens.
                 </div>
               </div>
 
@@ -998,6 +1009,81 @@ export default function McpDocsPanel({
       {/* TAB 4: FULL TOOL, RESOURCE & PROMPT REFERENCE */}
       {activeTab === 'reference' && (
         <div className="space-y-6">
+          {/* Multi-Domain Hosting MCP Quick Presets */}
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <Globe className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
+                <div>
+                  <h2 className="font-display text-sm font-semibold text-slate-900">
+                    Multi-Domain Hosting MCP Tools ({MULTI_DOMAIN_TOOLS.length}) — Single HTML, Site Proxy &amp; ZIP Site
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    One-click Inspector presets targeting{' '}
+                    <span className="font-mono text-slate-800">{sampleDomain.trim() || 'launch.example.com'}</span>.
+                    All 13 <span className="font-mono">papihost_domains_*</span> tools require{' '}
+                    <span className="font-mono text-amber-700">root_admin</span>.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolCategory('domains');
+                    setToolTierFilter('all');
+                    setToolSearch('');
+                  }}
+                  className="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-md whitespace-nowrap"
+                >
+                  Filter Table to Domains
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 bg-slate-50/40">
+              {MULTI_DOMAIN_TOOLS.map((tool) => (
+                <div
+                  key={tool.name}
+                  className="bg-white border border-slate-200 rounded-lg p-3 flex flex-col justify-between gap-2.5"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-slate-900 truncate" title={tool.name}>
+                        {tool.name}
+                      </span>
+                      <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                        {getDomainToolScopeLabel(tool.name)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed line-clamp-2">
+                      {tool.summary}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <span className={tool.mutates ? 'text-amber-700 font-medium' : 'text-slate-500'}>
+                        {tool.mutates ? 'Write' : 'Read'}
+                      </span>
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span className={`font-mono ${TIER_TEXT_CLASS[tool.minTier]}`}>
+                        {tool.minTier}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleLaunchToolInInspector(tool)}
+                      className="h-7 px-2.5 bg-slate-100 hover:bg-blue-600 text-slate-800 hover:text-white text-[11px] font-medium rounded inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>Open in Inspector</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
           {/* Domain Forms MCP Quick Presets */}
           <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

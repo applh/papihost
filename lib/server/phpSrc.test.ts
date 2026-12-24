@@ -11,6 +11,7 @@ import {
   listPhpSrcFiles,
   readPhpSrcFile,
 } from './phpSrc';
+import { PHP_MCP_TOOLS } from '../../components/papihost/mcpDocsData';
 
 test('public/ document root contains ONLY minimal index.php, .htaccess front controller, and hardened public cache .htaccess', () => {
   const files = listPhpSrcFiles();
@@ -101,8 +102,12 @@ test('public/index.php is minimal and FrontController + LandingPage handle all r
   assert.ok(frontController.content.includes("$path === '/api'"));
   assert.equal(frontController.content.includes('/api.php'), false);
   assert.equal(frontController.content.includes('/mcp.php'), false);
-  assert.ok(frontController.content.includes('(new SeoControl())->sendRobotsTxt();'));
-  assert.ok(frontController.content.includes('(new SeoControl())->sendSitemapXml();'));
+  assert.ok(
+    frontController.content.includes('(new SeoControl($config))->sendRobotsTxt($domainCfg, $reqHost);')
+  );
+  assert.ok(
+    frontController.content.includes('(new SeoControl($config))->sendSitemapXml($domainCfg, $reqHost);')
+  );
   assert.ok(frontController.content.includes('(new LandingPage())->render();'));
 
   // LandingPage outside public/ contains applh.com SEO & ecosystem showcases
@@ -414,6 +419,34 @@ test('generateConfigPhpContent and buildPhpSrcZip emit custom forms.email_aliase
   assert.ok(cfg.includes("'slack_ops' => ["));
   assert.ok(cfg.includes("'url' => 'https://hooks.slack.example/services/a/b/c',"));
 });
+
+test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 67-tool parity with php-src/src/McpServer.php', () => {
+  const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
+  assert.ok(mcpServerPhp);
+
+  const phpToolNames = Array.from(
+    mcpServerPhp.content.matchAll(/\$this->toolDef\(\s*'([^']+)'/g),
+    (m) => m[1]
+  );
+  const docToolNames = PHP_MCP_TOOLS.map((t) => t.name);
+
+  assert.equal(phpToolNames.length, 67, `Expected 67 tools in McpServer.php, found ${phpToolNames.length}`);
+  assert.equal(docToolNames.length, 67, `Expected 67 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
+
+  const docSet = new Set(docToolNames);
+  const phpSet = new Set(phpToolNames);
+  const missingInDocs = phpToolNames.filter((name) => !docSet.has(name));
+  const extraInDocs = docToolNames.filter((name) => !phpSet.has(name));
+
+  assert.deepEqual(missingInDocs, [], `Tools missing in mcpDocsData.ts: ${missingInDocs.join(', ')}`);
+  assert.deepEqual(extraInDocs, [], `Extra tools in mcpDocsData.ts: ${extraInDocs.join(', ')}`);
+  assert.equal(
+    PHP_MCP_TOOLS.filter((t) => t.category === 'domains').length,
+    13,
+    'Expected 13 documented Multi-Domain Hosting tools'
+  );
+});
+
 
 
 

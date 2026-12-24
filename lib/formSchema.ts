@@ -149,13 +149,28 @@ export interface DomainFormSummary {
   spec_path?: string;
 }
 
+export interface SubmissionActionResult {
+  type: 'save_db' | 'send_email' | 'webhook' | string;
+  status: 'ok' | 'skipped' | 'failed' | 'blocked' | string;
+  collection?: string;
+  submission_id?: string;
+  to_alias?: string;
+  webhook_alias?: string;
+  mail_id?: string | null;
+  http_status?: number;
+  error?: string | null;
+}
+
 export interface DomainFormSubmission {
-  id: number;
+  id: number | string;
   form_id: string;
   collection: string;
   payload: Record<string, unknown>;
+  values?: Record<string, unknown>;
   meta?: Record<string, unknown>;
-  action_results?: Array<Record<string, unknown>>;
+  action_results?: SubmissionActionResult[];
+  actions?: SubmissionActionResult[];
+  ip_hash?: string;
   created_at: string;
 }
 
@@ -1557,13 +1572,130 @@ function escapeCsvCell(value: unknown): string {
   return text;
 }
 
+function normalizeActionResult(raw: unknown): SubmissionActionResult | null {
+  if (!isPlainObject(raw)) return null;
+  const type = typeof raw.type === 'string' && raw.type.trim() ? raw.type.trim() : '';
+  if (!type) return null;
+  const status =
+    typeof raw.status === 'string' && raw.status.trim() ? raw.status.trim().toLowerCase() : 'ok';
+
+  const result: SubmissionActionResult = { type, status };
+  if (typeof raw.collection === 'string' && raw.collection) result.collection = raw.collection;
+  if (typeof raw.submission_id === 'string' && raw.submission_id) {
+    result.submission_id = raw.submission_id;
+  }
+  if (typeof raw.to_alias === 'string' && raw.to_alias) result.to_alias = raw.to_alias;
+  if (typeof raw.webhook_alias === 'string' && raw.webhook_alias) {
+    result.webhook_alias = raw.webhook_alias;
+  }
+  if (typeof raw.mail_id === 'string' || raw.mail_id === null) result.mail_id = raw.mail_id;
+  if (typeof raw.http_status === 'number' && Number.isFinite(raw.http_status)) {
+    result.http_status = raw.http_status;
+  }
+  if (typeof raw.error === 'string' && raw.error.trim()) result.error = raw.error.trim();
+  return result;
+}
+
+export function normalizeSubmissionRecord(raw: unknown): DomainFormSubmission | null {
+  if (!isPlainObject(raw)) return null;
+  const id =
+    typeof raw.id === 'string' || typeof raw.id === 'number' ? raw.id : '';
+  if (id === '') return null;
+
+  const formId = typeof raw.form_id === 'string' ? raw.form_id : '';
+  const collection = typeof raw.collection === 'string' ? raw.collection : formId;
+  const payloadSource = isPlainObject(raw.payload)
+    ? raw.payload
+    : isPlainObject(raw.values)
+      ? raw.values
+      : {};
+  const rawActions = Array.isArray(raw.action_results)
+    ? raw.action_results
+    : Array.isArray(raw.actions)
+      ? raw.actions
+      : [];
+  const actionResults = rawActions
+    .map((item) => normalizeActionResult(item))
+    .filter((item): item is SubmissionActionResult => item !== null);
+
+  return {
+    id,
+    form_id: formId,
+    collection,
+    payload: payloadSource,
+    meta: isPlainObject(raw.meta) ? raw.meta : undefined,
+    action_results: actionResults,
+    ip_hash: typeof raw.ip_hash === 'string' ? raw.ip_hash : undefined,
+    created_at: typeof raw.created_at === 'string' ? raw.created_at : '',
+  };
+}
+
+export function getSubmissionActionResults(
+  sub: DomainFormSubmission
+): SubmissionActionResult[] {
+  const source = Array.isArray(sub.action_results)
+    ? sub.action_results
+    : Array.isArray(sub.actions)
+      ? sub.actions
+      : [];
+  return source
+    .map((item) => normalizeActionResult(item))
+    .filter((item): item is SubmissionActionResult => item !== null);
+}
+
+export function matchesSubmissionSearch(sub: DomainFormSubmission, rawQuery: string): boolean {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return true;
+
+  const tokens = query.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+
+  const payload = isPlainObject(sub.payload)
+    ? sub.payload
+    : isPlainObject(sub.values)
+      ? sub.values
+      : {};
+  const actionResults = getSubmissionActionResults(sub);
+
+  const haystackParts: string[] = [
+    String(sub.id ?? ''),
+    sub.form_id || '',
+    sub.collection || '',
+    sub.created_at || '',
+  ];
+
+  for (const [key, val] of Object.entries(payload)) {
+    haystackParts.push(key);
+    if (val !== null && val !== undefined) {
+      haystackParts.push(typeof val === 'string' ? val : JSON.stringify(val));
+    }
+  }
+
+  for (const act of actionResults) {
+    haystackParts.push(act.type, act.status);
+    if (act.collection) haystackParts.push(act.collection);
+    if (act.to_alias) haystackParts.push(act.to_alias);
+    if (act.webhook_alias) haystackParts.push(act.webhook_alias);
+    if (act.error) haystackParts.push(act.error);
+    if (act.http_status !== undefined) haystackParts.push(`http ${act.http_status}`);
+  }
+
+  const haystack = haystackParts.join(' ').toLowerCase();
+  return tokens.every((token) => haystack.includes(token));
+}
+
 export function serializeSubmissionsToCsv(submissions: DomainFormSubmission[]): string {
   const payloadKeys: string[] = [];
   const seenKeys = new Set<string>();
 
   for (const sub of submissions) {
-    if (sub.payload && typeof sub.payload === 'object') {
-      for (const key of Object.keys(sub.payload)) {
+    const payload = isPlainObject(sub.payload)
+      ? sub.payload
+      : isPlainObject(sub.values)
+        ? sub.values
+        : null;
+    if (payload) {
+      for (const key of Object.keys(payload)) {
         if (!seenKeys.has(key)) {
           seenKeys.add(key);
           payloadKeys.push(key);
@@ -1580,7 +1712,11 @@ export function serializeSubmissionsToCsv(submissions: DomainFormSubmission[]): 
   const rows: string[] = [headers.map((h) => escapeCsvCell(h)).join(',')];
 
   for (const sub of submissions) {
-    const payload = sub.payload && typeof sub.payload === 'object' ? sub.payload : {};
+    const payload = isPlainObject(sub.payload)
+      ? sub.payload
+      : isPlainObject(sub.values)
+        ? sub.values
+        : {};
     const cells: unknown[] = [
       sub.id,
       sub.form_id,

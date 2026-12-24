@@ -6,6 +6,7 @@ export type McpToolCategory =
   | 'ops'
   | 'members'
   | 'workspaces'
+  | 'domains'
   | 'forms';
 
 export type McpAuthTier = 'member' | 'admin' | 'root_admin';
@@ -84,6 +85,7 @@ export const MCP_CATEGORY_LABELS: Record<McpToolCategory, string> = {
   ops: 'Logs, Cron & Email',
   members: 'Members & Tokens',
   workspaces: 'Member Workspaces',
+  domains: 'Multi-Domain Hosting',
   forms: 'Domain Forms',
 };
 
@@ -641,6 +643,358 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
       { name: 'mode', type: '"replace" | "merge"', description: 'Merge with existing files or replace archive.' },
     ],
     sampleArgs: { member_id: 'ada-dev', zip_base64: '<BASE64_ZIP>', mode: 'merge' },
+  },
+
+  // Multi-Domain Hosting (Single HTML, Site Proxy, and ZIP Site)
+  {
+    name: 'papihost_domains_list',
+    category: 'domains',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] List dynamically managed multi-domain configurations (Single HTML, Site Proxy, and ZIP Site) served by this shared document root.',
+    params: [
+      {
+        name: 'search',
+        type: 'string',
+        description: 'Optional hostname, alias, docroot, source URL, or target URL filter.',
+      },
+      {
+        name: 'mode',
+        type: '"single_html" | "proxy" | "zip_site" | ""',
+        description: 'Optional hosting mode filter.',
+      },
+    ],
+    sampleArgs: { search: '', mode: '' },
+  },
+  {
+    name: 'papihost_domains_get',
+    category: 'domains',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] Fetch configuration details (and optional HTML body) for a managed domain.',
+    params: [
+      {
+        name: 'host',
+        type: 'string',
+        required: true,
+        description: 'Primary domain hostname (e.g. launch.example.com).',
+      },
+      {
+        name: 'include_html',
+        type: 'boolean',
+        description: 'Include raw HTML content when in single_html mode.',
+      },
+    ],
+    sampleArgs: { host: 'launch.example.com', include_html: true },
+  },
+  {
+    name: 'papihost_domains_upsert',
+    category: 'domains',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Create or update a managed domain in single_html, proxy, or zip_site mode, compile OPcache DomainRegistry, and purge stale cache.',
+    params: [
+      { name: 'host', type: 'string', required: true, description: 'Primary domain hostname.' },
+      {
+        name: 'mode',
+        type: '"single_html" | "proxy" | "zip_site"',
+        required: true,
+        description: 'Hosting mode for this domain.',
+      },
+      { name: 'enabled', type: 'boolean', description: 'Enable or pause serving for this domain.' },
+      {
+        name: 'aliases',
+        type: 'string[]',
+        description: 'Additional hostnames (e.g. www alias) mapped to this domain.',
+      },
+      {
+        name: 'canonical_redirect',
+        type: 'boolean',
+        description: 'Redirect alias hostnames to primary host with HTTP 301.',
+      },
+      { name: 'cache_public', type: 'boolean', description: 'Enable Apache public file cache bypass.' },
+      { name: 'cache_ttl_sec', type: 'integer', description: 'Public Cache-Control max-age TTL in seconds.' },
+      {
+        name: 'seo_allow_bots',
+        type: 'boolean',
+        description: 'Allow search indexing in per-domain robots.txt and sitemap.xml.',
+      },
+      {
+        name: 'html',
+        type: 'string',
+        description: 'Optional Single-HTML body to publish immediately in single_html mode.',
+      },
+      {
+        name: 'proxy_target_url',
+        type: 'string',
+        description: 'Validated https:// or http:// origin URL for proxy mode.',
+      },
+      {
+        name: 'proxy_path_mode',
+        type: '"passthrough" | "root_only"',
+        description: 'Upstream path forwarding mode for proxy domains.',
+      },
+      {
+        name: 'proxy_rewrite_redirects',
+        type: 'boolean',
+        description: 'Rewrite upstream Location redirects to stay on the managed hostname.',
+      },
+      { name: 'proxy_timeout_sec', type: 'integer', description: 'Upstream proxy timeout in seconds.' },
+      { name: 'proxy_max_bytes', type: 'integer', description: 'Maximum proxied response size in bytes.' },
+      {
+        name: 'zip_spa_fallback',
+        type: 'boolean',
+        description: 'Fallback extensionless 404 routes to <zip_docroot>/index.html in zip_site mode.',
+      },
+      { name: 'notes', type: 'string', description: 'Optional operator notes.' },
+    ],
+    sampleArgs: {
+      host: 'launch.example.com',
+      mode: 'single_html',
+      enabled: true,
+      aliases: ['www.launch.example.com'],
+      canonical_redirect: true,
+      cache_public: true,
+      cache_ttl_sec: 300,
+      seo_allow_bots: false,
+      html: '<!doctype html><html><head><meta charset="utf-8"><title>Launch</title></head><body><h1>Live on PapiHost</h1></body></html>',
+    },
+  },
+  {
+    name: 'papihost_domains_delete',
+    category: 'domains',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Delete a managed domain, remove its stored HTML and site.zip archive, purge its public cache, and recompile DomainRegistry.',
+    params: [
+      { name: 'host', type: 'string', required: true, description: 'Primary domain hostname to remove.' },
+    ],
+    sampleArgs: { host: 'launch.example.com' },
+  },
+  {
+    name: 'papihost_domains_get_html',
+    category: 'domains',
+    minTier: 'root_admin',
+    mutates: false,
+    summary: '[root_admin only] Read the stored Single-HTML document for a managed domain.',
+    params: [{ name: 'host', type: 'string', required: true, description: 'Managed domain hostname.' }],
+    sampleArgs: { host: 'launch.example.com' },
+  },
+  {
+    name: 'papihost_domains_set_html',
+    category: 'domains',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Atomically update the Single-HTML document for a managed domain and purge cached files.',
+    params: [
+      { name: 'host', type: 'string', required: true, description: 'Managed domain hostname.' },
+      { name: 'html', type: 'string', required: true, description: 'Full HTML document payload.' },
+    ],
+    sampleArgs: {
+      host: 'launch.example.com',
+      html: '<!doctype html><html><head><meta charset="utf-8"><title>Updated Landing</title></head><body><h1>Published via MCP</h1></body></html>',
+    },
+  },
+  {
+    name: 'papihost_domains_purge_cache',
+    category: 'domains',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Purge cached public files for a specific managed domain (or all managed domains if host is omitted).',
+    params: [
+      {
+        name: 'host',
+        type: 'string',
+        description: 'Optional hostname; omit to purge public cache for all managed domains.',
+      },
+    ],
+    sampleArgs: { host: 'launch.example.com' },
+  },
+  {
+    name: 'papihost_domains_test_proxy',
+    category: 'domains',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] Run a safe outbound diagnostic probe against an upstream proxy URL (validating DNS, SSRF IP safety, status, and latency).',
+    params: [
+      { name: 'proxy_target_url', type: 'string', description: 'Upstream http/https URL to probe.' },
+      {
+        name: 'host',
+        type: 'string',
+        description: 'Optional existing proxy hostname to probe using its saved target URL.',
+      },
+      { name: 'timeout_sec', type: 'integer', description: 'Timeout in seconds (1-15).' },
+    ],
+    sampleArgs: { proxy_target_url: 'https://example.com', timeout_sec: 8 },
+  },
+  {
+    name: 'papihost_domains_zip_stage',
+    category: 'domains',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Stage a sequential base64 chunk of a site ZIP archive outside public/ for inspection and publishing to a zip_site domain.',
+    params: [
+      {
+        name: 'upload_id',
+        type: 'string',
+        description: 'Staged upload ID (dzip_...); omit on chunk_index 0 to allocate a new ID.',
+      },
+      {
+        name: 'chunk_index',
+        type: 'integer',
+        required: true,
+        description: 'Zero-based sequential chunk index.',
+      },
+      {
+        name: 'total_chunks',
+        type: 'integer',
+        required: true,
+        description: 'Total number of chunks (1-200).',
+      },
+      {
+        name: 'chunk_base64',
+        type: 'string',
+        required: true,
+        description: 'Base64-encoded chunk bytes.',
+      },
+      {
+        name: 'sha256',
+        type: 'string',
+        description: 'Optional expected 64-char hex SHA-256 checksum verified on the final chunk.',
+      },
+    ],
+    sampleArgs: { chunk_index: 0, total_chunks: 1, chunk_base64: '<BASE64_ZIP_CHUNK>' },
+  },
+  {
+    name: 'papihost_domains_zip_fetch_url',
+    category: 'domains',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Safely download a site ZIP archive from a GitHub repository URL (repo, /tree/<branch>[/<folder>], or release ZIP) or any public HTTPS .zip URL into private staging and inspect its folder tree.',
+    params: [
+      {
+        name: 'url',
+        type: 'string',
+        required: true,
+        description: 'Public HTTPS GitHub repository URL or direct .zip URL.',
+      },
+      {
+        name: 'branch',
+        type: 'string',
+        description: 'Optional GitHub branch, tag, or commit ref override.',
+      },
+      {
+        name: 'sha256',
+        type: 'string',
+        description: 'Optional expected 64-char hex SHA-256 digest of the downloaded archive.',
+      },
+    ],
+    sampleArgs: { url: 'https://github.com/org/static-site/tree/main/dist' },
+  },
+  {
+    name: 'papihost_domains_zip_inspect',
+    category: 'domains',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] Inspect folders, candidate index.html document roots, file counts, and static-only security warnings inside a staged upload_id or already-published zip_site domain.',
+    params: [
+      { name: 'upload_id', type: 'string', description: 'Completed staged upload ID (dzip_...).' },
+      {
+        name: 'host',
+        type: 'string',
+        description: 'Existing zip_site hostname to inspect its published site.zip archive.',
+      },
+      {
+        name: 'zip_docroot',
+        type: 'string',
+        description: 'Optional relative folder inside the archive to inspect specifically.',
+      },
+    ],
+    sampleArgs: { host: 'launch.example.com' },
+  },
+  {
+    name: 'papihost_domains_zip_publish',
+    category: 'domains',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Validate a selected folder as zip_docroot, atomically publish a staged ZIP archive to storage/domains/<host>/site.zip, update SQLite, purge public cache, and recompile OPcache DomainRegistry.',
+    params: [
+      {
+        name: 'host',
+        type: 'string',
+        required: true,
+        description: 'Primary domain hostname (e.g. launch.example.com).',
+      },
+      {
+        name: 'upload_id',
+        type: 'string',
+        required: true,
+        description: 'Completed staged upload ID (dzip_...) returned by stage or fetch_url.',
+      },
+      {
+        name: 'zip_docroot',
+        type: 'string',
+        description: 'Relative folder inside the ZIP to serve as document root (empty string for archive root).',
+      },
+      {
+        name: 'zip_spa_fallback',
+        type: 'boolean',
+        description: 'Serve <zip_docroot>/index.html on extensionless 404 routes for SPAs.',
+      },
+      { name: 'enabled', type: 'boolean', description: 'Enable or pause public serving.' },
+      { name: 'aliases', type: 'string[]', description: 'Optional alias hostnames.' },
+      {
+        name: 'canonical_redirect',
+        type: 'boolean',
+        description: 'Redirect aliases to the primary hostname with HTTP 301.',
+      },
+      { name: 'cache_public', type: 'boolean', description: 'Cache served static files in Apache public cache.' },
+      { name: 'cache_ttl_sec', type: 'integer', description: 'Public Cache-Control max-age TTL in seconds.' },
+      { name: 'seo_allow_bots', type: 'boolean', description: 'Allow indexing in robots.txt and sitemap.xml.' },
+      { name: 'notes', type: 'string', description: 'Optional release notes.' },
+    ],
+    sampleArgs: {
+      host: 'launch.example.com',
+      upload_id: 'dzip_example123',
+      zip_docroot: 'dist',
+      zip_spa_fallback: true,
+      enabled: true,
+      cache_public: true,
+    },
+  },
+  {
+    name: 'papihost_domains_zip_set_docroot',
+    category: 'domains',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Instantly switch the active zip_docroot folder (and/or zip_spa_fallback) on an existing zip_site domain without re-uploading site.zip, purging caches and recompiling DomainRegistry.',
+    params: [
+      { name: 'host', type: 'string', required: true, description: 'Existing zip_site domain hostname.' },
+      {
+        name: 'zip_docroot',
+        type: 'string',
+        required: true,
+        description: 'New relative folder inside site.zip to serve as document root (empty string for archive root).',
+      },
+      {
+        name: 'zip_spa_fallback',
+        type: 'boolean',
+        description: 'Optional SPA fallback toggle update.',
+      },
+    ],
+    sampleArgs: { host: 'launch.example.com', zip_docroot: 'dist', zip_spa_fallback: true },
   },
 
   // Domain Forms

@@ -9,7 +9,10 @@ import {
   createDefaultField,
   evaluateCondition,
   extractPublicProjection,
+  getSubmissionActionResults,
   isSafeRelativeRedirect,
+  matchesSubmissionSearch,
+  normalizeSubmissionRecord,
   renderTemplate,
   serializeSubmissionsToCsv,
   serializeSubmissionsToJson,
@@ -300,4 +303,54 @@ test('serializeSubmissionsToCsv escapes commas, quotes, newlines, and spreadshee
     'submissions_launch.example.com_2026-12-24.json'
   );
 });
+
+test('normalizeSubmissionRecord and matchesSubmissionSearch handle PHP values/actions and delivery status keywords', () => {
+  const phpRawRow = {
+    id: 'sub_abc12345',
+    form_id: 'contact',
+    collection: 'contact_leads',
+    values: {
+      full_name: 'Clara Vance',
+      email: 'clara@northwind.io',
+      message: 'Need agency migration help',
+    },
+    actions: [
+      { type: 'save_db', status: 'ok', collection: 'contact_leads', submission_id: 'sub_abc12345' },
+      { type: 'send_email', status: 'ok', to_alias: 'sales', mail_id: 'mail_99' },
+      {
+        type: 'webhook',
+        status: 'failed',
+        webhook_alias: 'crm_leads',
+        http_status: 502,
+        error: 'HTTP 502',
+      },
+    ],
+    created_at: '2026-12-24T10:15:00Z',
+  };
+
+  const normalized = normalizeSubmissionRecord(phpRawRow);
+  assert.ok(normalized);
+  assert.equal(normalized.id, 'sub_abc12345');
+  assert.equal(normalized.payload.full_name, 'Clara Vance');
+
+  const actions = getSubmissionActionResults(normalized);
+  assert.equal(actions.length, 3);
+  assert.equal(actions[0].type, 'save_db');
+  assert.equal(actions[1].to_alias, 'sales');
+  assert.equal(actions[2].webhook_alias, 'crm_leads');
+  assert.equal(actions[2].http_status, 502);
+  assert.equal(actions[2].status, 'failed');
+
+  assert.equal(matchesSubmissionSearch(normalized, ''), true);
+  assert.equal(matchesSubmissionSearch(normalized, 'clara northwind'), true);
+  assert.equal(matchesSubmissionSearch(normalized, 'webhook failed'), true);
+  assert.equal(matchesSubmissionSearch(normalized, 'http 502'), true);
+  assert.equal(matchesSubmissionSearch(normalized, 'crm_leads'), true);
+  assert.equal(matchesSubmissionSearch(normalized, 'nonexistent-term'), false);
+
+  const csv = serializeSubmissionsToCsv([normalized]);
+  assert.ok(csv.includes('Clara Vance'));
+  assert.ok(csv.includes('clara@northwind.io'));
+});
+
 
