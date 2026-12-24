@@ -144,7 +144,16 @@ export async function callPhpAgentByCredentials(
   }
 
   if (creds.readOnly && WRITE_ACTIONS.has(action)) {
-    throw new Error(`Host "${creds.name}" is marked read-only in PapiHost.`);
+    const message = `Host "${creds.name}" is marked read-only in PapiHost.`;
+    recordActivity({
+      actor,
+      hostId: creds.id,
+      hostName: creds.name,
+      action,
+      status: 'error',
+      detail: `Blocked by read-only host guard (${message})`,
+    });
+    throw new Error(message);
   }
 
   const isLongRunning =

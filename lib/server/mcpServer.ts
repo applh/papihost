@@ -719,6 +719,431 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+
+  // --- Multi-Domain Hosting MCP Tools (Admin Scope Only) ---
+  {
+    name: 'papihost_domains_list',
+    description:
+      'List dynamically managed multi-domain configurations served by a PHP shared host (single_html, proxy, and zip_site modes).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        search: {
+          type: 'string',
+          description: 'Optional hostname, alias, docroot, source URL, or target URL filter.',
+        },
+        mode: {
+          type: 'string',
+          enum: ['single_html', 'proxy', 'zip_site', ''],
+          description: 'Optional domain hosting mode filter.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_get',
+    description:
+      'Fetch configuration details (and optional HTML body) for a managed domain on a PHP shared host.',
+    inputSchema: {
+      type: 'object',
+      required: ['host'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Primary domain hostname (e.g. launch.example.com).' },
+        include_html: {
+          type: 'boolean',
+          description: 'Include raw HTML content when in single_html mode.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_upsert',
+    description:
+      'Create or update a managed domain in single_html, proxy, or zip_site mode, compile the OPcache registry, and purge stale cache.',
+    inputSchema: {
+      type: 'object',
+      required: ['host', 'mode'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Primary domain hostname.' },
+        mode: { type: 'string', enum: ['single_html', 'proxy', 'zip_site'] },
+        enabled: { type: 'boolean' },
+        aliases: { type: 'array', items: { type: 'string' } },
+        canonical_redirect: {
+          type: 'boolean',
+          description: 'Redirect alias hostnames to primary host with 301.',
+        },
+        cache_public: { type: 'boolean' },
+        cache_ttl_sec: { type: 'integer', minimum: 0, maximum: 2592000 },
+        seo_allow_bots: { type: 'boolean' },
+        html: {
+          type: 'string',
+          description: 'Optional Single-HTML body to publish immediately in single_html mode.',
+        },
+        proxy_target_url: {
+          type: 'string',
+          description: 'Validated https:// or http:// origin URL for proxy mode.',
+        },
+        proxy_path_mode: { type: 'string', enum: ['passthrough', 'root_only'] },
+        proxy_rewrite_redirects: { type: 'boolean' },
+        proxy_timeout_sec: { type: 'integer', minimum: 1, maximum: 25 },
+        proxy_max_bytes: { type: 'integer', minimum: 1024, maximum: 10485760 },
+        zip_spa_fallback: {
+          type: 'boolean',
+          description: 'Fallback extensionless 404 routes to <zip_docroot>/index.html in zip_site mode.',
+        },
+        notes: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_delete',
+    description:
+      'Delete a managed domain, remove its stored HTML and site.zip archive, purge its public cache, and recompile DomainRegistry.',
+    inputSchema: {
+      type: 'object',
+      required: ['host'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Primary domain hostname to remove.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_get_html',
+    description: 'Read the stored Single-HTML document for a managed domain.',
+    inputSchema: {
+      type: 'object',
+      required: ['host'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Primary domain hostname.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_set_html',
+    description:
+      'Atomically update the Single-HTML document for a managed domain and purge cached files.',
+    inputSchema: {
+      type: 'object',
+      required: ['host', 'html'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Primary domain hostname.' },
+        html: { type: 'string', description: 'Complete HTML document contents.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_purge_cache',
+    description:
+      'Purge cached public files for a specific managed domain (or all managed domains if host is omitted).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: {
+          type: 'string',
+          description: 'Optional hostname; omit to purge all managed domains.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_test_proxy',
+    description:
+      'Run a safe outbound diagnostic probe against an upstream proxy URL (validating DNS, IP safety, status, and latency).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        proxy_target_url: { type: 'string', description: 'Upstream http/https URL to probe.' },
+        host: { type: 'string', description: 'Optional existing proxy hostname to probe.' },
+        timeout_sec: { type: 'integer', minimum: 1, maximum: 15, description: 'Timeout in seconds (1-15).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_zip_stage',
+    description:
+      'Stage a sequential base64 chunk of a site ZIP archive outside public/ for inspection and publishing to a zip_site domain.',
+    inputSchema: {
+      type: 'object',
+      required: ['chunk_index', 'total_chunks', 'chunk_base64'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        upload_id: {
+          type: 'string',
+          description: 'Staged upload ID (dzip_...); omit on chunk_index 0 to allocate a new ID.',
+        },
+        chunk_index: { type: 'integer', minimum: 0, description: 'Zero-based sequential chunk index.' },
+        total_chunks: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 200,
+          description: 'Total number of chunks (1-200).',
+        },
+        chunk_base64: { type: 'string', description: 'Base64-encoded chunk bytes.' },
+        sha256: {
+          type: 'string',
+          description: 'Optional expected 64-char hex SHA-256 checksum verified on the final chunk.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_zip_fetch_url',
+    description:
+      'Safely download a site ZIP archive from a GitHub repository URL (repo, /tree/<branch>[/<folder>], or release ZIP) or any public HTTPS .zip URL into private staging and inspect its folder tree.',
+    inputSchema: {
+      type: 'object',
+      required: ['url'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        url: { type: 'string', description: 'Public HTTPS GitHub repository URL or direct .zip URL.' },
+        branch: { type: 'string', description: 'Optional GitHub branch, tag, or commit ref override.' },
+        sha256: {
+          type: 'string',
+          description: 'Optional expected 64-char hex SHA-256 digest of the downloaded archive.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_zip_inspect',
+    description:
+      'Inspect folders, candidate index.html document roots, file counts, and static-only security warnings inside a staged upload_id or already-published zip_site domain.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        upload_id: { type: 'string', description: 'Completed staged upload ID (dzip_...).' },
+        host: {
+          type: 'string',
+          description: 'Existing zip_site hostname to inspect its published site.zip archive.',
+        },
+        zip_docroot: {
+          type: 'string',
+          description: 'Optional relative folder inside the archive to inspect specifically.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_zip_publish',
+    description:
+      'Validate a selected folder as zip_docroot, atomically publish a staged ZIP archive to storage/domains/<host>/site.zip, update SQLite, purge public cache, and recompile OPcache DomainRegistry.',
+    inputSchema: {
+      type: 'object',
+      required: ['host', 'upload_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Primary domain hostname (e.g. site.example.com).' },
+        upload_id: {
+          type: 'string',
+          description: 'Completed staged upload ID (dzip_...) returned by stage or fetch_url.',
+        },
+        zip_docroot: {
+          type: 'string',
+          description: 'Relative folder inside the ZIP to serve as document root (empty string for archive root).',
+        },
+        zip_spa_fallback: {
+          type: 'boolean',
+          description: 'Serve <zip_docroot>/index.html on extensionless 404 routes for SPAs.',
+        },
+        enabled: { type: 'boolean' },
+        aliases: { type: 'array', items: { type: 'string' } },
+        canonical_redirect: { type: 'boolean' },
+        cache_public: { type: 'boolean' },
+        cache_ttl_sec: { type: 'integer', minimum: 0, maximum: 2592000 },
+        seo_allow_bots: { type: 'boolean' },
+        notes: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_zip_set_docroot',
+    description:
+      'Instantly switch the active zip_docroot folder (and/or zip_spa_fallback) on an existing zip_site domain without re-uploading site.zip, purging caches and recompiling DomainRegistry.',
+    inputSchema: {
+      type: 'object',
+      required: ['host', 'zip_docroot'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Existing zip_site domain hostname.' },
+        zip_docroot: {
+          type: 'string',
+          description: 'New relative folder inside site.zip to serve as document root (empty string for archive root).',
+        },
+        zip_spa_fallback: { type: 'boolean', description: 'Optional SPA fallback toggle update.' },
+      },
+      additionalProperties: false,
+    },
+  },
+
+  // --- Domain Forms MCP Tools (Admin Scope Only) ---
+  {
+    name: 'papihost_forms_schema',
+    description:
+      'Return the PapiHost Domain Form JSON Schema v1.0 metadata, supported field types, operators, action types, ZIP/proxy file path conventions, and a starter template.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_forms_capabilities',
+    description:
+      'Inspect configured email_aliases, webhook_aliases, rate-limit caps, and Form Builder mount path on a PHP host (never exposes raw recipient addresses or secrets).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_forms_validate',
+    description:
+      'Validate a candidate PapiHost Domain Form JSON v1.0 specification and return normalized JSON, stripped public projection, or detailed schema errors.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        spec: {
+          type: 'object',
+          description: 'Form JSON object to validate (provide either spec or spec_json).',
+        },
+        spec_json: { type: 'string', description: 'Raw JSON string to validate.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_forms_list',
+    description:
+      'List all active forms for a managed domain across admin overrides, .papihost/forms/*.json inside site.zip, and synced proxy forms, including submission counts.',
+    inputSchema: {
+      type: 'object',
+      required: ['host'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Managed domain hostname.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_forms_get',
+    description:
+      'Fetch a single domain form definition, its resolution source, public projection, and <papihost-form> HTML embed snippet.',
+    inputSchema: {
+      type: 'object',
+      required: ['host', 'form_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Managed domain hostname.' },
+        form_id: { type: 'string', description: 'Form slug identifier (e.g. contact).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_forms_upsert',
+    description:
+      'Validate and atomically attach or override a Domain Form JSON specification on a managed domain (zip_site, proxy, or single_html) and purge stale public cache.',
+    inputSchema: {
+      type: 'object',
+      required: ['host'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Managed domain hostname.' },
+        spec: { type: 'object', description: 'Validated Domain Form JSON v1.0 object.' },
+        spec_json: { type: 'string', description: 'Alternative raw JSON string.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_forms_delete',
+    description:
+      'Delete a stored form override (and optionally synced proxy form cache) from a managed domain.',
+    inputSchema: {
+      type: 'object',
+      required: ['host', 'form_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Managed domain hostname.' },
+        form_id: { type: 'string', description: 'Form slug identifier to remove.' },
+        include_synced: {
+          type: 'boolean',
+          description: 'Also remove synced proxy form cache (default false).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_forms_sync',
+    description:
+      'Discover and validate .papihost/forms/*.json from site.zip (for zip_site) or fetch safely via ProxySecurityGuard from the upstream origin (for proxy domains).',
+    inputSchema: {
+      type: 'object',
+      required: ['host'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Managed domain hostname.' },
+        form_ids: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Optional explicit form IDs to sync from a proxy origin if /.papihost/forms/index.json is absent.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_forms_submissions',
+    description:
+      "Read paginated form submissions stored in a domain's isolated per-domain SQLite database (storage/domains/<host>/forms.sqlite).",
+    inputSchema: {
+      type: 'object',
+      required: ['host'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Managed domain hostname.' },
+        form_id: { type: 'string', description: 'Optional form_id filter.' },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 200,
+          description: 'Maximum submissions to return (1-200, default 50).',
+        },
+        offset: { type: 'integer', minimum: 0, description: 'Pagination offset (default 0).' },
+      },
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
@@ -869,13 +1294,41 @@ function isToolPermitted(name: string, scope: McpTokenScope): boolean {
   return false;
 }
 
+export interface HandleMcpJsonRpcOptions {
+  invokeAgent?: typeof callPhpAgent;
+}
+
+async function invokeHostAction(
+  invokeAgent: typeof callPhpAgent,
+  hostId: string,
+  action: string,
+  payload: Record<string, unknown>,
+  actor: string
+): Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }> {
+  try {
+    const res = await invokeAgent(hostId, action, payload, actor);
+    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Host action failed.';
+    return toolResult({ error: message }, true);
+  }
+}
+
 async function executeTool(
   name: string,
   args: Record<string, unknown>,
   actor: string,
-  scope: McpTokenScope
+  scope: McpTokenScope,
+  invokeAgent: typeof callPhpAgent = callPhpAgent
 ): Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }> {
   if (!isToolPermitted(name, scope)) {
+    recordActivity({
+      actor,
+      hostId: scope.kind === 'member' ? scope.hostId : undefined,
+      action: `mcp:${name}`,
+      status: 'error',
+      detail: 'Access denied for member-scoped MCP token',
+    });
     return toolResult(
       {
         error: `Access denied: tool "${name}" is not permitted for this member-scoped MCP token.`,
@@ -922,7 +1375,8 @@ async function executeTool(
 
   // --- Email tools ---
   if (name === 'papihost_send_email') {
-    const res = await callPhpAgent(
+    return invokeHostAction(
+      invokeAgent,
       hostId,
       'email.send',
       {
@@ -938,22 +1392,22 @@ async function executeTool(
       },
       actor
     );
-    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
   }
 
   if (name === 'papihost_list_email_logs') {
-    const res = await callPhpAgent(
+    return invokeHostAction(
+      invokeAgent,
       hostId,
       'email.logs',
       { limit: typeof args.limit === 'number' ? args.limit : 50 },
       actor
     );
-    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
   }
 
   // --- Members management tools ---
   if (name === 'papihost_list_members') {
-    const res = await callPhpAgent(
+    return invokeHostAction(
+      invokeAgent,
       hostId,
       'members.list',
       {
@@ -962,7 +1416,6 @@ async function executeTool(
       },
       actor
     );
-    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
   }
 
   if (name === 'papihost_get_member') {
@@ -970,17 +1423,18 @@ async function executeTool(
     if (!resolvedMember.memberId) {
       return toolResult({ error: resolvedMember.error }, true);
     }
-    const res = await callPhpAgent(
+    return invokeHostAction(
+      invokeAgent,
       hostId,
       'members.get',
       { member_id: resolvedMember.memberId },
       actor
     );
-    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
   }
 
   if (name === 'papihost_create_member') {
-    const res = await callPhpAgent(
+    return invokeHostAction(
+      invokeAgent,
       hostId,
       'members.create',
       {
@@ -994,7 +1448,6 @@ async function executeTool(
       },
       actor
     );
-    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
   }
 
   if (name === 'papihost_update_member') {
@@ -1009,8 +1462,7 @@ async function executeTool(
     if (typeof args.status === 'string') payload.status = args.status;
     if (typeof args.quota_mb === 'number') payload.quota_mb = args.quota_mb;
     if (args.metadata && typeof args.metadata === 'object') payload.metadata = args.metadata;
-    const res = await callPhpAgent(hostId, 'members.update', payload, actor);
-    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+    return invokeHostAction(invokeAgent, hostId, 'members.update', payload, actor);
   }
 
   if (name === 'papihost_delete_member') {
@@ -1018,7 +1470,8 @@ async function executeTool(
     if (!resolvedMember.memberId) {
       return toolResult({ error: resolvedMember.error }, true);
     }
-    const res = await callPhpAgent(
+    return invokeHostAction(
+      invokeAgent,
       hostId,
       'members.delete',
       {
@@ -1027,7 +1480,6 @@ async function executeTool(
       },
       actor
     );
-    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
   }
 
   // --- Member Virtual Workspace tools (SQLite + ZIP VFS) ---
@@ -1123,8 +1575,291 @@ async function executeTool(
     if (!wsMapped) {
       return toolResult({ error: `Unknown workspace MCP tool: ${name}` }, true);
     }
-    const res = await callPhpAgent(hostId, wsMapped.action, wsMapped.payload, actor);
-    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+    return invokeHostAction(invokeAgent, hostId, wsMapped.action, wsMapped.payload, actor);
+  }
+
+  // --- Multi-Domain Hosting tools (Admin Scope Only) ---
+  if (name.startsWith('papihost_domains_')) {
+    if (name === 'papihost_domains_list') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'domains.list',
+        {
+          search: typeof args.search === 'string' ? args.search : '',
+          mode: typeof args.mode === 'string' ? args.mode : '',
+        },
+        actor
+      );
+    }
+
+    if (name === 'papihost_domains_get') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'domains.get',
+        {
+          host: typeof args.host === 'string' ? args.host : '',
+          include_html: Boolean(args.include_html),
+        },
+        actor
+      );
+    }
+
+    if (name === 'papihost_domains_upsert') {
+      const payload: Record<string, unknown> = {
+        host: typeof args.host === 'string' ? args.host : '',
+        mode: typeof args.mode === 'string' ? args.mode : '',
+      };
+      if (typeof args.enabled === 'boolean') payload.enabled = args.enabled;
+      if (Array.isArray(args.aliases)) {
+        payload.aliases = args.aliases.filter((a): a is string => typeof a === 'string');
+      }
+      if (typeof args.canonical_redirect === 'boolean') {
+        payload.canonical_redirect = args.canonical_redirect;
+      }
+      if (typeof args.cache_public === 'boolean') payload.cache_public = args.cache_public;
+      if (typeof args.cache_ttl_sec === 'number') payload.cache_ttl_sec = args.cache_ttl_sec;
+      if (typeof args.seo_allow_bots === 'boolean') payload.seo_allow_bots = args.seo_allow_bots;
+      if (typeof args.html === 'string') payload.html = args.html;
+      if (typeof args.proxy_target_url === 'string') {
+        payload.proxy_target_url = args.proxy_target_url;
+      }
+      if (typeof args.proxy_path_mode === 'string') payload.proxy_path_mode = args.proxy_path_mode;
+      if (typeof args.proxy_rewrite_redirects === 'boolean') {
+        payload.proxy_rewrite_redirects = args.proxy_rewrite_redirects;
+      }
+      if (typeof args.proxy_timeout_sec === 'number') {
+        payload.proxy_timeout_sec = args.proxy_timeout_sec;
+      }
+      if (typeof args.proxy_max_bytes === 'number') payload.proxy_max_bytes = args.proxy_max_bytes;
+      if (typeof args.zip_spa_fallback === 'boolean') {
+        payload.zip_spa_fallback = args.zip_spa_fallback;
+      }
+      if (typeof args.notes === 'string') payload.notes = args.notes;
+      return invokeHostAction(invokeAgent, hostId, 'domains.upsert', payload, actor);
+    }
+
+    if (name === 'papihost_domains_delete') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'domains.delete',
+        { host: typeof args.host === 'string' ? args.host : '' },
+        actor
+      );
+    }
+
+    if (name === 'papihost_domains_get_html') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'domains.html.get',
+        { host: typeof args.host === 'string' ? args.host : '' },
+        actor
+      );
+    }
+
+    if (name === 'papihost_domains_set_html') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'domains.html.set',
+        {
+          host: typeof args.host === 'string' ? args.host : '',
+          html: typeof args.html === 'string' ? args.html : '',
+        },
+        actor
+      );
+    }
+
+    if (name === 'papihost_domains_purge_cache') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'domains.cache.purge',
+        { host: typeof args.host === 'string' ? args.host : '' },
+        actor
+      );
+    }
+
+    if (name === 'papihost_domains_test_proxy') {
+      const payload: Record<string, unknown> = {};
+      if (typeof args.proxy_target_url === 'string') {
+        payload.proxy_target_url = args.proxy_target_url;
+      }
+      if (typeof args.host === 'string') payload.host = args.host;
+      if (typeof args.timeout_sec === 'number') payload.timeout_sec = args.timeout_sec;
+      return invokeHostAction(invokeAgent, hostId, 'domains.test_proxy', payload, actor);
+    }
+
+    if (name === 'papihost_domains_zip_stage') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'domains.zip.stage',
+        {
+          upload_id: typeof args.upload_id === 'string' ? args.upload_id : '',
+          chunk_index: typeof args.chunk_index === 'number' ? args.chunk_index : -1,
+          total_chunks: typeof args.total_chunks === 'number' ? args.total_chunks : 0,
+          chunk_base64: typeof args.chunk_base64 === 'string' ? args.chunk_base64 : '',
+          sha256: typeof args.sha256 === 'string' ? args.sha256 : '',
+        },
+        actor
+      );
+    }
+
+    if (name === 'papihost_domains_zip_fetch_url') {
+      const payload: Record<string, unknown> = {
+        url: typeof args.url === 'string' ? args.url : '',
+      };
+      if (typeof args.branch === 'string') payload.branch = args.branch;
+      if (typeof args.sha256 === 'string') payload.sha256 = args.sha256;
+      return invokeHostAction(invokeAgent, hostId, 'domains.zip.fetch_url', payload, actor);
+    }
+
+    if (name === 'papihost_domains_zip_inspect') {
+      const payload: Record<string, unknown> = {};
+      if (typeof args.upload_id === 'string') payload.upload_id = args.upload_id;
+      if (typeof args.host === 'string') payload.host = args.host;
+      if (typeof args.zip_docroot === 'string') payload.zip_docroot = args.zip_docroot;
+      return invokeHostAction(invokeAgent, hostId, 'domains.zip.inspect', payload, actor);
+    }
+
+    if (name === 'papihost_domains_zip_publish') {
+      const payload: Record<string, unknown> = {
+        host: typeof args.host === 'string' ? args.host : '',
+        upload_id: typeof args.upload_id === 'string' ? args.upload_id : '',
+      };
+      if (typeof args.zip_docroot === 'string') payload.zip_docroot = args.zip_docroot;
+      if (typeof args.zip_spa_fallback === 'boolean') {
+        payload.zip_spa_fallback = args.zip_spa_fallback;
+      }
+      if (typeof args.enabled === 'boolean') payload.enabled = args.enabled;
+      if (Array.isArray(args.aliases)) {
+        payload.aliases = args.aliases.filter((a): a is string => typeof a === 'string');
+      }
+      if (typeof args.canonical_redirect === 'boolean') {
+        payload.canonical_redirect = args.canonical_redirect;
+      }
+      if (typeof args.cache_public === 'boolean') payload.cache_public = args.cache_public;
+      if (typeof args.cache_ttl_sec === 'number') payload.cache_ttl_sec = args.cache_ttl_sec;
+      if (typeof args.seo_allow_bots === 'boolean') payload.seo_allow_bots = args.seo_allow_bots;
+      if (typeof args.notes === 'string') payload.notes = args.notes;
+      return invokeHostAction(invokeAgent, hostId, 'domains.zip.publish', payload, actor);
+    }
+
+    if (name === 'papihost_domains_zip_set_docroot') {
+      const payload: Record<string, unknown> = {
+        host: typeof args.host === 'string' ? args.host : '',
+        zip_docroot: typeof args.zip_docroot === 'string' ? args.zip_docroot : '',
+      };
+      if (typeof args.zip_spa_fallback === 'boolean') {
+        payload.zip_spa_fallback = args.zip_spa_fallback;
+      }
+      return invokeHostAction(invokeAgent, hostId, 'domains.zip.docroot', payload, actor);
+    }
+
+    return toolResult({ error: `Unknown domain MCP tool: ${name}` }, true);
+  }
+
+  // --- Domain Forms tools (Admin Scope Only) ---
+  if (name.startsWith('papihost_forms_')) {
+    if (name === 'papihost_forms_schema') {
+      return invokeHostAction(invokeAgent, hostId, 'domains.forms.schema', {}, actor);
+    }
+
+    if (name === 'papihost_forms_capabilities') {
+      return invokeHostAction(invokeAgent, hostId, 'domains.forms.capabilities', {}, actor);
+    }
+
+    if (name === 'papihost_forms_validate') {
+      const payload: Record<string, unknown> = {};
+      if (args.spec && typeof args.spec === 'object' && !Array.isArray(args.spec)) {
+        payload.spec = args.spec;
+      }
+      if (typeof args.spec_json === 'string') {
+        payload.spec_json = args.spec_json;
+      }
+      return invokeHostAction(invokeAgent, hostId, 'domains.forms.validate', payload, actor);
+    }
+
+    if (name === 'papihost_forms_list') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'domains.forms.list',
+        { host: typeof args.host === 'string' ? args.host : '' },
+        actor
+      );
+    }
+
+    if (name === 'papihost_forms_get') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'domains.forms.get',
+        {
+          host: typeof args.host === 'string' ? args.host : '',
+          form_id: typeof args.form_id === 'string' ? args.form_id : '',
+        },
+        actor
+      );
+    }
+
+    if (name === 'papihost_forms_upsert') {
+      const payload: Record<string, unknown> = {
+        host: typeof args.host === 'string' ? args.host : '',
+      };
+      if (args.spec && typeof args.spec === 'object' && !Array.isArray(args.spec)) {
+        payload.spec = args.spec;
+      }
+      if (typeof args.spec_json === 'string') {
+        payload.spec_json = args.spec_json;
+      }
+      return invokeHostAction(invokeAgent, hostId, 'domains.forms.upsert', payload, actor);
+    }
+
+    if (name === 'papihost_forms_delete') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'domains.forms.delete',
+        {
+          host: typeof args.host === 'string' ? args.host : '',
+          form_id: typeof args.form_id === 'string' ? args.form_id : '',
+          include_synced: Boolean(args.include_synced),
+        },
+        actor
+      );
+    }
+
+    if (name === 'papihost_forms_sync') {
+      const payload: Record<string, unknown> = {
+        host: typeof args.host === 'string' ? args.host : '',
+      };
+      if (Array.isArray(args.form_ids)) {
+        payload.form_ids = args.form_ids.filter((id): id is string => typeof id === 'string');
+      }
+      return invokeHostAction(invokeAgent, hostId, 'domains.forms.sync', payload, actor);
+    }
+
+    if (name === 'papihost_forms_submissions') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'domains.forms.submissions',
+        {
+          host: typeof args.host === 'string' ? args.host : '',
+          form_id: typeof args.form_id === 'string' ? args.form_id : '',
+          limit: typeof args.limit === 'number' ? args.limit : 50,
+          offset: typeof args.offset === 'number' ? args.offset : 0,
+        },
+        actor
+      );
+    }
+
+    return toolResult({ error: `Unknown domain forms MCP tool: ${name}` }, true);
   }
 
   // --- Standard host-level tools ---
@@ -1249,19 +1984,25 @@ async function executeTool(
     const rawStep = typeof args.step === 'string' ? args.step : 'auto';
     const step: AgentUpgradeStep =
       rawStep === 'bootstrap' || rawStep === 'full' ? rawStep : 'auto';
-    const res = await runAgentSelfUpgrade(
-      hostId,
-      {
-        dryRun: Boolean(args.dry_run),
-        clearOpcache: args.clear_opcache !== false,
-        step,
-      },
-      actor
-    );
-    return toolResult(
-      res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus, data: res.data },
-      !res.ok
-    );
+    try {
+      const res = await runAgentSelfUpgrade(
+        hostId,
+        {
+          dryRun: Boolean(args.dry_run),
+          clearOpcache: args.clear_opcache !== false,
+          step,
+          invokeAgent,
+        },
+        actor
+      );
+      return toolResult(
+        res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus, data: res.data },
+        !res.ok
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Agent upgrade failed.';
+      return toolResult({ error: message }, true);
+    }
   }
 
   if (name === 'papihost_query_database') {
@@ -1277,8 +2018,7 @@ async function executeTool(
               max_rows: typeof args.max_rows === 'number' ? args.max_rows : 100,
             }
           : {};
-    const res = await callPhpAgent(hostId, action, payload, actor);
-    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+    return invokeHostAction(invokeAgent, hostId, action, payload, actor);
   }
 
   const mapped = actionMap[name];
@@ -1286,14 +2026,14 @@ async function executeTool(
     return toolResult({ error: `Unknown MCP tool: ${name}` }, true);
   }
 
-  const res = await callPhpAgent(hostId, mapped.action, mapped.payload, actor);
-  return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+  return invokeHostAction(invokeAgent, hostId, mapped.action, mapped.payload, actor);
 }
 
 export async function handleMcpJsonRpc(
   req: JsonRpcRequest,
   actor: string,
-  scope: McpTokenScope = { kind: 'admin' }
+  scope: McpTokenScope = { kind: 'admin' },
+  options?: HandleMcpJsonRpcOptions
 ): Promise<JsonRpcResponse | null> {
   const id = req.id !== undefined ? req.id : null;
 
@@ -1317,7 +2057,7 @@ export async function handleMcpJsonRpc(
       const instructions =
         scope.kind === 'member'
           ? `Authenticated as member "${scope.memberId}" on host "${scope.hostId}". You may inspect and mutate your isolated SQLite databases and ZIP virtual filesystem${scope.allowEmail ? ', and send permitted outbound emails' : ''}.`
-          : 'Use papihost_list_hosts to discover registered PHP shared hosting servers, then inspect health, manage files, deploy atomic bundles, query PDO databases, send emails, manage members, or operate member SQLite & ZIP virtual workspaces.';
+          : 'Use papihost_list_hosts to discover registered PHP shared hosting servers, then inspect health, manage files, deploy atomic bundles, query PDO databases, send emails, manage members, operate member SQLite & ZIP virtual workspaces, manage multi-domain hosting (single_html, proxy, zip_site), or manage domain forms and submissions.';
 
       return {
         jsonrpc: '2.0',
@@ -1331,7 +2071,7 @@ export async function handleMcpJsonRpc(
           },
           serverInfo: {
             name: 'papihost-mcp',
-            version: '1.1.0',
+            version: '1.2.0',
           },
           instructions,
         },
@@ -1361,7 +2101,13 @@ export async function handleMcpJsonRpc(
           error: { code: -32602, message: 'Missing required tool name.' },
         };
       }
-      const result = await executeTool(toolName, toolArgs, actor, scope);
+      const result = await executeTool(
+        toolName,
+        toolArgs,
+        actor,
+        scope,
+        options?.invokeAgent ?? callPhpAgent
+      );
       return { jsonrpc: '2.0', id, result };
     }
 

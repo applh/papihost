@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import crypto from 'crypto';
 import test from 'node:test';
+import { ALLOWED_PHP_ACTIONS } from './phpClient';
+import { readPhpSrcFile } from './phpSrc';
 import {
   ACTION_TO_PHP_MCP_TOOL,
   dispatchPhpHostRequest,
@@ -9,13 +11,66 @@ import {
 
 const noopValidate = async () => {};
 
-test('ACTION_TO_PHP_MCP_TOOL maps all 44 regular actions and excludes agent.upgrade', () => {
-  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 44);
+const EXPECTED_DOMAIN_AND_FORM_MAPPINGS: Readonly<Record<string, string>> = Object.freeze({
+  'domains.list': 'papihost_domains_list',
+  'domains.get': 'papihost_domains_get',
+  'domains.upsert': 'papihost_domains_upsert',
+  'domains.delete': 'papihost_domains_delete',
+  'domains.html.get': 'papihost_domains_get_html',
+  'domains.html.set': 'papihost_domains_set_html',
+  'domains.cache.purge': 'papihost_domains_purge_cache',
+  'domains.test_proxy': 'papihost_domains_test_proxy',
+  'domains.zip.stage': 'papihost_domains_zip_stage',
+  'domains.zip.fetch_url': 'papihost_domains_zip_fetch_url',
+  'domains.zip.inspect': 'papihost_domains_zip_inspect',
+  'domains.zip.publish': 'papihost_domains_zip_publish',
+  'domains.zip.docroot': 'papihost_domains_zip_set_docroot',
+  'domains.forms.schema': 'papihost_forms_schema',
+  'domains.forms.capabilities': 'papihost_forms_capabilities',
+  'domains.forms.validate': 'papihost_forms_validate',
+  'domains.forms.list': 'papihost_forms_list',
+  'domains.forms.get': 'papihost_forms_get',
+  'domains.forms.upsert': 'papihost_forms_upsert',
+  'domains.forms.delete': 'papihost_forms_delete',
+  'domains.forms.sync': 'papihost_forms_sync',
+  'domains.forms.submissions': 'papihost_forms_submissions',
+});
+
+test('ACTION_TO_PHP_MCP_TOOL maps all 66 regular actions (including 22 domains/forms) and excludes agent.upgrade', () => {
+  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 66);
   assert.equal(getPhpMcpToolName('health'), 'papihost_host_health');
   assert.equal(getPhpMcpToolName('files.list'), 'papihost_list_files');
   assert.equal(getPhpMcpToolName('workspace.vfs.import'), 'papihost_workspace_vfs_import');
   assert.equal(getPhpMcpToolName('agent.upgrade'), null);
   assert.equal(getPhpMcpToolName('toString'), null);
+
+  for (const [action, expectedTool] of Object.entries(EXPECTED_DOMAIN_AND_FORM_MAPPINGS)) {
+    assert.equal(
+      getPhpMcpToolName(action),
+      expectedTool,
+      `Expected action "${action}" to map to "${expectedTool}"`
+    );
+  }
+
+  // Exact parity with ALLOWED_PHP_ACTIONS (minus agent.upgrade which stays HMAC-only)
+  const expectedRegularActions = Array.from(ALLOWED_PHP_ACTIONS)
+    .filter((a) => a !== 'agent.upgrade')
+    .sort();
+  const mappedActions = Object.keys(ACTION_TO_PHP_MCP_TOOL).sort();
+  assert.deepEqual(mappedActions, expectedRegularActions);
+
+  // Exact parity with native PHP McpServer.php tool definitions
+  const phpMcp = readPhpSrcFile('src/McpServer.php');
+  assert.ok(phpMcp);
+  const phpToolSet = new Set(
+    Array.from(phpMcp.content.matchAll(/\$this->toolDef\(\s*'([^']+)'/g), (m) => m[1])
+  );
+  for (const [action, toolName] of Object.entries(ACTION_TO_PHP_MCP_TOOL)) {
+    assert.ok(
+      phpToolSet.has(toolName),
+      `Mapped tool "${toolName}" for action "${action}" does not exist in php-src/src/McpServer.php`
+    );
+  }
 });
 
 test('regular host actions route over PHP /mcp when MCP token is configured', async () => {
@@ -66,6 +121,50 @@ test('regular host actions route over PHP /mcp when MCP token is configured', as
     name: 'papihost_list_files',
     arguments: { path: 'site', recursive: false },
   });
+});
+
+test('all 22 domains.* and domains.forms.* actions route natively over PHP /mcp when MCP token is configured', async () => {
+  const token = 'ph_mcp_domains_forms_token_1234';
+
+  for (const [action, expectedTool] of Object.entries(EXPECTED_DOMAIN_AND_FORM_MAPPINGS)) {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    const payload = { host: 'launch.example.com', sample_action: action };
+
+    const res = await dispatchPhpHostRequest({
+      endpointUrl: 'https://applh.com',
+      action,
+      payload,
+      apiKey: 'pk_test',
+      hmacSecret: 'secret_0123456789abcdef',
+      mcpToken: token,
+      timeoutMs: 5000,
+      validateUrl: noopValidate,
+      fetchImpl: async (input, init) => {
+        calls.push({
+          url: String(input),
+          body: JSON.parse(String(init?.body || '{}')),
+        });
+        return Response.json({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify({ ok: true, tool: expectedTool }) }],
+            isError: false,
+          },
+        });
+      },
+    });
+
+    assert.equal(res.ok, true, `Expected ok response for ${action}`);
+    assert.equal(res.transport, 'mcp', `Expected MCP transport (not /api fallback) for ${action}`);
+    assert.equal(res.action, action);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://applh.com/mcp');
+    assert.deepEqual((calls[0].body as { params?: unknown }).params, {
+      name: expectedTool,
+      arguments: payload,
+    });
+  }
 });
 
 test('agent.upgrade ALWAYS uses signed clean /api/agent.upgrade even when MCP token is set', async () => {

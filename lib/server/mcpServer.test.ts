@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { listActivity } from './hosts';
 import {
   MCP_PROMPTS,
   MCP_TOOLS,
   getPermittedToolsForScope,
   handleMcpJsonRpc,
 } from './mcpServer';
+import { readPhpSrcFile } from './phpSrc';
 import type { McpTokenScope } from './security';
 
 const ADMIN_SCOPE: McpTokenScope = { kind: 'admin' };
@@ -22,8 +24,38 @@ const MEMBER_SCOPE_WITH_EMAIL: McpTokenScope = {
   allowEmail: true,
 };
 
-test('admin scope lists all 36 MCP tools, 6 prompts, and host/php-src resources', async () => {
-  assert.equal(MCP_TOOLS.length, 36);
+const MULTI_DOMAIN_TOOLS = [
+  'papihost_domains_list',
+  'papihost_domains_get',
+  'papihost_domains_upsert',
+  'papihost_domains_delete',
+  'papihost_domains_get_html',
+  'papihost_domains_set_html',
+  'papihost_domains_purge_cache',
+  'papihost_domains_test_proxy',
+  'papihost_domains_zip_stage',
+  'papihost_domains_zip_fetch_url',
+  'papihost_domains_zip_inspect',
+  'papihost_domains_zip_publish',
+  'papihost_domains_zip_set_docroot',
+] as const;
+
+const DOMAIN_FORMS_TOOLS = [
+  'papihost_forms_schema',
+  'papihost_forms_capabilities',
+  'papihost_forms_validate',
+  'papihost_forms_list',
+  'papihost_forms_get',
+  'papihost_forms_upsert',
+  'papihost_forms_delete',
+  'papihost_forms_sync',
+  'papihost_forms_submissions',
+] as const;
+
+const ALL_22_DOMAIN_AND_FORM_TOOLS = [...MULTI_DOMAIN_TOOLS, ...DOMAIN_FORMS_TOOLS] as const;
+
+test('admin scope lists all 58 MCP tools (including 22 domain/form parity tools), 6 prompts, and host/php-src resources', async () => {
+  assert.equal(MCP_TOOLS.length, 58);
   assert.equal(MCP_PROMPTS.length, 6);
 
   const toolsRes = await handleMcpJsonRpc(
@@ -33,7 +65,7 @@ test('admin scope lists all 36 MCP tools, 6 prompts, and host/php-src resources'
   );
   assert.ok(toolsRes && !toolsRes.error);
   const tools = (toolsRes.result as { tools: Array<{ name: string }> }).tools;
-  assert.equal(tools.length, 36);
+  assert.equal(tools.length, 58);
 
   const toolNames = new Set(tools.map((t) => t.name));
   for (const required of [
@@ -60,9 +92,23 @@ test('admin scope lists all 36 MCP tools, 6 prompts, and host/php-src resources'
     'papihost_workspace_vfs_delete',
     'papihost_workspace_vfs_export',
     'papihost_workspace_vfs_import',
+    ...ALL_22_DOMAIN_AND_FORM_TOOLS,
   ]) {
     assert.ok(toolNames.has(required), `Missing expected MCP tool: ${required}`);
   }
+
+  // Verify exact parity with PHP McpServer.php for all papihost_domains_* and papihost_forms_* tools
+  const phpMcp = readPhpSrcFile('src/McpServer.php');
+  assert.ok(phpMcp);
+  const phpDomainAndFormTools = Array.from(
+    phpMcp.content.matchAll(/\$this->toolDef\(\s*'(papihost_(?:domains|forms)_[^']+)'/g),
+    (m) => m[1]
+  ).sort();
+  const nextDomainAndFormTools = MCP_TOOLS.map((t) => t.name)
+    .filter((name) => name.startsWith('papihost_domains_') || name.startsWith('papihost_forms_'))
+    .sort();
+  assert.equal(phpDomainAndFormTools.length, 22);
+  assert.deepEqual(nextDomainAndFormTools, phpDomainAndFormTools);
 
   const promptsRes = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 2, method: 'prompts/list' },
@@ -85,7 +131,7 @@ test('admin scope lists all 36 MCP tools, 6 prompts, and host/php-src resources'
   assert.ok(resources.some((r) => r.uri === 'papihost://php-src/src/WorkspaceManager.php'));
 });
 
-test('member scope restricts tools, resources, and prompts strictly to member workspace', async () => {
+test('member scope restricts tools, resources, and prompts strictly to member workspace (blocks all 22 domain/form tools)', async () => {
   const noEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_NO_EMAIL).map((t) => t.name);
   assert.equal(noEmailTools.length, 12);
   assert.ok(
@@ -98,6 +144,19 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   const withEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_WITH_EMAIL).map((t) => t.name);
   assert.equal(withEmailTools.length, 13);
   assert.ok(withEmailTools.includes('papihost_send_email'));
+
+  for (const adminOnlyTool of ALL_22_DOMAIN_AND_FORM_TOOLS) {
+    assert.equal(
+      noEmailTools.includes(adminOnlyTool),
+      false,
+      `${adminOnlyTool} must not be exposed to member scope (no email)`
+    );
+    assert.equal(
+      withEmailTools.includes(adminOnlyTool),
+      false,
+      `${adminOnlyTool} must not be exposed to member scope (with email)`
+    );
+  }
 
   const resourcesList = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 10, method: 'resources/list' },
@@ -135,7 +194,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.ok(deniedPrompt && deniedPrompt.error);
 });
 
-test('member scope blocks forbidden tools, cross-host access, and cross-member access', async () => {
+test('member scope blocks forbidden tools (including all 22 domain/form tools), cross-host access, and cross-member access', async () => {
   const deniedAdminTool = await handleMcpJsonRpc(
     {
       jsonrpc: '2.0',
@@ -152,6 +211,31 @@ test('member scope blocks forbidden tools, cross-host access, and cross-member a
   };
   assert.equal(deniedAdminResult.isError, true);
   assert.match(deniedAdminResult.content[0].text, /Access denied/i);
+
+  // Every single one of the 22 multi-domain & domain-forms tools must be denied for member scope
+  let invokedBackend = false;
+  for (const toolName of ALL_22_DOMAIN_AND_FORM_TOOLS) {
+    const denied = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: `deny-${toolName}`,
+        method: 'tools/call',
+        params: { name: toolName, arguments: { host: 'launch.example.com' } },
+      },
+      'test-member-rbac',
+      MEMBER_SCOPE_WITH_EMAIL,
+      {
+        invokeAgent: async () => {
+          invokedBackend = true;
+          throw new Error('Must never invoke PHP backend for denied member tool');
+        },
+      }
+    );
+    const result = denied?.result as { isError?: boolean; content: Array<{ text: string }> };
+    assert.equal(result.isError, true, `Expected ${toolName} to be denied for member scope`);
+    assert.match(result.content[0].text, /Access denied/i);
+  }
+  assert.equal(invokedBackend, false);
 
   const deniedZipUpgrade = await handleMcpJsonRpc(
     {
@@ -272,4 +356,357 @@ test('member scope blocks forbidden tools, cross-host access, and cross-member a
   };
   assert.equal(crossMemberResult.isError, true);
   assert.match(crossMemberResult.content[0].text, /scoped exclusively to member/i);
+});
+
+test('admin scope routes all 22 domain and form tools to their exact PHP actions and payloads without leaking host_id', async () => {
+  const cases: Array<{
+    tool: string;
+    args: Record<string, unknown>;
+    expectedAction: string;
+    expectedPayload: Record<string, unknown>;
+  }> = [
+    {
+      tool: 'papihost_domains_list',
+      args: { host_id: 'host-1', search: 'launch', mode: 'zip_site' },
+      expectedAction: 'domains.list',
+      expectedPayload: { search: 'launch', mode: 'zip_site' },
+    },
+    {
+      tool: 'papihost_domains_get',
+      args: { host_id: 'host-1', host: 'launch.example.com', include_html: true },
+      expectedAction: 'domains.get',
+      expectedPayload: { host: 'launch.example.com', include_html: true },
+    },
+    {
+      tool: 'papihost_domains_upsert',
+      args: {
+        host_id: 'host-1',
+        host: 'launch.example.com',
+        mode: 'proxy',
+        enabled: true,
+        aliases: ['www.launch.example.com'],
+        canonical_redirect: true,
+        proxy_target_url: 'https://origin.example.com',
+        proxy_path_mode: 'passthrough',
+      },
+      expectedAction: 'domains.upsert',
+      expectedPayload: {
+        host: 'launch.example.com',
+        mode: 'proxy',
+        enabled: true,
+        aliases: ['www.launch.example.com'],
+        canonical_redirect: true,
+        proxy_target_url: 'https://origin.example.com',
+        proxy_path_mode: 'passthrough',
+      },
+    },
+    {
+      tool: 'papihost_domains_delete',
+      args: { host_id: 'host-1', host: 'launch.example.com' },
+      expectedAction: 'domains.delete',
+      expectedPayload: { host: 'launch.example.com' },
+    },
+    {
+      tool: 'papihost_domains_get_html',
+      args: { host_id: 'host-1', host: 'launch.example.com' },
+      expectedAction: 'domains.html.get',
+      expectedPayload: { host: 'launch.example.com' },
+    },
+    {
+      tool: 'papihost_domains_set_html',
+      args: { host_id: 'host-1', host: 'launch.example.com', html: '<h1>Hello</h1>' },
+      expectedAction: 'domains.html.set',
+      expectedPayload: { host: 'launch.example.com', html: '<h1>Hello</h1>' },
+    },
+    {
+      tool: 'papihost_domains_purge_cache',
+      args: { host_id: 'host-1', host: 'launch.example.com' },
+      expectedAction: 'domains.cache.purge',
+      expectedPayload: { host: 'launch.example.com' },
+    },
+    {
+      tool: 'papihost_domains_test_proxy',
+      args: { host_id: 'host-1', proxy_target_url: 'https://origin.example.com', timeout_sec: 5 },
+      expectedAction: 'domains.test_proxy',
+      expectedPayload: { proxy_target_url: 'https://origin.example.com', timeout_sec: 5 },
+    },
+    {
+      tool: 'papihost_domains_zip_stage',
+      args: {
+        host_id: 'host-1',
+        chunk_index: 0,
+        total_chunks: 1,
+        chunk_base64: 'UEsFBg==',
+        sha256: 'abc123',
+      },
+      expectedAction: 'domains.zip.stage',
+      expectedPayload: {
+        upload_id: '',
+        chunk_index: 0,
+        total_chunks: 1,
+        chunk_base64: 'UEsFBg==',
+        sha256: 'abc123',
+      },
+    },
+    {
+      tool: 'papihost_domains_zip_fetch_url',
+      args: { host_id: 'host-1', url: 'https://github.com/org/site', branch: 'main' },
+      expectedAction: 'domains.zip.fetch_url',
+      expectedPayload: { url: 'https://github.com/org/site', branch: 'main' },
+    },
+    {
+      tool: 'papihost_domains_zip_inspect',
+      args: { host_id: 'host-1', upload_id: 'dzip_001', zip_docroot: 'dist' },
+      expectedAction: 'domains.zip.inspect',
+      expectedPayload: { upload_id: 'dzip_001', zip_docroot: 'dist' },
+    },
+    {
+      tool: 'papihost_domains_zip_publish',
+      args: {
+        host_id: 'host-1',
+        host: 'site.example.com',
+        upload_id: 'dzip_001',
+        zip_docroot: 'dist',
+        zip_spa_fallback: true,
+      },
+      expectedAction: 'domains.zip.publish',
+      expectedPayload: {
+        host: 'site.example.com',
+        upload_id: 'dzip_001',
+        zip_docroot: 'dist',
+        zip_spa_fallback: true,
+      },
+    },
+    {
+      tool: 'papihost_domains_zip_set_docroot',
+      args: { host_id: 'host-1', host: 'site.example.com', zip_docroot: 'public', zip_spa_fallback: false },
+      expectedAction: 'domains.zip.docroot',
+      expectedPayload: { host: 'site.example.com', zip_docroot: 'public', zip_spa_fallback: false },
+    },
+    {
+      tool: 'papihost_forms_schema',
+      args: { host_id: 'host-1' },
+      expectedAction: 'domains.forms.schema',
+      expectedPayload: {},
+    },
+    {
+      tool: 'papihost_forms_capabilities',
+      args: { host_id: 'host-1' },
+      expectedAction: 'domains.forms.capabilities',
+      expectedPayload: {},
+    },
+    {
+      tool: 'papihost_forms_validate',
+      args: { host_id: 'host-1', spec: { schema_version: '1.0', id: 'contact' } },
+      expectedAction: 'domains.forms.validate',
+      expectedPayload: { spec: { schema_version: '1.0', id: 'contact' } },
+    },
+    {
+      tool: 'papihost_forms_list',
+      args: { host_id: 'host-1', host: 'site.example.com' },
+      expectedAction: 'domains.forms.list',
+      expectedPayload: { host: 'site.example.com' },
+    },
+    {
+      tool: 'papihost_forms_get',
+      args: { host_id: 'host-1', host: 'site.example.com', form_id: 'contact' },
+      expectedAction: 'domains.forms.get',
+      expectedPayload: { host: 'site.example.com', form_id: 'contact' },
+    },
+    {
+      tool: 'papihost_forms_upsert',
+      args: {
+        host_id: 'host-1',
+        host: 'site.example.com',
+        spec: { schema_version: '1.0', id: 'contact' },
+      },
+      expectedAction: 'domains.forms.upsert',
+      expectedPayload: {
+        host: 'site.example.com',
+        spec: { schema_version: '1.0', id: 'contact' },
+      },
+    },
+    {
+      tool: 'papihost_forms_delete',
+      args: { host_id: 'host-1', host: 'site.example.com', form_id: 'contact', include_synced: true },
+      expectedAction: 'domains.forms.delete',
+      expectedPayload: { host: 'site.example.com', form_id: 'contact', include_synced: true },
+    },
+    {
+      tool: 'papihost_forms_sync',
+      args: { host_id: 'host-1', host: 'site.example.com', form_ids: ['contact', 'waitlist'] },
+      expectedAction: 'domains.forms.sync',
+      expectedPayload: { host: 'site.example.com', form_ids: ['contact', 'waitlist'] },
+    },
+    {
+      tool: 'papihost_forms_submissions',
+      args: { host_id: 'host-1', host: 'site.example.com', form_id: 'contact', limit: 25, offset: 5 },
+      expectedAction: 'domains.forms.submissions',
+      expectedPayload: { host: 'site.example.com', form_id: 'contact', limit: 25, offset: 5 },
+    },
+  ];
+
+  assert.equal(cases.length, 22);
+
+  for (const tc of cases) {
+    const calls: Array<{
+      hostId: string;
+      action: string;
+      payload: Record<string, unknown>;
+      actor: string;
+    }> = [];
+
+    const res = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: tc.tool,
+        method: 'tools/call',
+        params: { name: tc.tool, arguments: tc.args },
+      },
+      'mcp:admin-test',
+      ADMIN_SCOPE,
+      {
+        invokeAgent: async (hostId, action, payload = {}, actor = 'console-admin') => {
+          calls.push({ hostId, action, payload, actor });
+          return {
+            ok: true,
+            action,
+            data: { echoedAction: action },
+            httpStatus: 200,
+            latencyMs: 5,
+            transport: 'mcp',
+          };
+        },
+      }
+    );
+
+    assert.ok(res && !res.error, `Unexpected RPC error for ${tc.tool}`);
+    const result = res.result as { isError?: boolean; content: Array<{ text: string }> };
+    assert.equal(result.isError, false, `Expected success result for ${tc.tool}`);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].hostId, 'host-1');
+    assert.equal(calls[0].action, tc.expectedAction);
+    assert.equal(calls[0].actor, 'mcp:admin-test');
+    assert.deepEqual(calls[0].payload, tc.expectedPayload);
+    assert.equal('host_id' in calls[0].payload, false, `host_id must not leak into PHP payload for ${tc.tool}`);
+  }
+});
+
+test('read-only host guard blocks all 11 mutating domain/form tools cleanly and records activity', async () => {
+  const prevConfig = process.env.PAPIHOST_CONFIG;
+  const hostId = 'env-ro-guard-host';
+  const actor = `mcp:ro-guard-${Date.now()}`;
+
+  process.env.PAPIHOST_CONFIG = JSON.stringify({
+    host: {
+      id: hostId,
+      name: 'RO Production Host',
+      url: 'https://ro.example.com',
+      key: 'pk_ro_test_1234',
+      secret: 'secret_0123456789abcdef',
+      ro: true,
+    },
+  });
+
+  const mutatingDomainAndFormTools: Array<{
+    tool: string;
+    action: string;
+    args: Record<string, unknown>;
+  }> = [
+    {
+      tool: 'papihost_domains_upsert',
+      action: 'domains.upsert',
+      args: { host_id: hostId, host: 'launch.example.com', mode: 'single_html' },
+    },
+    {
+      tool: 'papihost_domains_delete',
+      action: 'domains.delete',
+      args: { host_id: hostId, host: 'launch.example.com' },
+    },
+    {
+      tool: 'papihost_domains_set_html',
+      action: 'domains.html.set',
+      args: { host_id: hostId, host: 'launch.example.com', html: '<h1>Hi</h1>' },
+    },
+    {
+      tool: 'papihost_domains_purge_cache',
+      action: 'domains.cache.purge',
+      args: { host_id: hostId, host: 'launch.example.com' },
+    },
+    {
+      tool: 'papihost_domains_zip_stage',
+      action: 'domains.zip.stage',
+      args: { host_id: hostId, chunk_index: 0, total_chunks: 1, chunk_base64: 'UEsFBg==' },
+    },
+    {
+      tool: 'papihost_domains_zip_fetch_url',
+      action: 'domains.zip.fetch_url',
+      args: { host_id: hostId, url: 'https://github.com/org/repo' },
+    },
+    {
+      tool: 'papihost_domains_zip_publish',
+      action: 'domains.zip.publish',
+      args: { host_id: hostId, host: 'site.example.com', upload_id: 'dzip_1' },
+    },
+    {
+      tool: 'papihost_domains_zip_set_docroot',
+      action: 'domains.zip.docroot',
+      args: { host_id: hostId, host: 'site.example.com', zip_docroot: 'dist' },
+    },
+    {
+      tool: 'papihost_forms_upsert',
+      action: 'domains.forms.upsert',
+      args: { host_id: hostId, host: 'site.example.com', spec: { schema_version: '1.0', id: 'contact' } },
+    },
+    {
+      tool: 'papihost_forms_delete',
+      action: 'domains.forms.delete',
+      args: { host_id: hostId, host: 'site.example.com', form_id: 'contact' },
+    },
+    {
+      tool: 'papihost_forms_sync',
+      action: 'domains.forms.sync',
+      args: { host_id: hostId, host: 'site.example.com' },
+    },
+  ];
+
+  try {
+    for (const tc of mutatingDomainAndFormTools) {
+      // Invoke WITHOUT overriding invokeAgent so the real callPhpAgent read-only guard executes
+      const res = await handleMcpJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: `ro-${tc.tool}`,
+          method: 'tools/call',
+          params: { name: tc.tool, arguments: tc.args },
+        },
+        actor,
+        ADMIN_SCOPE
+      );
+
+      assert.ok(res && !res.error, `Read-only rejection for ${tc.tool} must return MCP tool error, not JSON-RPC exception`);
+      const result = res.result as { isError?: boolean; content: Array<{ text: string }> };
+      assert.equal(result.isError, true, `Expected ${tc.tool} to fail on read-only host`);
+      assert.match(result.content[0].text, /marked read-only/i);
+    }
+
+    // Confirm all 11 blocked write attempts were logged in activity history
+    const activity = listActivity().filter((entry) => entry.actor === actor && entry.hostId === hostId);
+    const loggedActions = new Set(activity.map((entry) => entry.action));
+    for (const tc of mutatingDomainAndFormTools) {
+      assert.ok(
+        loggedActions.has(tc.action),
+        `Expected activity log entry for read-only blocked action "${tc.action}"`
+      );
+      const match = activity.find((entry) => entry.action === tc.action);
+      assert.equal(match?.status, 'error');
+      assert.match(match?.detail || '', /read-only/i);
+    }
+  } finally {
+    if (prevConfig === undefined) {
+      delete process.env.PAPIHOST_CONFIG;
+    } else {
+      process.env.PAPIHOST_CONFIG = prevConfig;
+    }
+  }
 });

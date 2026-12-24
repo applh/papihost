@@ -4,7 +4,7 @@ import { buildPhpApiActionUrl, deriveDirectMcpUrl } from '../papihostUrls';
 export const PHP_MCP_PROTOCOL_VERSION = '2025-03-26';
 
 /**
- * 1-to-1 mapping from the 44 regular PapiHost actions to native PHP `/mcp` tools.
+ * 1-to-1 mapping from the 66 regular PapiHost actions to native PHP `/mcp` tools.
  * Note: `agent.upgrade` is intentionally excluded — self-upgrading runtime PHP
  * files always executes strictly over the HMAC-SHA256 `/api/agent.upgrade` route.
  */
@@ -53,6 +53,28 @@ export const ACTION_TO_PHP_MCP_TOOL: Readonly<Record<string, string>> = Object.f
   'workspace.vfs.delete': 'papihost_workspace_vfs_delete',
   'workspace.vfs.export': 'papihost_workspace_vfs_export',
   'workspace.vfs.import': 'papihost_workspace_vfs_import',
+  'domains.list': 'papihost_domains_list',
+  'domains.get': 'papihost_domains_get',
+  'domains.upsert': 'papihost_domains_upsert',
+  'domains.delete': 'papihost_domains_delete',
+  'domains.html.get': 'papihost_domains_get_html',
+  'domains.html.set': 'papihost_domains_set_html',
+  'domains.cache.purge': 'papihost_domains_purge_cache',
+  'domains.test_proxy': 'papihost_domains_test_proxy',
+  'domains.zip.stage': 'papihost_domains_zip_stage',
+  'domains.zip.fetch_url': 'papihost_domains_zip_fetch_url',
+  'domains.zip.inspect': 'papihost_domains_zip_inspect',
+  'domains.zip.publish': 'papihost_domains_zip_publish',
+  'domains.zip.docroot': 'papihost_domains_zip_set_docroot',
+  'domains.forms.schema': 'papihost_forms_schema',
+  'domains.forms.capabilities': 'papihost_forms_capabilities',
+  'domains.forms.validate': 'papihost_forms_validate',
+  'domains.forms.list': 'papihost_forms_list',
+  'domains.forms.get': 'papihost_forms_get',
+  'domains.forms.upsert': 'papihost_forms_upsert',
+  'domains.forms.delete': 'papihost_forms_delete',
+  'domains.forms.sync': 'papihost_forms_sync',
+  'domains.forms.submissions': 'papihost_forms_submissions',
 });
 
 export type PhpTransportKind = 'mcp' | 'api';
@@ -417,7 +439,7 @@ export async function executePhpSignedApiAction(options: {
 
 /**
  * Dual-transport dispatcher for PHP shared hosts:
- *  - Regular host actions (44 native tools) -> `POST <base>/mcp` via MCP Streamable HTTP
+ *  - Regular host actions (66 native tools) -> `POST <base>/mcp` via MCP Streamable HTTP
  *    when a server-side MCP Bearer token is available (falling back to signed `/api/<action>`
  *    if no MCP token is configured or if a secondary host returns HTTP 401/404/405).
  *  - `agent.upgrade` -> ALWAYS `POST <base>/api/agent.upgrade` via HMAC-SHA256.
