@@ -85,6 +85,7 @@ export default function PapiHostApp() {
   const [hosts, setHosts] = useState<HostItem[]>([]);
   const [selectedHostId, setSelectedHostId] = useState<string>('');
   const [selectedWorkspaceMemberId, setSelectedWorkspaceMemberId] = useState<string>('');
+  const [selectedFormsDomain, setSelectedFormsDomain] = useState<string>('');
   const [mcpTokenDraft, setMcpTokenDraft] = useState<{
     hostId: string;
     memberId: string;
@@ -474,14 +475,19 @@ export default function PapiHostApp() {
                 token={sessionToken}
                 activeHost={activeHost}
                 onNavigate={handleNavigate}
+                onOpenForms={(domainHost) => {
+                  setSelectedFormsDomain(domainHost);
+                  handleNavigate('forms');
+                }}
               />
             )}
 
             {activeSection === 'forms' && (
               <DomainFormsPanel
-                key={activeHost?.id || 'none'}
+                key={`${activeHost?.id || 'none'}:${selectedFormsDomain || 'default'}`}
                 token={sessionToken}
                 activeHost={activeHost}
+                initialDomain={selectedFormsDomain}
                 onNavigate={handleNavigate}
               />
             )}

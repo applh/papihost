@@ -1,10 +1,25 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Check, Copy, Download, FileCode2, KeyRound, ShieldCheck } from 'lucide-react';
+import { Check, Copy, Download, FileCode2, KeyRound, Mail, Plus, ShieldCheck, Trash2, Webhook } from 'lucide-react';
 import CompactConfigBuilder from './CompactConfigBuilder';
 import type { PhpSrcFile } from './types';
 import { formatBytes, generateRandomHex } from './types';
+
+interface FormEmailAliasRow {
+  id: string;
+  alias: string;
+  email: string;
+}
+
+interface FormWebhookAliasRow {
+  id: string;
+  alias: string;
+  url: string;
+  secret: string;
+}
+
+const ALIAS_KEY_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 interface PhpSrcPanelProps {
   token: string;
@@ -34,6 +49,11 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
   const [mailRateLimit, setMailRateLimit] = useState('30');
   const [mailAllowedDomains, setMailAllowedDomains] = useState('');
   const [workspaceQuotaMb, setWorkspaceQuotaMb] = useState('25');
+  const [formEmailAliases, setFormEmailAliases] = useState<FormEmailAliasRow[]>([
+    { id: 'email-sales', alias: 'sales', email: '' },
+    { id: 'email-support', alias: 'support', email: '' },
+  ]);
+  const [formWebhookAliases, setFormWebhookAliases] = useState<FormWebhookAliasRow[]>([]);
   const [downloading, setDownloading] = useState(false);
   const [copiedCreds, setCopiedCreds] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -67,10 +87,103 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
     setTimeout(() => setCopiedCreds(false), 1800);
   }
 
+  function addEmailAliasRow() {
+    setFormEmailAliases((prev) => [
+      ...prev,
+      { id: `email-${Date.now()}-${prev.length}`, alias: '', email: '' },
+    ]);
+  }
+
+  function updateEmailAliasRow(id: string, field: 'alias' | 'email', value: string) {
+    setFormEmailAliases((prev) =>
+      prev.map((row) => (row.id === id ? { ...row, [field]: value } : row))
+    );
+  }
+
+  function removeEmailAliasRow(id: string) {
+    setFormEmailAliases((prev) => prev.filter((row) => row.id !== id));
+  }
+
+  function addWebhookAliasRow() {
+    setFormWebhookAliases((prev) => [
+      ...prev,
+      {
+        id: `webhook-${Date.now()}-${prev.length}`,
+        alias: prev.length === 0 ? 'crm_leads' : '',
+        url: '',
+        secret: `whsec_${generateRandomHex(16)}`,
+      },
+    ]);
+  }
+
+  function updateWebhookAliasRow(
+    id: string,
+    field: 'alias' | 'url' | 'secret',
+    value: string
+  ) {
+    setFormWebhookAliases((prev) =>
+      prev.map((row) => (row.id === id ? { ...row, [field]: value } : row))
+    );
+  }
+
+  function removeWebhookAliasRow(id: string) {
+    setFormWebhookAliases((prev) => prev.filter((row) => row.id !== id));
+  }
+
   async function handleDownloadZip() {
     setDownloading(true);
     setDownloadError(null);
     try {
+      let preparedEmailAliases: Array<{ alias: string; email: string }> | undefined;
+      let preparedWebhookAliases: Array<{ alias: string; url: string; secret: string }> | undefined;
+
+      if (includeConfig) {
+        preparedEmailAliases = [];
+        for (const row of formEmailAliases) {
+          const alias = row.alias.trim().toLowerCase();
+          const email = row.email.trim();
+          if (!alias && !email) continue;
+          if (!ALIAS_KEY_REGEX.test(alias)) {
+            setDownloadError(
+              `Invalid email alias "${row.alias || '(empty)'}". Use lowercase letters, numbers, underscores, or hyphens (e.g. sales, support).`
+            );
+            return;
+          }
+          if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            setDownloadError(`Invalid recipient email "${email}" for alias "${alias}".`);
+            return;
+          }
+          preparedEmailAliases.push({ alias, email });
+        }
+
+        preparedWebhookAliases = [];
+        for (const row of formWebhookAliases) {
+          const alias = row.alias.trim().toLowerCase();
+          const url = row.url.trim();
+          const secret = row.secret.trim();
+          if (!alias && !url) continue;
+          if (!ALIAS_KEY_REGEX.test(alias)) {
+            setDownloadError(
+              `Invalid webhook alias "${row.alias || '(empty)'}". Use lowercase letters, numbers, underscores, or hyphens (e.g. crm_leads).`
+            );
+            return;
+          }
+          if (!url.toLowerCase().startsWith('https://')) {
+            setDownloadError(
+              `Webhook alias "${alias}" must use an https:// destination URL.`
+            );
+            return;
+          }
+          try {
+            new URL(url);
+          } catch {
+            setDownloadError(`Webhook alias "${alias}" has an invalid URL.`);
+            return;
+          }
+          preparedWebhookAliases.push({ alias, url, secret });
+        }
+      }
+
       const payload = includeConfig
         ? {
             apiKey: genApiKey,
@@ -88,6 +201,8 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
               .map((d) => d.trim())
               .filter(Boolean),
             workspaceQuotaMb: Math.max(1, Math.min(250, Number(workspaceQuotaMb) || 25)),
+            formEmailAliases: preparedEmailAliases,
+            formWebhookAliases: preparedWebhookAliases,
           }
         : undefined;
 
@@ -349,6 +464,155 @@ export default function PhpSrcPanel({ token, files, totalBytes }: PhpSrcPanelPro
                 <span>
                   Activate SEO bot referencing (<span className="font-mono">seo.allow_bots</span> · default OFF)
                 </span>
+              </div>
+            </div>
+
+            {/* Domain Forms Aliases (forms.email_aliases & forms.webhook_aliases) */}
+            <div className="md:col-span-2 pt-4 mt-1 border-t border-slate-200 space-y-4">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900">
+                  Domain Forms Aliases (<span className="font-mono">forms.email_aliases</span> &amp;{' '}
+                  <span className="font-mono">forms.webhook_aliases</span>)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Form JSON files reference only alias keys here — raw recipient addresses, webhook URLs,
+                  and HMAC signing secrets stay private inside <span className="font-mono">config/config.php</span>.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {/* Email Aliases */}
+                <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/50 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800">
+                      <Mail className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Email Aliases</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={addEmailAliasRow}
+                      className="h-7 px-2.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-[11px] font-medium rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add Alias</span>
+                    </button>
+                  </div>
+
+                  {formEmailAliases.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">
+                      No email aliases configured. Add keys like <span className="font-mono">sales</span> or{' '}
+                      <span className="font-mono">support</span> for <span className="font-mono">send_email</span> actions.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {formEmailAliases.map((row) => (
+                        <div key={row.id} className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            aria-label="Form email alias key"
+                            value={row.alias}
+                            onChange={(e) => updateEmailAliasRow(row.id, 'alias', e.target.value)}
+                            placeholder="sales"
+                            className="w-28 sm:w-32 h-8 px-2.5 font-mono text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600"
+                          />
+                          <input
+                            type="email"
+                            aria-label="Form email alias recipient"
+                            value={row.email}
+                            onChange={(e) => updateEmailAliasRow(row.id, 'email', e.target.value)}
+                            placeholder={`Fallback: ${contactTo.trim() || 'contact.to'}`}
+                            className="flex-1 min-w-0 h-8 px-2.5 font-mono text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeEmailAliasRow(row.id)}
+                            aria-label={`Remove email alias ${row.alias || 'row'}`}
+                            className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-md border border-slate-300 bg-white hover:bg-red-50 hover:border-red-300 text-slate-500 hover:text-red-600"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-slate-500">
+                    Leave recipient blank to inherit <span className="font-mono">CONTACT_TO_EMAIL</span> /{' '}
+                    <span className="font-mono">contact.to</span>.
+                  </p>
+                </div>
+
+                {/* Webhook Aliases */}
+                <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/50 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800">
+                      <Webhook className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Webhook Aliases</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={addWebhookAliasRow}
+                      className="h-7 px-2.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-[11px] font-medium rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add Webhook</span>
+                    </button>
+                  </div>
+
+                  {formWebhookAliases.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">
+                      No webhook aliases configured. Add keys like <span className="font-mono">crm_leads</span>{' '}
+                      with an <span className="font-mono">https://</span> endpoint and optional HMAC secret.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {formWebhookAliases.map((row) => (
+                        <div
+                          key={row.id}
+                          className="p-2.5 bg-white border border-slate-200 rounded-md space-y-2"
+                        >
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              aria-label="Form webhook alias key"
+                              value={row.alias}
+                              onChange={(e) => updateWebhookAliasRow(row.id, 'alias', e.target.value)}
+                              placeholder="crm_leads"
+                              className="w-28 sm:w-32 h-8 px-2.5 font-mono text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600"
+                            />
+                            <input
+                              type="url"
+                              aria-label="Form webhook destination URL"
+                              value={row.url}
+                              onChange={(e) => updateWebhookAliasRow(row.id, 'url', e.target.value)}
+                              placeholder="https://hooks.example.com/leads"
+                              className="flex-1 min-w-0 h-8 px-2.5 font-mono text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => removeWebhookAliasRow(row.id)}
+                              aria-label={`Remove webhook alias ${row.alias || 'row'}`}
+                              className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-md border border-slate-300 bg-white hover:bg-red-50 hover:border-red-300 text-slate-500 hover:text-red-600"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            aria-label="Form webhook HMAC signing secret"
+                            value={row.secret}
+                            onChange={(e) => updateWebhookAliasRow(row.id, 'secret', e.target.value)}
+                            placeholder="Optional HMAC secret (sent via X-PapiHost-Form-Signature)"
+                            className="w-full h-8 px-2.5 font-mono text-[11px] bg-slate-50 border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-blue-600"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-slate-500">
+                    Outbound requests require <span className="font-mono">https://</span> and are guarded by{' '}
+                    <span className="font-mono">ProxySecurityGuard</span>.
+                  </p>
+                </div>
               </div>
             </div>
           </div>

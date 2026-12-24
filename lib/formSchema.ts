@@ -1534,3 +1534,92 @@ export const FORM_TEMPLATES: ReadonlyArray<{
     },
   },
 ];
+
+const SUBMISSION_META_COLUMNS = ['id', 'form_id', 'collection', 'created_at'] as const;
+const SUBMISSION_META_SET = new Set<string>(SUBMISSION_META_COLUMNS);
+
+function escapeCsvCell(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : '';
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  let text = typeof value === 'string' ? value : JSON.stringify(value);
+  // Neutralize spreadsheet formula injection on untrusted string payloads
+  if (/^[=+\-@\t\r]/.test(text)) {
+    text = `'${text}`;
+  }
+  if (/[",\r\n]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+}
+
+export function serializeSubmissionsToCsv(submissions: DomainFormSubmission[]): string {
+  const payloadKeys: string[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const sub of submissions) {
+    if (sub.payload && typeof sub.payload === 'object') {
+      for (const key of Object.keys(sub.payload)) {
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          payloadKeys.push(key);
+        }
+      }
+    }
+  }
+
+  const headers = [
+    ...SUBMISSION_META_COLUMNS,
+    ...payloadKeys.map((key) => (SUBMISSION_META_SET.has(key) ? `field_${key}` : key)),
+  ];
+
+  const rows: string[] = [headers.map((h) => escapeCsvCell(h)).join(',')];
+
+  for (const sub of submissions) {
+    const payload = sub.payload && typeof sub.payload === 'object' ? sub.payload : {};
+    const cells: unknown[] = [
+      sub.id,
+      sub.form_id,
+      sub.collection,
+      sub.created_at,
+      ...payloadKeys.map((key) => payload[key]),
+    ];
+    rows.push(cells.map((cell) => escapeCsvCell(cell)).join(','));
+  }
+
+  return rows.join('\r\n');
+}
+
+export function serializeSubmissionsToJson(
+  submissions: DomainFormSubmission[],
+  options: { host: string; formId?: string; exportedAt?: string }
+): string {
+  return JSON.stringify(
+    {
+      host: options.host,
+      form_id: options.formId ? options.formId : null,
+      exported_at: options.exportedAt || new Date().toISOString(),
+      count: submissions.length,
+      submissions,
+    },
+    null,
+    2
+  );
+}
+
+export function buildSubmissionsExportFilename(
+  host: string,
+  formId: string | undefined,
+  extension: 'csv' | 'json',
+  dateStamp?: string
+): string {
+  const safeHost = (host || 'domain').toLowerCase().replace(/[^a-z0-9.-]+/g, '_');
+  const safeForm = formId ? `_${formId.toLowerCase().replace(/[^a-z0-9_-]+/g, '_')}` : '';
+  const stamp = dateStamp || new Date().toISOString().slice(0, 10);
+  return `submissions_${safeHost}${safeForm}_${stamp}.${extension}`;
+}
+

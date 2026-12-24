@@ -5,7 +5,8 @@ export type McpToolCategory =
   | 'database'
   | 'ops'
   | 'members'
-  | 'workspaces';
+  | 'workspaces'
+  | 'forms';
 
 export type McpAuthTier = 'member' | 'admin' | 'root_admin';
 
@@ -40,6 +41,7 @@ export interface McpPromptDoc {
   minTier: McpAuthTier;
   arguments: Array<{ name: string; required: boolean; description: string }>;
   description: string;
+  sampleArgs?: Record<string, unknown>;
 }
 
 export interface McpUseCaseStep {
@@ -82,6 +84,7 @@ export const MCP_CATEGORY_LABELS: Record<McpToolCategory, string> = {
   ops: 'Logs, Cron & Email',
   members: 'Members & Tokens',
   workspaces: 'Member Workspaces',
+  forms: 'Domain Forms',
 };
 
 export const PHP_MCP_TOOLS: McpToolDoc[] = [
@@ -639,6 +642,167 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     ],
     sampleArgs: { member_id: 'ada-dev', zip_base64: '<BASE64_ZIP>', mode: 'merge' },
   },
+
+  // Domain Forms
+  {
+    name: 'papihost_forms_schema',
+    category: 'forms',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Return the PapiHost Domain Form JSON Schema v1.0 metadata, supported field types, operators, action types, ZIP/proxy file path conventions, and a starter template.',
+    params: [],
+    sampleArgs: {},
+  },
+  {
+    name: 'papihost_forms_capabilities',
+    category: 'forms',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] Inspect configured email_aliases, webhook_aliases, rate-limit caps, and Form Builder mount path on this PHP host (never exposes raw recipient addresses or secrets).',
+    params: [],
+    sampleArgs: {},
+  },
+  {
+    name: 'papihost_forms_validate',
+    category: 'forms',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Validate a candidate PapiHost Domain Form JSON v1.0 specification and return normalized JSON, stripped public projection, or detailed schema errors.',
+    params: [
+      { name: 'spec', type: 'object', description: 'Form JSON object to validate (provide either spec or spec_json).' },
+      { name: 'spec_json', type: 'string', description: 'Raw JSON string to validate.' },
+    ],
+    sampleArgs: {
+      spec: {
+        schema_version: '1.0',
+        id: 'contact',
+        public: {
+          title: 'Contact Us',
+          submit_label: 'Send Message',
+          fields: [
+            { name: 'full_name', type: 'text', label: 'Full Name', required: true, min_length: 2 },
+            { name: 'email', type: 'email', label: 'Email Address', required: true },
+            { name: 'message', type: 'textarea', label: 'Message', required: true, min_length: 10 },
+          ],
+        },
+        private: {
+          anti_spam: { honeypot: true, require_token: true },
+          actions: [
+            { type: 'save_db', collection: 'contact_leads' },
+            { type: 'send_email', to_alias: 'sales', subject_template: '[{{host}}] Contact from {{full_name}}' },
+          ],
+        },
+      },
+    },
+  },
+  {
+    name: 'papihost_forms_list',
+    category: 'forms',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] List all active forms for a managed domain across admin overrides, .papihost/forms/*.json inside site.zip, and synced proxy forms, including submission counts.',
+    params: [{ name: 'host', type: 'string', required: true, description: 'Managed domain hostname.' }],
+    sampleArgs: { host: 'launch.example.com' },
+  },
+  {
+    name: 'papihost_forms_get',
+    category: 'forms',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] Fetch a single domain form definition, its resolution source, public projection, and <papihost-form> HTML embed snippet.',
+    params: [
+      { name: 'host', type: 'string', required: true, description: 'Managed domain hostname.' },
+      { name: 'form_id', type: 'string', required: true, description: 'Form slug identifier (e.g. contact).' },
+    ],
+    sampleArgs: { host: 'launch.example.com', form_id: 'contact' },
+  },
+  {
+    name: 'papihost_forms_upsert',
+    category: 'forms',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Validate and atomically attach or override a Domain Form JSON specification on a managed domain (zip_site, proxy, or single_html) and purge stale public cache.',
+    params: [
+      { name: 'host', type: 'string', required: true, description: 'Managed domain hostname.' },
+      { name: 'spec', type: 'object', description: 'Validated Domain Form JSON v1.0 object.' },
+      { name: 'spec_json', type: 'string', description: 'Alternative raw JSON string.' },
+    ],
+    sampleArgs: {
+      host: 'launch.example.com',
+      spec: {
+        schema_version: '1.0',
+        id: 'contact',
+        public: {
+          title: 'Contact Us',
+          submit_label: 'Send Message',
+          fields: [
+            { name: 'full_name', type: 'text', label: 'Full Name', required: true, min_length: 2 },
+            { name: 'email', type: 'email', label: 'Email Address', required: true },
+            { name: 'message', type: 'textarea', label: 'Message', required: true, min_length: 10 },
+          ],
+        },
+        private: {
+          anti_spam: { honeypot: true, require_token: true },
+          actions: [
+            { type: 'save_db', collection: 'contact_leads' },
+            { type: 'send_email', to_alias: 'sales', subject_template: '[{{host}}] Contact from {{full_name}}' },
+          ],
+        },
+      },
+    },
+  },
+  {
+    name: 'papihost_forms_delete',
+    category: 'forms',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Delete a stored form override (and optionally synced proxy form cache) from a managed domain.',
+    params: [
+      { name: 'host', type: 'string', required: true, description: 'Managed domain hostname.' },
+      { name: 'form_id', type: 'string', required: true, description: 'Form slug identifier to remove.' },
+      { name: 'include_synced', type: 'boolean', description: 'Also remove synced proxy form cache (default false).' },
+    ],
+    sampleArgs: { host: 'launch.example.com', form_id: 'contact', include_synced: false },
+  },
+  {
+    name: 'papihost_forms_sync',
+    category: 'forms',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Discover and validate .papihost/forms/*.json from site.zip (for zip_site) or fetch safely via ProxySecurityGuard from the upstream origin (for proxy domains).',
+    params: [
+      { name: 'host', type: 'string', required: true, description: 'Managed domain hostname.' },
+      {
+        name: 'form_ids',
+        type: 'string[]',
+        description: 'Optional explicit form IDs to sync from a proxy origin if /.papihost/forms/index.json is absent.',
+      },
+    ],
+    sampleArgs: { host: 'launch.example.com' },
+  },
+  {
+    name: 'papihost_forms_submissions',
+    category: 'forms',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      "[root_admin only] Read paginated form submissions stored in a domain's isolated per-domain SQLite database (storage/domains/<host>/forms.sqlite).",
+    params: [
+      { name: 'host', type: 'string', required: true, description: 'Managed domain hostname.' },
+      { name: 'form_id', type: 'string', description: 'Optional form_id filter.' },
+      { name: 'limit', type: 'integer', description: 'Maximum submissions to return (1-200, default 50).' },
+      { name: 'offset', type: 'integer', description: 'Pagination offset (default 0).' },
+    ],
+    sampleArgs: { host: 'launch.example.com', form_id: 'contact', limit: 25, offset: 0 },
+  },
 ];
 
 export const PHP_MCP_RESOURCES: McpResourceDoc[] = [
@@ -664,24 +828,39 @@ export const PHP_MCP_PROMPTS: McpPromptDoc[] = [
     minTier: 'admin',
     arguments: [{ name: 'release_notes', required: false, description: 'Short release description label.' }],
     description: 'Guides an agent through health verification, atomic bundle deployment, and saving the rollback snapshot_id.',
+    sampleArgs: { release_notes: 'Landing page copy update' },
   },
   {
     name: 'audit-shared-hosting',
     minTier: 'admin',
     arguments: [],
     description: 'Chains papihost_host_health, papihost_tail_logs, papihost_list_files, and papihost_db_tables for a full audit.',
+    sampleArgs: {},
   },
   {
     name: 'upgrade-project-from-zip',
     minTier: 'admin',
     arguments: [{ name: 'version', required: false, description: 'Release tag or version string (e.g. v1.2.0).' }],
     description: 'Runs a dry-run diff first, verifies added/modified/deleted counts, then applies the ZIP upgrade safely.',
+    sampleArgs: { version: 'v1.4.0' },
   },
   {
     name: 'inspect-member-workspace',
     minTier: 'member',
     arguments: [{ name: 'member_id', required: false, description: 'Member ID or slug (ignored/pinned for member tier).' }],
     description: 'Calls papihost_whoami, workspace status, SQLite database list, and ZIP VFS listing to summarize a workspace.',
+    sampleArgs: { member_id: 'ada-dev' },
+  },
+  {
+    name: 'build-domain-form',
+    minTier: 'member',
+    arguments: [
+      { name: 'host', required: false, description: 'Managed domain hostname (e.g. launch.example.com).' },
+      { name: 'purpose', required: false, description: 'Form purpose (e.g. contact, waitlist, quote).' },
+    ],
+    description:
+      'Design, validate, and attach a standard PapiHost v1.0 JSON form using papihost_forms_schema, papihost_forms_capabilities, papihost_forms_validate, and papihost_forms_upsert.',
+    sampleArgs: { host: 'launch.example.com', purpose: 'contact form' },
   },
 ];
 
@@ -1672,5 +1851,124 @@ console.log('Issued token ID:', minted.token_id, 'expires:', minted.expires_at);
 // 3. Optional early kill-switch (immediately invalidates role + admin tokens):
 // await rootRpc('papihost_revoke_member_admin', { member_id: '${m}' });`;
     },
+  },
+
+  {
+    id: 'domain-forms-automation',
+    title: 'AI-Authored Domain Forms Lifecycle & Submission Sync',
+    audience: 'Web Agencies & AI Builders',
+    minTier: 'root_admin',
+    summary:
+      'Let AI agents inspect server-configured email/webhook aliases, validate portable v1.0 JSON form definitions, attach or sync them to any hosted domain, and harvest submissions without ever exposing raw recipient addresses or webhook secrets.',
+    mechanism: 'build-domain-form prompt + papihost_forms_capabilities -> validate -> upsert -> submissions',
+    benefit:
+      'Zero-code form backend for ZIP sites and proxied domains with strict alias-only secret isolation and per-domain SQLite storage.',
+    tools: [
+      'papihost_forms_schema',
+      'papihost_forms_capabilities',
+      'papihost_forms_validate',
+      'papihost_forms_upsert',
+      'papihost_forms_sync',
+      'papihost_forms_submissions',
+    ],
+    steps: [
+      {
+        title: 'Discover schema & host aliases',
+        tool: 'papihost_forms_capabilities',
+        detail: 'Read configured email_aliases and webhook_aliases keys so the form never hardcodes raw emails or webhook URLs.',
+      },
+      {
+        title: 'Validate v1.0 form spec',
+        tool: 'papihost_forms_validate',
+        detail: 'Verify fields, visible_when rules, and alias-only actions before publishing; inspect the stripped public projection.',
+      },
+      {
+        title: 'Attach or sync to domain',
+        tool: 'papihost_forms_upsert',
+        detail: 'Atomically write the form override to storage/domains/<host>/forms/<id>.json (or call papihost_forms_sync for ZIP/proxy forms).',
+      },
+      {
+        title: 'Read domain submissions',
+        tool: 'papihost_forms_submissions',
+        detail: 'Query paginated submissions from storage/domains/<host>/forms.sqlite filtered by form_id.',
+      },
+    ],
+    codeLanguage: 'TypeScript (Domain Forms Agent)',
+    codeFilename: 'scripts/attach-domain-form.ts',
+    inspectorPreset: {
+      method: 'prompts/get',
+      params: {
+        name: 'build-domain-form',
+        arguments: {
+          host: 'launch.example.com',
+          purpose: 'lead capture contact form',
+        },
+      },
+    },
+    buildCode: ({ mcpUrl }) => `// Automated Domain Form authoring & submission polling via PHP /mcp
+const MCP_URL = process.env.PHP_MCP_URL ?? '${mcpUrl}';
+const MCP_TOKEN = process.env.PHP_MCP_ROOT_TOKEN!;
+const TARGET_HOST = 'launch.example.com';
+
+async function callFormTool(name: string, args: Record<string, unknown> = {}) {
+  const res = await fetch(MCP_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'MCP-Protocol-Version': '2025-03-26',
+      Authorization: \`Bearer \${MCP_TOKEN}\`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: Date.now(),
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  });
+  const json = await res.json();
+  const data = JSON.parse(json.result.content[0].text);
+  if (json.result.isError) throw new Error(data.error);
+  return data;
+}
+
+// 1. Discover configured aliases (safe — never returns raw emails/secrets)
+const caps = await callFormTool('papihost_forms_capabilities');
+const toAlias = caps.email_aliases?.[0] ?? 'sales';
+
+// 2. Build & validate portable v1.0 JSON form spec
+const spec = {
+  schema_version: '1.0',
+  id: 'contact',
+  public: {
+    title: 'Contact Us',
+    submit_label: 'Send Message',
+    fields: [
+      { name: 'full_name', type: 'text', label: 'Full Name', required: true },
+      { name: 'email', type: 'email', label: 'Work Email', required: true },
+      { name: 'message', type: 'textarea', label: 'Message', required: true, min_length: 10 },
+    ],
+  },
+  private: {
+    anti_spam: { honeypot: true, require_token: true },
+    actions: [
+      { type: 'save_db', collection: 'contact_leads' },
+      { type: 'send_email', to_alias: toAlias, subject_template: '[{{host}}] Lead from {{full_name}}' },
+    ],
+  },
+};
+
+await callFormTool('papihost_forms_validate', { spec });
+
+// 3. Attach to domain and print the <papihost-form> embed snippet
+const saved = await callFormTool('papihost_forms_upsert', { host: TARGET_HOST, spec });
+console.log('Embed snippet:', saved.embed_snippet);
+
+// 4. Read latest submissions from isolated per-domain SQLite
+const inbox = await callFormTool('papihost_forms_submissions', {
+  host: TARGET_HOST,
+  form_id: 'contact',
+  limit: 25,
+});
+console.log('Submissions:', inbox.submissions?.length ?? 0);`,
   },
 ];

@@ -5,15 +5,19 @@ import {
   buildEmbedSnippet,
   buildMcpUpsertPayload,
   buildStarterIndexHtml,
+  buildSubmissionsExportFilename,
   createDefaultField,
   evaluateCondition,
   extractPublicProjection,
   isSafeRelativeRedirect,
   renderTemplate,
+  serializeSubmissionsToCsv,
+  serializeSubmissionsToJson,
   simulateBackendExecution,
   validateFormSpec,
   validateFormSubmission,
   type DomainFormSpec,
+  type DomainFormSubmission,
 } from './formSchema';
 
 test('all built-in FORM_TEMPLATES pass strict v1.0 schema validation', () => {
@@ -236,3 +240,64 @@ test('createDefaultField generates unique field names', () => {
   assert.equal(f2.name, 'select_2');
   assert.ok(f2.options && f2.options.length >= 2);
 });
+
+test('serializeSubmissionsToCsv escapes commas, quotes, newlines, and spreadsheet formulas', () => {
+  const rows: DomainFormSubmission[] = [
+    {
+      id: 1,
+      form_id: 'contact',
+      collection: 'contact_leads',
+      created_at: '2026-12-24T10:00:00Z',
+      payload: {
+        full_name: 'Jane "Ace", Doe',
+        email: 'jane@example.com',
+        message: 'Line 1\nLine 2',
+        formula_attempt: '=HYPERLINK("https://evil.example","Click")',
+        score: -5,
+      },
+    },
+    {
+      id: 2,
+      form_id: 'contact',
+      collection: 'contact_leads',
+      created_at: '2026-12-24T10:05:00Z',
+      payload: {
+        full_name: 'Bob',
+        company: 'Northwind',
+      },
+    },
+  ];
+
+  const csv = serializeSubmissionsToCsv(rows);
+  const lines = csv.split('\r\n');
+  assert.equal(
+    lines[0],
+    'id,form_id,collection,created_at,full_name,email,message,formula_attempt,score,company'
+  );
+  assert.ok(csv.includes('"Jane ""Ace"", Doe"'));
+  assert.ok(csv.includes('"Line 1\nLine 2"'));
+  assert.ok(csv.includes(`"'=HYPERLINK(""https://evil.example"",""Click"")"`));
+  assert.ok(csv.includes(',-5,'));
+  assert.ok(lines[lines.length - 1].endsWith(',Northwind'));
+
+  const jsonStr = serializeSubmissionsToJson(rows, {
+    host: 'launch.example.com',
+    formId: 'contact',
+    exportedAt: '2026-12-24T12:00:00Z',
+  });
+  const parsed = JSON.parse(jsonStr);
+  assert.equal(parsed.host, 'launch.example.com');
+  assert.equal(parsed.form_id, 'contact');
+  assert.equal(parsed.count, 2);
+  assert.equal(parsed.submissions.length, 2);
+
+  assert.equal(
+    buildSubmissionsExportFilename('Launch.Example.com', 'contact', 'csv', '2026-12-24'),
+    'submissions_launch.example.com_contact_2026-12-24.csv'
+  );
+  assert.equal(
+    buildSubmissionsExportFilename('launch.example.com', '', 'json', '2026-12-24'),
+    'submissions_launch.example.com_2026-12-24.json'
+  );
+});
+

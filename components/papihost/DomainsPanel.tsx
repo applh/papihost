@@ -5,6 +5,7 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ClipboardList,
   Copy,
   Eye,
   FileCode2,
@@ -53,6 +54,7 @@ interface DomainsPanelProps {
   token: string;
   activeHost: HostItem | null;
   onNavigate: (section: NavSection) => void;
+  onOpenForms?: (domainHost: string) => void;
 }
 
 const STARTER_HTML = `<!DOCTYPE html>
@@ -116,7 +118,12 @@ function createEmptyForm(mode: ManagedDomainMode = 'single_html'): DomainFormInp
   };
 }
 
-export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsPanelProps) {
+export default function DomainsPanel({
+  token,
+  activeHost,
+  onNavigate,
+  onOpenForms,
+}: DomainsPanelProps) {
   const [domains, setDomains] = useState<ManagedDomainRecord[]>([]);
   const [summary, setSummary] = useState<ManagedDomainsSummary>({
     total: 0,
@@ -1604,6 +1611,17 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
                             </button>
                             <button
                               type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                onOpenForms ? onOpenForms(record.host) : onNavigate('forms')
+                              }
+                              className="h-8 px-2.5 bg-white hover:bg-blue-50 border border-slate-300 hover:border-blue-300 rounded text-blue-700 inline-flex items-center gap-1"
+                            >
+                              <ClipboardList className="w-3 h-3" />
+                              <span>Forms</span>
+                            </button>
+                            <button
+                              type="button"
                               disabled={isBusy || activeHost.readOnly}
                               onClick={() => handlePurgeHostCache(record.host)}
                               className="h-8 px-2.5 bg-white hover:bg-slate-100 border border-slate-300 rounded text-slate-700 inline-flex items-center gap-1 disabled:opacity-50"
@@ -1779,6 +1797,18 @@ export default function DomainsPanel({ token, activeHost, onNavigate }: DomainsP
                                 >
                                   <Pencil className="w-3 h-3" />
                                   <span>Edit</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    onOpenForms ? onOpenForms(record.host) : onNavigate('forms')
+                                  }
+                                  className="h-7 px-2 bg-white hover:bg-blue-50 border border-slate-300 hover:border-blue-300 rounded text-blue-700 inline-flex items-center gap-1"
+                                  title={`Manage forms for ${record.host}`}
+                                >
+                                  <ClipboardList className="w-3 h-3" />
+                                  <span>Forms</span>
                                 </button>
                                 <button
                                   type="button"

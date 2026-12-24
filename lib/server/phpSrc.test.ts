@@ -371,4 +371,49 @@ test('Sprint 1 PHP Cache subsystem files declare strict types, PapiHost\\Cache n
   assert.ok(sprint1Test.content.includes("PHP_SAPI !== 'cli'"));
 });
 
+test('generateConfigPhpContent and buildPhpSrcZip emit custom forms.email_aliases and forms.webhook_aliases safely', async () => {
+  const php = generateConfigPhpContent({
+    apiKey: 'pk_forms_test_1',
+    hmacSecret: 'secret_forms_test_123456',
+    contactTo: 'fallback@example.com',
+    formEmailAliases: [
+      { alias: 'sales', email: 'sales@acme.example' },
+      { alias: 'support', email: '' },
+      { alias: 'INVALID ALIAS!', email: 'bad@acme.example' },
+    ],
+    formWebhookAliases: [
+      { alias: 'crm_leads', url: 'https://hooks.acme.example/leads', secret: "whsec_o'reilly" },
+      { alias: 'insecure', url: 'http://hooks.acme.example/plain', secret: 'nope' },
+    ],
+  });
+
+  assert.ok(php.includes("'sales' => 'sales@acme.example',"));
+  assert.ok(
+    php.includes(
+      "'support' => getenv('CONTACT_TO_EMAIL') ?: (getenv('MAIL_TO') ?: 'fallback@example.com'),"
+    )
+  );
+  assert.equal(php.includes('INVALID ALIAS'), false);
+  assert.ok(php.includes("'crm_leads' => ["));
+  assert.ok(php.includes("'url' => 'https://hooks.acme.example/leads',"));
+  assert.ok(php.includes("'secret' => 'whsec_o\\'reilly',"));
+  assert.equal(php.includes('insecure'), false);
+
+  const zipBuf = await buildPhpSrcZip({
+    apiKey: 'pk_forms_zip_1234',
+    hmacSecret: 'abcdef0123456789abcdef0123456789',
+    formEmailAliases: [{ alias: 'billing', email: 'billing@acme.example' }],
+    formWebhookAliases: [
+      { alias: 'slack_ops', url: 'https://hooks.slack.example/services/a/b/c', secret: 'whsec_123' },
+    ],
+  });
+  const zip = await JSZip.loadAsync(zipBuf);
+  const cfg = await zip.file('papihost-php/config/config.php')?.async('string');
+  assert.ok(cfg);
+  assert.ok(cfg.includes("'billing' => 'billing@acme.example',"));
+  assert.ok(cfg.includes("'slack_ops' => ["));
+  assert.ok(cfg.includes("'url' => 'https://hooks.slack.example/services/a/b/c',"));
+});
+
+
 

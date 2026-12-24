@@ -5,6 +5,12 @@ import { requireAdminSession } from '@/lib/server/security';
 
 export const runtime = 'nodejs';
 
+const FormAliasKeySchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Alias must match ^[a-z0-9][a-z0-9_-]{0,63}$');
+
 const DownloadConfigSchema = z
   .object({
     apiKey: z.string().min(8).max(200).optional(),
@@ -19,6 +25,32 @@ const DownloadConfigSchema = z
     mailRateLimitPerHour: z.number().int().min(1).max(500).optional().default(30),
     mailAllowedDomains: z.array(z.string().max(120)).max(50).optional().default([]),
     workspaceQuotaMb: z.number().int().min(1).max(250).optional().default(25),
+    formEmailAliases: z
+      .array(
+        z.object({
+          alias: FormAliasKeySchema,
+          email: z.union([z.literal(''), z.string().trim().email().max(254)]).optional().default(''),
+        })
+      )
+      .max(30)
+      .optional(),
+    formWebhookAliases: z
+      .array(
+        z.object({
+          alias: FormAliasKeySchema,
+          url: z
+            .string()
+            .trim()
+            .url()
+            .max(1024)
+            .refine((val) => val.toLowerCase().startsWith('https://'), {
+              message: 'Webhook alias URL must use https://',
+            }),
+          secret: z.string().max(256).optional().default(''),
+        })
+      )
+      .max(30)
+      .optional(),
   })
   .optional();
 

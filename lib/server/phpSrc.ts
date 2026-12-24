@@ -13,6 +13,17 @@ export interface PhpSrcFileInfo {
   exposure: PhpSrcExposure;
 }
 
+export interface PhpFormEmailAliasOption {
+  alias: string;
+  email?: string;
+}
+
+export interface PhpFormWebhookAliasOption {
+  alias: string;
+  url: string;
+  secret?: string;
+}
+
 export interface PhpConfigOptions {
   apiKey: string;
   hmacSecret: string;
@@ -26,6 +37,8 @@ export interface PhpConfigOptions {
   mailRateLimitPerHour?: number;
   mailAllowedDomains?: string[];
   workspaceQuotaMb?: number;
+  formEmailAliases?: PhpFormEmailAliasOption[];
+  formWebhookAliases?: PhpFormWebhookAliasOption[];
 }
 
 const PHP_SRC_ROOT = path.resolve(process.cwd(), 'php-src');
@@ -171,6 +184,77 @@ function escapePhpSingleQuote(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
+const FORM_ALIAS_KEY_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const SIMPLE_EMAIL_REGEX = /^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$/;
+
+function formatFormEmailAliasesPhp(
+  entries: PhpFormEmailAliasOption[] | undefined,
+  fallbackTo: string
+): string {
+  const defaultExpr = `getenv('CONTACT_TO_EMAIL') ?: (getenv('MAIL_TO') ?: '${fallbackTo}')`;
+  if (entries === undefined) {
+    return `[
+            'sales' => ${defaultExpr},
+            'support' => ${defaultExpr},
+        ]`;
+  }
+
+  const deduped = new Map<string, string>();
+  for (const item of entries) {
+    const key = (item.alias || '').trim().toLowerCase();
+    if (!FORM_ALIAS_KEY_REGEX.test(key)) continue;
+    const rawEmail = (item.email || '').trim().replace(/[\r\n]+/g, '');
+    if (rawEmail === '') {
+      deduped.set(key, defaultExpr);
+    } else if (SIMPLE_EMAIL_REGEX.test(rawEmail)) {
+      deduped.set(key, `'${escapePhpSingleQuote(rawEmail)}'`);
+    }
+  }
+
+  if (deduped.size === 0) {
+    return '[]';
+  }
+
+  const lines = Array.from(deduped.entries()).map(
+    ([key, expr]) => `            '${escapePhpSingleQuote(key)}' => ${expr},`
+  );
+  return `[\n${lines.join('\n')}\n        ]`;
+}
+
+function formatFormWebhookAliasesPhp(entries: PhpFormWebhookAliasOption[] | undefined): string {
+  if (!entries || entries.length === 0) {
+    return '[]';
+  }
+
+  const deduped = new Map<string, { url: string; secret: string }>();
+  for (const item of entries) {
+    const key = (item.alias || '').trim().toLowerCase();
+    if (!FORM_ALIAS_KEY_REGEX.test(key)) continue;
+    const rawUrl = (item.url || '').trim().replace(/[\r\n]+/g, '');
+    if (!rawUrl) continue;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:') continue;
+    } catch {
+      continue;
+    }
+    const secret = (item.secret || '').trim().replace(/[\r\n]+/g, '');
+    deduped.set(key, { url: rawUrl, secret });
+  }
+
+  if (deduped.size === 0) {
+    return '[]';
+  }
+
+  const blocks = Array.from(deduped.entries()).map(
+    ([key, cfg]) => `            '${escapePhpSingleQuote(key)}' => [
+                'url' => '${escapePhpSingleQuote(cfg.url)}',
+                'secret' => '${escapePhpSingleQuote(cfg.secret)}',
+            ],`
+  );
+  return `[\n${blocks.join('\n')}\n        ]`;
+}
+
 export function generateConfigPhpContent(options: PhpConfigOptions): string {
   const siteRootExpr =
     options.siteRoot === 'parent'
@@ -193,6 +277,8 @@ export function generateConfigPhpContent(options: PhpConfigOptions): string {
     .filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d))
     .map((d) => `'${escapePhpSingleQuote(d)}'`)
     .join(', ');
+  const formEmailAliasesPhp = formatFormEmailAliasesPhp(options.formEmailAliases, fallbackTo);
+  const formWebhookAliasesPhp = formatFormWebhookAliasesPhp(options.formWebhookAliases);
 
   return `<?php
 declare(strict_types=1);
@@ -277,11 +363,8 @@ return [
         'enabled' => true,
         'builder_enabled' => true,
         'builder_path' => '/forms-builder',
-        'email_aliases' => [
-            'sales' => getenv('CONTACT_TO_EMAIL') ?: (getenv('MAIL_TO') ?: '${fallbackTo}'),
-            'support' => getenv('CONTACT_TO_EMAIL') ?: (getenv('MAIL_TO') ?: '${fallbackTo}'),
-        ],
-        'webhook_aliases' => [],
+        'email_aliases' => ${formEmailAliasesPhp},
+        'webhook_aliases' => ${formWebhookAliasesPhp},
     ],
 ];
 `;
@@ -300,6 +383,8 @@ export async function buildPhpSrcZip(options?: {
   mailRateLimitPerHour?: number;
   mailAllowedDomains?: string[];
   workspaceQuotaMb?: number;
+  formEmailAliases?: PhpFormEmailAliasOption[];
+  formWebhookAliases?: PhpFormWebhookAliasOption[];
 }): Promise<Buffer> {
   const zip = new JSZip();
   const files = listPhpSrcFiles();
@@ -328,6 +413,8 @@ export async function buildPhpSrcZip(options?: {
       mailRateLimitPerHour: options.mailRateLimitPerHour,
       mailAllowedDomains: options.mailAllowedDomains,
       workspaceQuotaMb: options.workspaceQuotaMb,
+      formEmailAliases: options.formEmailAliases,
+      formWebhookAliases: options.formWebhookAliases,
     });
     zip.file('papihost-php/config/config.php', configPhp);
   }

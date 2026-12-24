@@ -6,6 +6,7 @@ import {
   AlertCircle,
   CheckCircle2,
   ClipboardList,
+  Download,
   ExternalLink,
   Inbox,
   Pencil,
@@ -15,6 +16,9 @@ import {
 } from 'lucide-react';
 import {
   FORM_TEMPLATES,
+  buildSubmissionsExportFilename,
+  serializeSubmissionsToCsv,
+  serializeSubmissionsToJson,
   type DomainFormSpec,
   type DomainFormSubmission,
   type DomainFormSummary,
@@ -27,6 +31,7 @@ import FormBuilderStudio from './FormBuilderStudio';
 interface DomainFormsPanelProps {
   token: string;
   activeHost: HostItem | null;
+  initialDomain?: string;
   onNavigate: (section: NavSection) => void;
 }
 
@@ -35,10 +40,11 @@ type FormsSubView = 'forms' | 'builder' | 'submissions';
 export default function DomainFormsPanel({
   token,
   activeHost,
+  initialDomain,
   onNavigate,
 }: DomainFormsPanelProps) {
   const [domains, setDomains] = useState<ManagedDomainRecord[]>([]);
-  const [selectedDomain, setSelectedDomain] = useState<string>('');
+  const [selectedDomain, setSelectedDomain] = useState<string>(initialDomain || '');
   const [capabilities, setCapabilities] = useState<FormCapabilities | null>(null);
   const [forms, setForms] = useState<DomainFormSummary[]>([]);
   const [submissions, setSubmissions] = useState<DomainFormSubmission[]>([]);
@@ -253,6 +259,38 @@ export default function DomainFormsPanel({
   const filteredSubmissions = submissionsFilterFormId
     ? submissions.filter((s) => s.form_id === submissionsFilterFormId)
     : submissions;
+
+  function handleExportSubmissions(format: 'csv' | 'json') {
+    if (!selectedDomain || filteredSubmissions.length === 0) return;
+    const content =
+      format === 'csv'
+        ? `\uFEFF${serializeSubmissionsToCsv(filteredSubmissions)}`
+        : serializeSubmissionsToJson(filteredSubmissions, {
+            host: selectedDomain,
+            formId: submissionsFilterFormId || undefined,
+          });
+    const mimeType =
+      format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8';
+    const filename = buildSubmissionsExportFilename(
+      selectedDomain,
+      submissionsFilterFormId || undefined,
+      format
+    );
+
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+
+    setNotice(
+      `Exported ${filteredSubmissions.length} submission${filteredSubmissions.length === 1 ? '' : 's'} as ${format.toUpperCase()} (${filename}).`
+    );
+  }
 
   if (!activeHost) {
     return (
@@ -518,7 +556,7 @@ export default function DomainFormsPanel({
             <div className="text-xs font-medium text-slate-700">
               Stored in <code className="font-mono">storage/domains/{selectedDomain}/forms.sqlite</code>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <select
                 aria-label="Filter submissions by form"
                 value={submissionsFilterFormId}
@@ -532,6 +570,24 @@ export default function DomainFormsPanel({
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                disabled={filteredSubmissions.length === 0}
+                onClick={() => handleExportSubmissions('csv')}
+                className="h-8 px-2.5 text-xs font-medium bg-white hover:bg-slate-50 disabled:opacity-50 border border-slate-300 rounded-md text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-slate-500" />
+                <span>Export CSV</span>
+              </button>
+              <button
+                type="button"
+                disabled={filteredSubmissions.length === 0}
+                onClick={() => handleExportSubmissions('json')}
+                className="h-8 px-2.5 text-xs font-medium bg-white hover:bg-slate-50 disabled:opacity-50 border border-slate-300 rounded-md text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-slate-500" />
+                <span>Export JSON</span>
+              </button>
               <button
                 type="button"
                 onClick={() => selectedDomain && loadDomainForms(selectedDomain)}

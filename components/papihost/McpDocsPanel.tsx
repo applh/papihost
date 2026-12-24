@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardList,
   Copy,
   KeyRound,
   Layers,
@@ -14,6 +15,7 @@ import {
   Plug,
   Search,
   ShieldCheck,
+  Sparkles,
   Terminal,
   Wrench,
 } from 'lucide-react';
@@ -27,6 +29,7 @@ import {
   PHP_MCP_RESOURCES,
   PHP_MCP_TOOLS,
   type McpAuthTier,
+  type McpPromptDoc,
   type McpToolCategory,
   type McpToolDoc,
   type QuickstartLang,
@@ -41,11 +44,18 @@ interface McpDocsPanelProps {
   onOpenInInspector: (draft: McpInspectorDraft) => void;
 }
 
+const TOTAL_TOOLS_COUNT = PHP_MCP_TOOLS.length;
+const ADMIN_TOOLS_COUNT = PHP_MCP_TOOLS.filter((t) => t.minTier !== 'root_admin').length;
+const MEMBER_TOOLS_COUNT = PHP_MCP_TOOLS.filter((t) => t.minTier === 'member').length;
+const MEMBER_EMAIL_OPTIN_COUNT = PHP_MCP_TOOLS.filter((t) => t.emailOptIn).length;
+const DOMAIN_FORMS_TOOLS = PHP_MCP_TOOLS.filter((t) => t.category === 'forms');
+const BUILD_DOMAIN_FORM_PROMPT = PHP_MCP_PROMPTS.find((p) => p.name === 'build-domain-form');
+
 const DOCS_TABS: Array<{ id: DocsTab; label: string }> = [
   { id: 'quickstart', label: 'Quickstart & Protocol' },
   { id: 'auth', label: 'Auth & Security' },
-  { id: 'use-cases', label: 'Use Cases (6)' },
-  { id: 'reference', label: 'Tools & Reference (45)' },
+  { id: 'use-cases', label: `Use Cases (${MCP_USE_CASES.length})` },
+  { id: 'reference', label: `Tools & Reference (${TOTAL_TOOLS_COUNT})` },
   { id: 'troubleshooting', label: 'Troubleshooting' },
 ];
 
@@ -78,6 +88,7 @@ export default function McpDocsPanel({
   const [activeTab, setActiveTab] = useState<DocsTab>('quickstart');
   const [customMcpUrl, setCustomMcpUrl] = useState<string>('');
   const [sampleMemberId, setSampleMemberId] = useState<string>('ada-dev');
+  const [sampleDomain, setSampleDomain] = useState<string>('launch.example.com');
   const [quickstartLang, setQuickstartLang] = useState<QuickstartLang>('typescript');
   const [selectedUseCaseId, setSelectedUseCaseId] = useState<string>(MCP_USE_CASES[0].id);
 
@@ -143,11 +154,19 @@ export default function McpDocsPanel({
     }
   }
 
-  function buildToolRpcSnippet(tool: McpToolDoc): string {
-    const args: Record<string, unknown> = { ...tool.sampleArgs };
+  function hydrateSampleArgs(rawArgs: Record<string, unknown> | undefined): Record<string, unknown> {
+    const args: Record<string, unknown> = JSON.parse(JSON.stringify(rawArgs || {}));
     if ('member_id' in args && sampleMemberId.trim()) {
       args.member_id = sampleMemberId.trim();
     }
+    if ('host' in args && sampleDomain.trim()) {
+      args.host = sampleDomain.trim();
+    }
+    return args;
+  }
+
+  function buildToolRpcSnippet(tool: McpToolDoc): string {
+    const args = hydrateSampleArgs(tool.sampleArgs);
     return JSON.stringify(
       {
         jsonrpc: '2.0',
@@ -164,10 +183,7 @@ export default function McpDocsPanel({
   }
 
   function handleLaunchToolInInspector(tool: McpToolDoc) {
-    const args: Record<string, unknown> = { ...tool.sampleArgs };
-    if ('member_id' in args && sampleMemberId.trim()) {
-      args.member_id = sampleMemberId.trim();
-    }
+    const args = hydrateSampleArgs(tool.sampleArgs);
     onOpenInInspector({
       mode: 'direct-php',
       method: 'tools/call',
@@ -176,13 +192,28 @@ export default function McpDocsPanel({
     });
   }
 
+  function handleLaunchPromptInInspector(prompt: McpPromptDoc) {
+    const args = hydrateSampleArgs(prompt.sampleArgs);
+    onOpenInInspector({
+      mode: 'direct-php',
+      method: 'prompts/get',
+      params: JSON.stringify({ name: prompt.name, arguments: args }, null, 2),
+      label: prompt.name,
+    });
+  }
+
   function handleLaunchUseCaseInInspector() {
     const paramsCopy: Record<string, unknown> = JSON.parse(
       JSON.stringify(activeUseCase.inspectorPreset.params)
     );
     const argsObj = paramsCopy.arguments as Record<string, unknown> | undefined;
-    if (argsObj && typeof argsObj === 'object' && 'member_id' in argsObj && sampleMemberId.trim()) {
-      argsObj.member_id = sampleMemberId.trim();
+    if (argsObj && typeof argsObj === 'object') {
+      if ('member_id' in argsObj && sampleMemberId.trim()) {
+        argsObj.member_id = sampleMemberId.trim();
+      }
+      if ('host' in argsObj && sampleDomain.trim()) {
+        argsObj.host = sampleDomain.trim();
+      }
     }
     onOpenInInspector({
       mode: 'direct-php',
@@ -221,7 +252,7 @@ export default function McpDocsPanel({
       {/* Live Snippet Context Customizer + Chapter Tabs */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-          <div className="md:col-span-6">
+          <div className="md:col-span-5">
             <label
               htmlFor="docs-mcp-url"
               className="block text-xs font-medium text-slate-700 mb-1.5"
@@ -256,7 +287,7 @@ export default function McpDocsPanel({
             </div>
           </div>
 
-          <div className="md:col-span-3">
+          <div className="md:col-span-2">
             <label
               htmlFor="docs-member-id"
               className="block text-xs font-medium text-slate-700 mb-1.5"
@@ -269,6 +300,23 @@ export default function McpDocsPanel({
               value={sampleMemberId}
               onChange={(e) => setSampleMemberId(e.target.value)}
               placeholder="ada-dev"
+              className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
+            />
+          </div>
+
+          <div className="md:col-span-2">
+            <label
+              htmlFor="docs-sample-domain"
+              className="block text-xs font-medium text-slate-700 mb-1.5"
+            >
+              Sample Domain
+            </label>
+            <input
+              id="docs-sample-domain"
+              type="text"
+              value={sampleDomain}
+              onChange={(e) => setSampleDomain(e.target.value)}
+              placeholder="launch.example.com"
               className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
             />
           </div>
@@ -309,7 +357,7 @@ export default function McpDocsPanel({
           </div>
 
           <div className="text-xs text-slate-500 font-mono tabular-nums">
-            45 tools · 2 resources · 4 prompts · 3 auth tiers
+            {TOTAL_TOOLS_COUNT} tools · {PHP_MCP_RESOURCES.length} resources · {PHP_MCP_PROMPTS.length} prompts · 3 auth tiers
           </div>
         </div>
       </section>
@@ -516,7 +564,7 @@ export default function McpDocsPanel({
                   onClick={() => setActiveTab('use-cases')}
                   className="text-xs font-medium text-blue-700 hover:text-blue-800 inline-flex items-center gap-1 whitespace-nowrap"
                 >
-                  <span>Explore 6 real-world use cases</span>
+                  <span>Explore {MCP_USE_CASES.length} real-world use cases</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
                 <span className="text-slate-300" aria-hidden="true">·</span>
@@ -525,7 +573,7 @@ export default function McpDocsPanel({
                   onClick={() => setActiveTab('reference')}
                   className="text-xs font-medium text-slate-700 hover:text-slate-900 inline-flex items-center gap-1 whitespace-nowrap"
                 >
-                  <span>Browse all 45 tools</span>
+                  <span>Browse all {TOTAL_TOOLS_COUNT} tools</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
@@ -570,7 +618,7 @@ export default function McpDocsPanel({
                   <tr>
                     <td className="py-3 px-5 font-medium text-slate-900">Exposed Capabilities</td>
                     <td className="py-3 px-5 text-slate-600 font-mono tabular-nums">
-                      45 tools · 2 resources · 4 prompts (includes JIT admin &amp; PHP token tools)
+                      {TOTAL_TOOLS_COUNT} tools · {PHP_MCP_RESOURCES.length} resources · {PHP_MCP_PROMPTS.length} prompts (includes Domain Forms, JIT admin &amp; PHP token tools)
                     </td>
                     <td className="py-3 px-5 text-slate-600 font-mono tabular-nums">
                       36 tools · 6 prompts (includes multi-host registry &amp; agent self-upgrade)
@@ -617,7 +665,9 @@ export default function McpDocsPanel({
               <div className="p-5 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-mono font-semibold text-amber-700">root_admin</span>
-                  <span className="font-mono tabular-nums text-slate-500">45 / 45 tools</span>
+                  <span className="font-mono tabular-nums text-slate-500">
+                    {TOTAL_TOOLS_COUNT} / {TOTAL_TOOLS_COUNT} tools
+                  </span>
                 </div>
                 <h3 className="font-display text-sm font-semibold text-slate-900">
                   Host Owner &amp; Platform Automation
@@ -630,14 +680,16 @@ export default function McpDocsPanel({
                 </p>
                 <div className="pt-1 text-xs text-slate-500">
                   Exclusive privileges: <span className="font-mono text-slate-800">papihost_grant_member_admin</span>,{' '}
-                  <span className="font-mono text-slate-800">papihost_revoke_member_admin</span>, minting/revoking admin tokens.
+                  <span className="font-mono text-slate-800">papihost_revoke_member_admin</span>, domain form mutations &amp; submissions (<span className="font-mono text-slate-800">papihost_forms_*</span>), and minting/revoking admin tokens.
                 </div>
               </div>
 
               <div className="p-5 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-mono font-semibold text-blue-700">admin</span>
-                  <span className="font-mono tabular-nums text-slate-500">43 / 45 tools</span>
+                  <span className="font-mono tabular-nums text-slate-500">
+                    {ADMIN_TOOLS_COUNT} / {TOTAL_TOOLS_COUNT} tools
+                  </span>
                 </div>
                 <h3 className="font-display text-sm font-semibold text-slate-900">
                   Delegated CI/CD &amp; Ops Engineers
@@ -647,22 +699,24 @@ export default function McpDocsPanel({
                   member with an unexpired <span className="font-mono">admin</span> role. Supports automatic expiration.
                 </p>
                 <div className="pt-1 text-xs text-slate-500">
-                  Guardrail: Cannot grant admin roles, modify member roles/expirations, or create/revoke admin tokens.
+                  Guardrail: Cannot grant admin roles, modify member roles/expirations, read domain form submissions, or create/revoke admin tokens.
                 </div>
               </div>
 
               <div className="p-5 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-mono font-semibold text-green-700">member</span>
-                  <span className="font-mono tabular-nums text-slate-500">13–14 / 45 tools</span>
+                  <span className="font-mono tabular-nums text-slate-500">
+                    {MEMBER_TOOLS_COUNT}–{MEMBER_TOOLS_COUNT + MEMBER_EMAIL_OPTIN_COUNT} / {TOTAL_TOOLS_COUNT} tools
+                  </span>
                 </div>
                 <h3 className="font-display text-sm font-semibold text-slate-900">
                   Isolated Multi-Tenant External Apps
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
                   Static or SQLite member token pinned strictly to a single <span className="font-mono">member_id</span>.
-                  Can access only that member&apos;s SQLite DBs and ZIP virtual filesystem (plus{' '}
-                  <span className="font-mono">papihost_send_email</span> if <span className="font-mono">allow_email: true</span>).
+                  Can access only that member&apos;s SQLite DBs and ZIP virtual filesystem, read-only form authoring (<span className="font-mono">papihost_forms_schema</span> / <span className="font-mono">papihost_forms_validate</span>), plus{' '}
+                  <span className="font-mono">papihost_send_email</span> if <span className="font-mono">allow_email: true</span>.
                 </p>
                 <div className="pt-1 text-xs text-slate-500">
                   Guardrail: Any cross-member <span className="font-mono">member_id</span> argument is denied and logged.
@@ -941,9 +995,94 @@ export default function McpDocsPanel({
         </div>
       )}
 
-      {/* TAB 4: FULL 45-TOOL, RESOURCE & PROMPT REFERENCE */}
+      {/* TAB 4: FULL TOOL, RESOURCE & PROMPT REFERENCE */}
       {activeTab === 'reference' && (
         <div className="space-y-6">
+          {/* Domain Forms MCP Quick Presets */}
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <ClipboardList className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
+                <div>
+                  <h2 className="font-display text-sm font-semibold text-slate-900">
+                    Domain Forms MCP Tools ({DOMAIN_FORMS_TOOLS.length}) &amp; Prompt Presets
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    One-click Inspector presets targeting{' '}
+                    <span className="font-mono text-slate-800">{sampleDomain.trim() || 'launch.example.com'}</span>.
+                    Write and submission tools require <span className="font-mono text-amber-700">root_admin</span>;{' '}
+                    <span className="font-mono">schema</span> and <span className="font-mono">validate</span> are open to all tiers.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {BUILD_DOMAIN_FORM_PROMPT && (
+                  <button
+                    type="button"
+                    onClick={() => handleLaunchPromptInInspector(BUILD_DOMAIN_FORM_PROMPT)}
+                    className="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Open build-domain-form in Inspector</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolCategory('forms');
+                    setToolTierFilter('all');
+                    setToolSearch('');
+                  }}
+                  className="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-md whitespace-nowrap"
+                >
+                  Filter Table to Forms
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 bg-slate-50/40">
+              {DOMAIN_FORMS_TOOLS.map((tool) => (
+                <div
+                  key={tool.name}
+                  className="bg-white border border-slate-200 rounded-lg p-3 flex flex-col justify-between gap-2.5"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-slate-900 truncate">
+                        {tool.name}
+                      </span>
+                      <span
+                        className={`font-mono text-[11px] shrink-0 ${TIER_TEXT_CLASS[tool.minTier]}`}
+                      >
+                        {tool.minTier}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed line-clamp-2">
+                      {tool.summary}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                    <span
+                      className={`text-[11px] font-medium ${
+                        tool.mutates ? 'text-amber-700' : 'text-slate-500'
+                      }`}
+                    >
+                      {tool.mutates ? 'Write' : 'Read'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleLaunchToolInInspector(tool)}
+                      className="h-7 px-2.5 bg-slate-100 hover:bg-blue-600 text-slate-800 hover:text-white text-[11px] font-medium rounded inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>Open in Inspector</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
           <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="p-5 border-b border-slate-200 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1036,7 +1175,8 @@ export default function McpDocsPanel({
                       <th className="py-2.5 px-3 font-medium">Category</th>
                       <th className="py-2.5 px-3 font-medium">Min Tier</th>
                       <th className="py-2.5 px-3 font-medium">Access</th>
-                      <th className="py-2.5 px-5 font-medium">Summary</th>
+                      <th className="py-2.5 px-4 font-medium">Summary</th>
+                      <th className="py-2.5 px-5 font-medium text-right">Preset</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1077,12 +1217,25 @@ export default function McpDocsPanel({
                                 {tool.mutates ? 'Write' : 'Read'}
                               </span>
                             </td>
-                            <td className="py-2.5 px-5 text-slate-600 max-w-md">{tool.summary}</td>
+                            <td className="py-2.5 px-4 text-slate-600 max-w-md">{tool.summary}</td>
+                            <td className="py-2.5 px-5 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleLaunchToolInInspector(tool);
+                                }}
+                                className="h-7 px-2.5 bg-slate-100 hover:bg-blue-600 text-slate-800 hover:text-white text-[11px] font-medium rounded inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                              >
+                                <Play className="w-3 h-3" />
+                                <span>Open in Inspector</span>
+                              </button>
+                            </td>
                           </tr>
 
                           {isExpanded && (
                             <tr className="bg-slate-50/70">
-                              <td colSpan={5} className="p-5 border-t border-slate-100">
+                              <td colSpan={6} className="p-5 border-t border-slate-100">
                                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                                   <div className="lg:col-span-6 space-y-3">
                                     <div className="text-xs font-semibold text-slate-800">
@@ -1125,7 +1278,7 @@ export default function McpDocsPanel({
                                         className="h-8 px-3 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
                                       >
                                         <Play className="w-3.5 h-3.5" />
-                                        <span>Test in Live Inspector</span>
+                                        <span>Open in Inspector</span>
                                       </button>
                                       <button
                                         type="button"
@@ -1227,7 +1380,7 @@ export default function McpDocsPanel({
               <div className="divide-y divide-slate-100">
                 {PHP_MCP_PROMPTS.map((prompt) => (
                   <div key={prompt.name} className="p-4 flex items-start justify-between gap-4 text-xs">
-                    <div className="space-y-1">
+                    <div className="space-y-1.5 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono font-semibold text-slate-900">{prompt.name}</span>
                         <span className="text-slate-300" aria-hidden="true">·</span>
@@ -1235,21 +1388,27 @@ export default function McpDocsPanel({
                           {prompt.minTier}
                         </span>
                       </div>
-                      <p className="text-slate-600">{prompt.description}</p>
+                      <p className="text-slate-600 leading-relaxed">{prompt.description}</p>
+                      {prompt.arguments.length > 0 && (
+                        <div className="text-[11px] text-slate-500">
+                          Args:{' '}
+                          {prompt.arguments.map((arg, idx) => (
+                            <React.Fragment key={arg.name}>
+                              {idx > 0 && <span className="text-slate-300 mx-1">·</span>}
+                              <span className="font-mono text-slate-700">{arg.name}</span>
+                              {arg.required ? ' (required)' : ''}
+                            </React.Fragment>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <button
                       type="button"
-                      onClick={() =>
-                        onOpenInInspector({
-                          mode: 'direct-php',
-                          method: 'prompts/get',
-                          params: JSON.stringify({ name: prompt.name, arguments: {} }, null, 2),
-                          label: prompt.name,
-                        })
-                      }
-                      className="h-7 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-medium rounded whitespace-nowrap shrink-0"
+                      onClick={() => handleLaunchPromptInInspector(prompt)}
+                      className="h-7 px-2.5 bg-slate-100 hover:bg-blue-600 text-slate-800 hover:text-white text-[11px] font-medium rounded inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
                     >
-                      Inspect
+                      <Play className="w-3 h-3" />
+                      <span>Open in Inspector</span>
                     </button>
                   </div>
                 ))}
