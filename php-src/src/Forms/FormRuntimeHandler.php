@@ -607,7 +607,7 @@ final class FormRuntimeHandler
         curl_exec($ch);
         $err = curl_error($ch);
         $httpStatus = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        curl_close($ch);
+        unset($ch);
 
         $ok = $err === '' && $httpStatus >= 200 && $httpStatus < 300;
         return [

@@ -1523,7 +1523,7 @@ final class PhpMcpClient
 
         $raw = curl_exec($ch);
         $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
+        unset($ch);
 
         if (!is_string($raw) || $status >= 400) {
             throw new \\RuntimeException("PHP MCP HTTP error {$status}: " . (string) $raw);

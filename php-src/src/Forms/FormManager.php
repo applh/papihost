@@ -682,7 +682,7 @@ final class FormManager
 
         curl_exec($ch);
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        curl_close($ch);
+        unset($ch);
 
         if ($overflow || $status !== 200) {
             return null;

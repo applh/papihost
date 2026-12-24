@@ -1175,7 +1175,7 @@ final class Deployer
                 $execOk = curl_exec($ch);
                 $statusCode = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
                 $curlErr = curl_error($ch);
-                curl_close($ch);
+                unset($ch);
                 fclose($fp);
 
                 if ($sizeExceeded) {
@@ -1319,7 +1319,7 @@ final class Deployer
                 if ($res === false) {
                     $errorMsg = curl_error($ch) ?: 'Health check request failed.';
                 }
-                curl_close($ch);
+                unset($ch);
             } else {
                 $context = stream_context_create([
                     'http' => [

@@ -1462,7 +1462,7 @@ final class DomainZipService
         $curlErrno = curl_errno($ch);
         $curlError = curl_error($ch);
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        curl_close($ch);
+        unset($ch);
         @fclose($fp);
 
         if ($overflowed) {

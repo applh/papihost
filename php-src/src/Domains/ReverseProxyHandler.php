@@ -375,7 +375,7 @@ final class ReverseProxyHandler
         $errno = curl_errno($ch);
         $errMsg = curl_error($ch);
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        curl_close($ch);
+        unset($ch);
 
         if ($exceededLimit) {
             throw new \RuntimeException(
