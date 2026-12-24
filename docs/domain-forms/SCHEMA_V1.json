@@ -1,0 +1,313 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://papihost.dev/schemas/domain-form-v1.json",
+  "title": "PapiHost Domain Form Specification v1.0",
+  "description": "Declarative form specification for PapiHost zip_site, proxy, and single_html domains. Separates public UI/validation schema from private backend processing rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "public", "private"],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "description": "Lowercase form identifier matching .papihost/forms/<id>.json and <papihost-form id=\"<id>\">."
+    },
+    "public": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "fields"],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "submit_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "default": "Submit"
+        },
+        "ui": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "layout": {
+              "type": "string",
+              "enum": ["stacked", "two_column"],
+              "default": "stacked"
+            },
+            "theme": {
+              "type": "string",
+              "enum": ["inherit", "light", "dark"],
+              "default": "inherit"
+            },
+            "accent_color": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$",
+              "default": "#2563eb"
+            }
+          }
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 40,
+          "items": {
+            "$ref": "#/$defs/field"
+          }
+        }
+      }
+    },
+    "private": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actions"],
+      "properties": {
+        "rate_limit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_requests": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 120,
+              "default": 5
+            },
+            "window_sec": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 86400,
+              "default": 300
+            }
+          }
+        },
+        "anti_spam": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "honeypot": {
+              "type": "boolean",
+              "default": true
+            },
+            "require_token": {
+              "type": "boolean",
+              "default": true
+            },
+            "min_submit_sec": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 30,
+              "default": 2
+            }
+          }
+        },
+        "actions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "oneOf": [
+              { "$ref": "#/$defs/actionSaveDb" },
+              { "$ref": "#/$defs/actionSendEmail" },
+              { "$ref": "#/$defs/actionWebhook" }
+            ]
+          }
+        },
+        "response": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": ["json", "redirect"],
+              "default": "json"
+            },
+            "success_message": {
+              "type": "string",
+              "maxLength": 400,
+              "default": "Thank you! Your submission has been received."
+            },
+            "success_redirect": {
+              "type": "string",
+              "pattern": "^(|/[a-zA-Z0-9._~/?#&=%-]{0,255})$",
+              "description": "Optional relative same-origin redirect path (must start with single /)."
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "op"],
+      "properties": {
+        "field": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        },
+        "op": {
+          "type": "string",
+          "enum": ["eq", "neq", "in", "not_empty", "empty"]
+        },
+        "value": {
+          "oneOf": [
+            { "type": "string", "maxLength": 200 },
+            { "type": "number" },
+            { "type": "boolean" },
+            {
+              "type": "array",
+              "maxItems": 20,
+              "items": { "type": "string", "maxLength": 120 }
+            }
+          ]
+        }
+      }
+    },
+    "option": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "label"],
+      "properties": {
+        "value": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 160 }
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "label"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["text", "email", "textarea", "number", "tel", "url", "select", "radio", "checkbox", "date", "hidden"]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "placeholder": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "help_text": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "default_value": {
+          "oneOf": [
+            { "type": "string", "maxLength": 500 },
+            { "type": "number" },
+            { "type": "boolean" }
+          ]
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "min_length": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 20
+        },
+        "pattern": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "width": {
+          "type": "string",
+          "enum": ["full", "half"],
+          "default": "full"
+        },
+        "options": {
+          "type": "array",
+          "maxItems": 50,
+          "items": { "$ref": "#/$defs/option" }
+        },
+        "visible_when": {
+          "$ref": "#/$defs/condition"
+        }
+      }
+    },
+    "actionSaveDb": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "save_db" },
+        "collection": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        }
+      }
+    },
+    "actionSendEmail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "to_alias"],
+      "properties": {
+        "type": { "const": "send_email" },
+        "to_alias": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+          "description": "Alias resolved exclusively against config['forms']['email_aliases'] on the PHP host."
+        },
+        "subject_template": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "reply_to_field": {
+          "type": "string",
+          "pattern": "^(|[a-z][a-z0-9_]{0,63})$"
+        }
+      }
+    },
+    "actionWebhook": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "webhook_alias"],
+      "properties": {
+        "type": { "const": "webhook" },
+        "webhook_alias": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+          "description": "Alias resolved exclusively against config['forms']['webhook_aliases'] on the PHP host."
+        },
+        "include_meta": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    }
+  }
+}

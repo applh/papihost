@@ -72,6 +72,15 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'domains.zip.inspect',
   'domains.zip.publish',
   'domains.zip.docroot',
+  'domains.forms.schema',
+  'domains.forms.capabilities',
+  'domains.forms.validate',
+  'domains.forms.list',
+  'domains.forms.get',
+  'domains.forms.upsert',
+  'domains.forms.delete',
+  'domains.forms.sync',
+  'domains.forms.submissions',
 ]);
 
 const WRITE_ACTIONS = new Set([
@@ -105,6 +114,9 @@ const WRITE_ACTIONS = new Set([
   'domains.zip.fetch_url',
   'domains.zip.publish',
   'domains.zip.docroot',
+  'domains.forms.upsert',
+  'domains.forms.delete',
+  'domains.forms.sync',
 ]);
 
 export interface PhpAgentResponse {

@@ -2,6 +2,7 @@ export type NavSection =
   | 'overview'
   | 'hosts'
   | 'domains'
+  | 'forms'
   | 'files'
   | 'database'
   | 'emails'

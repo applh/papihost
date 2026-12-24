@@ -8,6 +8,8 @@ use PapiHost\Cache\CacheSecurityException;
 use PapiHost\Cache\DomainRegistry;
 use PapiHost\Cache\PublicPageCache;
 use PapiHost\Cache\SafePath;
+use PapiHost\Forms\FormManager;
+use PapiHost\Forms\FormStore;
 use PapiHost\Security;
 
 /**
@@ -607,6 +609,9 @@ final class DomainManager
         $out['html_present'] = false;
         $out['zip_present'] = $this->hasZipFile($saved->host);
 
+        $zipForms = (new FormManager($this->security, $this->config, $this))
+            ->inspectZipForms($this->resolveZipFilePath($saved->host));
+
         return [
             'created' => $existing === null,
             'domain' => $out,
@@ -619,6 +624,8 @@ final class DomainManager
             'zip_spa_fallback' => $zipSpaFallback,
             'has_index_html' => $published['has_index_html'],
             'warnings' => $published['warnings'],
+            'discovered_forms' => $zipForms['valid_forms'],
+            'invalid_forms' => $zipForms['invalid_forms'],
             'purged_cache_files' => $purgedFiles,
             'compiled_hosts' => $compiledCount,
         ];
@@ -709,6 +716,7 @@ final class DomainManager
         $deleted = $this->store->delete($host);
         $this->deleteHtmlFile($host);
         $this->zipService->deleteSiteZip($host);
+        (new FormStore($this->domainsStorageDir, $this->cacheConfig->sqliteJournalMode))->deleteDomainForms($host);
 
         $hostsToPurge = array_values(array_unique(array_merge([$host], $existing->aliases)));
         $purgedFiles = $this->purgeHostsCache($hostsToPurge);

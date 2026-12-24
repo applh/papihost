@@ -273,6 +273,16 @@ return [
     'seo' => [
         'allow_bots' => ${options.seoIndexing ? 'true' : 'false'},
     ],
+    'forms' => [
+        'enabled' => true,
+        'builder_enabled' => true,
+        'builder_path' => '/forms-builder',
+        'email_aliases' => [
+            'sales' => getenv('CONTACT_TO_EMAIL') ?: (getenv('MAIL_TO') ?: '${fallbackTo}'),
+            'support' => getenv('CONTACT_TO_EMAIL') ?: (getenv('MAIL_TO') ?: '${fallbackTo}'),
+        ],
+        'webhook_aliases' => [],
+    ],
 ];
 `;
 }

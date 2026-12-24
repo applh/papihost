@@ -57,6 +57,9 @@ final class McpServer
         'domains.zip.fetch_url',
         'domains.zip.publish',
         'domains.zip.docroot',
+        'domains.forms.upsert',
+        'domains.forms.delete',
+        'domains.forms.sync',
     ];
 
     /** @var string[] */
@@ -76,6 +79,13 @@ final class McpServer
         'papihost_domains_zip_inspect',
         'papihost_domains_zip_publish',
         'papihost_domains_zip_set_docroot',
+        'papihost_forms_capabilities',
+        'papihost_forms_list',
+        'papihost_forms_get',
+        'papihost_forms_upsert',
+        'papihost_forms_delete',
+        'papihost_forms_sync',
+        'papihost_forms_submissions',
     ];
 
     /** @var string[] */
@@ -93,6 +103,8 @@ final class McpServer
         'papihost_workspace_vfs_delete',
         'papihost_workspace_vfs_export',
         'papihost_workspace_vfs_import',
+        'papihost_forms_schema',
+        'papihost_forms_validate',
     ];
 
     public function handleHttpRequest(): never
@@ -781,6 +793,31 @@ final class McpServer
             ];
         }
 
+        if ($name === 'build-domain-form') {
+            $host = is_string($args['host'] ?? null) && $args['host'] !== '' ? $args['host'] : '<domain-host>';
+            $purpose = is_string($args['purpose'] ?? null) && $args['purpose'] !== '' ? $args['purpose'] : 'contact form';
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => [
+                    'description' => 'Generate, validate, and attach a standard PapiHost v1.0 JSON form for a zip_site or proxy domain.',
+                    'messages' => [
+                        [
+                            'role' => 'user',
+                            'content' => [
+                                'type' => 'text',
+                                'text' => sprintf(
+                                    'Call papihost_forms_schema and papihost_forms_capabilities to discover allowed field types and email/webhook aliases. Design a schema_version "1.0" JSON for a %s on "%s" using alias-only actions, verify it with papihost_forms_validate, and attach it with papihost_forms_upsert (or place it at .papihost/forms/<id>.json inside the site ZIP). Return the <papihost-form id="..."> embed snippet.',
+                                    $purpose,
+                                    $host
+                                ),
+                            ],
+                        ],
+                    ],
+                ],
+            ];
+        }
+
         return [
             'jsonrpc' => '2.0',
             'id' => $id,
@@ -1004,6 +1041,21 @@ final class McpServer
             'papihost_domains_zip_inspect' => ['action' => 'domains.zip.inspect', 'payload' => $args],
             'papihost_domains_zip_publish' => ['action' => 'domains.zip.publish', 'payload' => $args],
             'papihost_domains_zip_set_docroot' => ['action' => 'domains.zip.docroot', 'payload' => $args],
+            'papihost_forms_schema' => ['action' => 'domains.forms.schema', 'payload' => []],
+            'papihost_forms_capabilities' => ['action' => 'domains.forms.capabilities', 'payload' => []],
+            'papihost_forms_validate' => ['action' => 'domains.forms.validate', 'payload' => $args],
+            'papihost_forms_list' => ['action' => 'domains.forms.list', 'payload' => ['host' => (string) ($args['host'] ?? '')]],
+            'papihost_forms_get' => [
+                'action' => 'domains.forms.get',
+                'payload' => [
+                    'host' => (string) ($args['host'] ?? ''),
+                    'form_id' => (string) ($args['form_id'] ?? ''),
+                ],
+            ],
+            'papihost_forms_upsert' => ['action' => 'domains.forms.upsert', 'payload' => $args],
+            'papihost_forms_delete' => ['action' => 'domains.forms.delete', 'payload' => $args],
+            'papihost_forms_sync' => ['action' => 'domains.forms.sync', 'payload' => $args],
+            'papihost_forms_submissions' => ['action' => 'domains.forms.submissions', 'payload' => $args],
             default => null,
         };
     }
@@ -1057,12 +1109,20 @@ final class McpServer
                     ['name' => 'member_id', 'description' => 'Member ID or slug', 'required' => false],
                 ],
             ],
+            [
+                'name' => 'build-domain-form',
+                'description' => 'Design, validate, and attach a PapiHost v1.0 JSON form for a zip_site or proxy domain.',
+                'arguments' => [
+                    ['name' => 'host', 'description' => 'Managed domain hostname', 'required' => false],
+                    ['name' => 'purpose', 'description' => 'Form purpose (e.g. contact, waitlist, quote)', 'required' => false],
+                ],
+            ],
         ];
 
         if (($context['tier'] ?? 'member') === 'member') {
             return array_values(array_filter(
                 $prompts,
-                static fn(array $p): bool => $p['name'] === 'inspect-member-workspace'
+                static fn(array $p): bool => in_array($p['name'], ['inspect-member-workspace', 'build-domain-form'], true)
             ));
         }
 
@@ -1394,6 +1454,39 @@ final class McpServer
                 'zip_docroot' => ['type' => 'string', 'description' => 'New relative folder inside site.zip to serve as document root (empty string for archive root).'],
                 'zip_spa_fallback' => ['type' => 'boolean', 'description' => 'Optional SPA fallback toggle update.'],
             ], ['host', 'zip_docroot']),
+            $this->toolDef('papihost_forms_schema', 'Return the PapiHost Domain Form JSON Schema v1.0 metadata, supported field types, operators, action types, ZIP/proxy file path conventions, and a starter template.'),
+            $this->toolDef('papihost_forms_capabilities', '[root_admin only] Inspect configured email_aliases, webhook_aliases, rate-limit caps, and Form Builder mount path on this PHP host (never exposes raw recipient addresses or secrets).'),
+            $this->toolDef('papihost_forms_validate', 'Validate a candidate PapiHost Domain Form JSON v1.0 specification and return normalized JSON, stripped public projection, or detailed schema errors.', [
+                'spec' => ['type' => 'object', 'description' => 'Form JSON object to validate (provide either spec or spec_json).'],
+                'spec_json' => ['type' => 'string', 'description' => 'Raw JSON string to validate.'],
+            ]),
+            $this->toolDef('papihost_forms_list', '[root_admin only] List all active forms for a managed domain across admin overrides, .papihost/forms/*.json inside site.zip, and synced proxy forms, including submission counts.', [
+                'host' => ['type' => 'string', 'description' => 'Managed domain hostname.'],
+            ], ['host']),
+            $this->toolDef('papihost_forms_get', '[root_admin only] Fetch a single domain form definition, its resolution source, public projection, and <papihost-form> HTML embed snippet.', [
+                'host' => ['type' => 'string', 'description' => 'Managed domain hostname.'],
+                'form_id' => ['type' => 'string', 'description' => 'Form slug identifier (e.g. contact).'],
+            ], ['host', 'form_id']),
+            $this->toolDef('papihost_forms_upsert', '[root_admin only] Validate and atomically attach or override a Domain Form JSON specification on a managed domain (zip_site, proxy, or single_html) and purge stale public cache.', [
+                'host' => ['type' => 'string', 'description' => 'Managed domain hostname.'],
+                'spec' => ['type' => 'object', 'description' => 'Validated Domain Form JSON v1.0 object.'],
+                'spec_json' => ['type' => 'string', 'description' => 'Alternative raw JSON string.'],
+            ], ['host']),
+            $this->toolDef('papihost_forms_delete', '[root_admin only] Delete a stored form override (and optionally synced proxy form cache) from a managed domain.', [
+                'host' => ['type' => 'string', 'description' => 'Managed domain hostname.'],
+                'form_id' => ['type' => 'string', 'description' => 'Form slug identifier to remove.'],
+                'include_synced' => ['type' => 'boolean', 'description' => 'Also remove synced proxy form cache (default false).'],
+            ], ['host', 'form_id']),
+            $this->toolDef('papihost_forms_sync', '[root_admin only] Discover and validate .papihost/forms/*.json from site.zip (for zip_site) or fetch safely via ProxySecurityGuard from the upstream origin (for proxy domains).', [
+                'host' => ['type' => 'string', 'description' => 'Managed domain hostname.'],
+                'form_ids' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Optional explicit form IDs to sync from a proxy origin if /.papihost/forms/index.json is absent.'],
+            ], ['host']),
+            $this->toolDef('papihost_forms_submissions', '[root_admin only] Read paginated form submissions stored in a domain\'s isolated per-domain SQLite database (storage/domains/<host>/forms.sqlite).', [
+                'host' => ['type' => 'string', 'description' => 'Managed domain hostname.'],
+                'form_id' => ['type' => 'string', 'description' => 'Optional form_id filter.'],
+                'limit' => ['type' => 'integer', 'description' => 'Maximum submissions to return (1-200, default 50).'],
+                'offset' => ['type' => 'integer', 'description' => 'Pagination offset (default 0).'],
+            ], ['host']),
         ];
     }
 

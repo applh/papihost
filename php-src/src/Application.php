@@ -443,6 +443,51 @@ final class Application
                 array_key_exists('zip_spa_fallback', $body) ? (bool) $body['zip_spa_fallback'] : null
             ),
 
+            // --- Domain Forms (JSON Schema v1, ZIP/Proxy Sync, Overrides & Submissions) ---
+            'domains.forms.schema' => Forms\FormSchemaValidator::getSchemaMetadata(),
+
+            'domains.forms.capabilities' => (new Forms\FormManager($security, $config))->getCapabilities(),
+
+            'domains.forms.validate' => Forms\FormSchemaValidator::validate(
+                is_array($body['spec'] ?? null)
+                    ? $body['spec']
+                    : (string) ($body['spec_json'] ?? $body['json'] ?? '')
+            ),
+
+            'domains.forms.list' => (new Forms\FormManager($security, $config))->listDomainForms(
+                (string) ($body['host'] ?? $_GET['host'] ?? '')
+            ),
+
+            'domains.forms.get' => (new Forms\FormManager($security, $config))->getDomainForm(
+                (string) ($body['host'] ?? $_GET['host'] ?? ''),
+                (string) ($body['form_id'] ?? $_GET['form_id'] ?? '')
+            ),
+
+            'domains.forms.upsert' => (new Forms\FormManager($security, $config))->upsertDomainForm(
+                (string) ($body['host'] ?? ''),
+                is_array($body['spec'] ?? null)
+                    ? $body['spec']
+                    : (string) ($body['spec_json'] ?? $body['json'] ?? '')
+            ),
+
+            'domains.forms.delete' => (new Forms\FormManager($security, $config))->deleteDomainForm(
+                (string) ($body['host'] ?? ''),
+                (string) ($body['form_id'] ?? ''),
+                (bool) ($body['include_synced'] ?? false)
+            ),
+
+            'domains.forms.sync' => (new Forms\FormManager($security, $config))->syncDomainForms(
+                (string) ($body['host'] ?? ''),
+                is_array($body['form_ids'] ?? null) ? array_values(array_map('strval', $body['form_ids'])) : []
+            ),
+
+            'domains.forms.submissions' => (new Forms\FormManager($security, $config))->listSubmissions(
+                (string) ($body['host'] ?? $_GET['host'] ?? ''),
+                (string) ($body['form_id'] ?? $_GET['form_id'] ?? ''),
+                (int) ($body['limit'] ?? $_GET['limit'] ?? 50),
+                (int) ($body['offset'] ?? $_GET['offset'] ?? 0)
+            ),
+
             default => throw new \InvalidArgumentException('Unknown API action: ' . $action),
         };
     }

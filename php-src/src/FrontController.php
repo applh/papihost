@@ -20,6 +20,8 @@ use PapiHost\Cache\ZipCacheExtractor;
 use PapiHost\Domains\ReverseProxyHandler;
 use PapiHost\Domains\SingleHtmlHandler;
 use PapiHost\Domains\ZipSiteHandler;
+use PapiHost\Forms\FormBuilderPage;
+use PapiHost\Forms\FormRuntimeHandler;
 
 /**
  * Single front controller for all public HTTP requests routed through public/index.php.
@@ -106,7 +108,15 @@ final class FrontController
             $this->handleWorkspaceFile((string) $route['member_id'], (string) $route['entry_path'], $srv);
         }
 
-        // 3. Stage-1 multi-domain front-site handler (canonical 301, single_html, proxy, zip_site, or static public_root)
+        // 2b. Standalone zero-dependency PHP Form Builder Webapp on management_hosts (/forms-builder)
+        if ($isManagement && $route['type'] === 'forms_builder') {
+            $formsCfg = is_array($config['forms'] ?? null) ? $config['forms'] : [];
+            if (($formsCfg['builder_enabled'] ?? true) !== false) {
+                (new FormBuilderPage($config ?? []))->render();
+            }
+        }
+
+        // 3. Stage-1 multi-domain front-site handler (canonical 301, /_forms/*, single_html, proxy, zip_site, or static public_root)
         $this->tryHandleFrontSite($rawUriPath, $srv);
 
         // 4. Default LandingPage (management hosts) / 404 fallback
@@ -256,6 +266,10 @@ final class FrontController
                 'member_id' => $workspaceMatch['member_id'],
                 'entry_path' => $workspaceMatch['entry_path'],
             ];
+        }
+
+        if ($explicitRoute === 'forms-builder' || $path === '/forms-builder') {
+            return ['type' => 'forms_builder'];
         }
 
         return [
@@ -563,6 +577,27 @@ final class FrontController
                 'sendBody' => false,
                 'file_path' => '',
                 'body' => null,
+                'cache_uri' => $rawUriPath,
+                'cached_path' => null,
+            ];
+        }
+
+        // Domain Forms public runtime routes (/_forms/runtime.js, /_forms/token, /_forms/<id>.json, POST /_forms/<id>/submit)
+        if (str_starts_with($rawUriPath, '/_forms/')) {
+            $formsHandler = new FormRuntimeHandler($config);
+            $formPlan = $formsHandler->prepareResponse(
+                $domainConfig,
+                $requestHost,
+                $rawUriPath,
+                $srv,
+                $this->queryOverride ?? $_GET
+            );
+            return [
+                'status' => $formPlan['status'],
+                'headers' => $formPlan['headers'],
+                'sendBody' => $formPlan['sendBody'],
+                'file_path' => '',
+                'body' => $formPlan['body'],
                 'cache_uri' => $rawUriPath,
                 'cached_path' => null,
             ];

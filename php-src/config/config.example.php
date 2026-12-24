@@ -180,6 +180,26 @@ return [
         'allowed_zip_hosts' => [],
     ],
 
+    // Domain Forms Engine (JSON-defined forms for zip_site, proxy, and single_html domains)
+    // Form JSON files reference only alias keys here — never raw email addresses, webhook URLs, or secrets.
+    'forms' => [
+        'enabled' => true,
+        'builder_enabled' => true,
+        'builder_path' => '/forms-builder',
+        'email_aliases' => [
+            'default' => getenv('CONTACT_TO_EMAIL') ?: (getenv('MAIL_TO') ?: 'contact@applh.com'),
+            'support' => getenv('CONTACT_TO_EMAIL') ?: (getenv('MAIL_TO') ?: 'contact@applh.com'),
+            'sales' => getenv('CONTACT_TO_EMAIL') ?: (getenv('MAIL_TO') ?: 'contact@applh.com'),
+        ],
+        'webhook_aliases' => [
+            // 'crm_leads' => [
+            //     'url' => 'https://hooks.example.com/leads',
+            //     'secret' => getenv('FORMS_WEBHOOK_SECRET') ?: '',
+            //     'headers' => ['Authorization' => 'Bearer REPLACE_WITH_ENV_SECRET'],
+            // ],
+        ],
+    ],
+
     // Static multi-domain front-site registry (merged with dynamic domains.sqlite into config/domains.cache.php)
     'domains' => [
         // 'example.com' => [

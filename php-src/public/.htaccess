@@ -39,7 +39,7 @@
   RewriteCond %{REQUEST_URI} !\.\.
   RewriteCond %{REQUEST_URI} !/\.
   RewriteCond %{REQUEST_URI} !\.(?:php[0-9]?|phtml|phar|pht|phps|cgi|pl|py|sh|inc|ini)(?:\.|$) [NC]
-  RewriteCond %{REQUEST_URI} !^/(?:mcp|api(?:/|$)|workspace(?:/|$)|cache(?:/|$)|robots\.txt$|sitemap\.xml$|index\.php$) [NC]
+  RewriteCond %{REQUEST_URI} !^/(?:mcp|api(?:/|$)|workspace(?:/|$)|cache(?:/|$)|_forms(?:/|$)|forms-builder(?:/|$)|robots\.txt$|sitemap\.xml$|index\.php$) [NC]
   RewriteCond %{REQUEST_URI} \.(?:css|js|mjs|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|map|json|txt|xml)$ [NC]
   RewriteCond %{DOCUMENT_ROOT}/cache/public/%{HTTP_HOST}%{REQUEST_URI} -f
   RewriteRule ^(.+)$ cache/public/%{HTTP_HOST}/$1 [L]
@@ -68,7 +68,7 @@
   RewriteCond %{REQUEST_URI} !\.\.
   RewriteCond %{REQUEST_URI} !/\.
   RewriteCond %{REQUEST_URI} !\.(?:php[0-9]?|phtml|phar|pht|phps|cgi|pl|py|sh|inc|ini)(?:\.|$) [NC]
-  RewriteCond %{REQUEST_URI} !^/(?:mcp|api(?:/|$)|workspace(?:/|$)|cache(?:/|$)|robots\.txt$|sitemap\.xml$|index\.php$) [NC]
+  RewriteCond %{REQUEST_URI} !^/(?:mcp|api(?:/|$)|workspace(?:/|$)|cache(?:/|$)|_forms(?:/|$)|forms-builder(?:/|$)|robots\.txt$|sitemap\.xml$|index\.php$) [NC]
   RewriteCond %{DOCUMENT_ROOT}/cache/public/%{HTTP_HOST}%{REQUEST_URI} -f
   RewriteRule ^(.+)$ cache/public/%{HTTP_HOST}/$1 [L]
 
@@ -84,7 +84,7 @@
   RewriteCond %{REQUEST_URI} !\.\.
   RewriteCond %{REQUEST_URI} !/\.
   RewriteCond %{REQUEST_URI} !\.(?:php[0-9]?|phtml|phar|pht|phps|cgi|pl|py|sh|inc|ini)(?:\.|$) [NC]
-  RewriteCond %{REQUEST_URI} !^/(?:mcp|api(?:/|$)|workspace(?:/|$)|cache(?:/|$)|robots\.txt$|sitemap\.xml$|index\.php$) [NC]
+  RewriteCond %{REQUEST_URI} !^/(?:mcp|api(?:/|$)|workspace(?:/|$)|cache(?:/|$)|_forms(?:/|$)|forms-builder(?:/|$)|robots\.txt$|sitemap\.xml$|index\.php$) [NC]
   RewriteCond %{DOCUMENT_ROOT}/cache/public/%{HTTP_HOST}/$1/index.html -f
   RewriteRule ^(.+?)/?$ cache/public/%{HTTP_HOST}/$1/index.html [L]
 
