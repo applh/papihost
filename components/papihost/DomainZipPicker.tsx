@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   Download,
+  FileJson,
   Folder,
   FolderArchive,
   FolderOpen,
@@ -15,8 +16,10 @@ import {
   Globe,
   RefreshCw,
   Search,
+  Sparkles,
   Upload,
 } from 'lucide-react';
+import SampleSiteGallery from '../forms/SampleSiteGallery';
 import {
   buildZipFolderTree,
   DEFAULT_MAX_ZIP_BYTES,
@@ -119,8 +122,10 @@ export default function DomainZipPicker({
         ? 'url'
         : 'upload';
 
-  const [sourceTab, setSourceTab] = useState<ZipSourceType>(initialTab);
+  const [sourceTab, setSourceTab] = useState<ZipSourceType | 'samples'>(initialTab);
   const [showReplaceSource, setShowReplaceSource] = useState<boolean>(!hasExistingLiveZip);
+  const [hostEmailAliases, setHostEmailAliases] = useState<string[]>([]);
+  const [capabilitiesLoaded, setCapabilitiesLoaded] = useState<boolean>(false);
 
   // Remote URL fields
   const [githubUrl, setGithubUrl] = useState<string>(
@@ -148,6 +153,34 @@ export default function DomainZipPicker({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const inspectedLiveHostRef = useRef<string | null>(null);
+  const loadedCapabilitiesHostRef = useRef<string | null>(null);
+
+  const activeHostId = activeHost?.id ?? '';
+  const isSamplesTab = sourceTab === 'samples';
+  useEffect(() => {
+    if (!isSamplesTab || !activeHostId) return;
+    if (loadedCapabilitiesHostRef.current === activeHostId) return;
+    loadedCapabilitiesHostRef.current = activeHostId;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await proxyCall('domains.forms.capabilities', {});
+        if (cancelled) return;
+        const data = res?.data as { email_aliases?: unknown } | undefined;
+        if (res?.ok && Array.isArray(data?.email_aliases)) {
+          setHostEmailAliases(data.email_aliases.map((a) => String(a)).filter(Boolean));
+          setCapabilitiesLoaded(true);
+        }
+      } catch {
+        // Fallback to default save_db without blocking sample staging
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeHostId, isSamplesTab, proxyCall]);
 
   const blockedHosts = useMemo(() => {
     const primary = normalizeHostname(primaryHost);
@@ -265,6 +298,8 @@ export default function DomainZipPicker({
           skipped_executables_count: localTree.skipped_executables_count,
           skipped_dotfiles_count: localTree.skipped_dotfiles_count,
           skipped_macos_count: localTree.skipped_macos_count,
+          detected_forms: localTree.detected_forms,
+          detected_forms_count: localTree.detected_forms_count,
           source_type: 'upload',
           source_url: null,
           zip_size_bytes: file.size,
@@ -648,10 +683,11 @@ export default function DomainZipPicker({
               </p>
             </div>
 
-            <div className="inline-flex border border-slate-300 rounded-lg overflow-hidden bg-white">
+            <div className="inline-flex flex-wrap border border-slate-300 rounded-lg overflow-hidden bg-white">
               {(
                 [
                   { id: 'upload', label: 'Upload .zip', icon: Upload },
+                  { id: 'samples', label: 'Starter Samples', icon: Sparkles },
                   { id: 'github', label: 'GitHub Repo', icon: GitBranch },
                   { id: 'url', label: 'Direct ZIP URL', icon: Globe },
                 ] as const
@@ -740,7 +776,21 @@ export default function DomainZipPicker({
             </div>
           )}
 
-          {/* Tab 2: GitHub Repository URL */}
+          {/* Tab 2: Starter Sample Sites with Embedded Forms */}
+          {sourceTab === 'samples' && (
+            <SampleSiteGallery
+              compact
+              emailAliases={hostEmailAliases}
+              capabilitiesLoaded={capabilitiesLoaded}
+              busy={Boolean(busyMessage)}
+              onStageSampleFile={async (file, sample) => {
+                onSpaFallbackChange(sample.recommendedSpaFallback);
+                await handleLocalFile(file);
+              }}
+            />
+          )}
+
+          {/* Tab 3: GitHub Repository URL */}
           {sourceTab === 'github' && (
             <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
@@ -969,6 +1019,61 @@ export default function DomainZipPicker({
               <li key={w}>{w}</li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {/* Detected PapiHost Forms (.papihost/forms/*.json) */}
+      {inspection && (inspection.detected_forms?.length ?? 0) > 0 && (
+        <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg px-3.5 py-2.5 text-xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-emerald-950 inline-flex items-center gap-1.5">
+              <FileJson className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>
+                Detected PapiHost Forms ({inspection.detected_forms!.length})
+              </span>
+            </div>
+            <span className="text-[11px] font-mono text-emerald-800">
+              .papihost/forms/*.json · Private backend config stays outside public/
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {inspection.detected_forms!.map((form) => (
+              <div
+                key={form.path}
+                className="bg-white border border-emerald-200/80 rounded-md px-2.5 py-2 flex flex-col gap-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-semibold text-slate-900 truncate">
+                    {form.id}
+                  </span>
+                  {form.valid === false ? (
+                    <span className="text-[10px] font-medium text-rose-700 shrink-0">
+                      Schema error
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-medium text-emerald-700 shrink-0">
+                      {form.valid === true ? 'Valid v1.0' : 'Ready'}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-600 truncate">
+                  {form.title && form.title !== form.id ? form.title : form.path}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-mono text-slate-500">
+                  <span>{form.docroot ? `/${form.docroot}` : '/ (root)'}</span>
+                  {form.actions && form.actions.length > 0 && (
+                    <>
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span>{form.actions.join(', ')}</span>
+                    </>
+                  )}
+                </div>
+                {form.errors && form.errors.length > 0 && (
+                  <p className="text-[11px] text-rose-700">{form.errors[0]}</p>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

@@ -51,6 +51,17 @@ export interface ZipTreeEntryInput {
   size?: number;
 }
 
+export interface ZipDetectedForm {
+  id: string;
+  path: string;
+  docroot: string;
+  valid?: boolean;
+  title?: string;
+  fields_count?: number;
+  actions?: string[];
+  errors?: string[];
+}
+
 export interface ZipFolderTreeSummary {
   ok: boolean;
   errors: string[];
@@ -66,6 +77,8 @@ export interface ZipFolderTreeSummary {
   skipped_executables_count: number;
   skipped_dotfiles_count: number;
   skipped_macos_count: number;
+  detected_forms: ZipDetectedForm[];
+  detected_forms_count: number;
 }
 
 export interface ParsedRemoteZipUrl {
@@ -597,6 +610,35 @@ function isExecutableOrForbiddenZipFilename(fileName: string): boolean {
   return false;
 }
 
+const PAPIHOST_FORM_FILE_REGEX = /^([a-z0-9][a-z0-9_-]{0,63})\.json$/;
+
+function isPapiHostFormsDirSegments(segments: string[]): boolean {
+  const count = segments.length;
+  if (count === 0) return false;
+  if (segments[count - 1] === '.papihost') {
+    return !segments.slice(0, -1).some((s) => s.startsWith('.'));
+  }
+  if (count >= 2 && segments[count - 2] === '.papihost' && segments[count - 1] === 'forms') {
+    return !segments.slice(0, -2).some((s) => s.startsWith('.'));
+  }
+  return false;
+}
+
+function matchPapiHostFormEntry(segments: string[]): { id: string; docroot: string } | null {
+  const count = segments.length;
+  if (count < 3) return null;
+  if (segments[count - 3] !== '.papihost' || segments[count - 2] !== 'forms') return null;
+  const prefix = segments.slice(0, -3);
+  if (prefix.some((s) => s.startsWith('.'))) return null;
+  const leaf = segments[count - 1] ?? '';
+  const match = PAPIHOST_FORM_FILE_REGEX.exec(leaf);
+  if (!match) return null;
+  return {
+    id: match[1],
+    docroot: prefix.join('/'),
+  };
+}
+
 function preferredDocrootRank(folderPath: string): number {
   if (folderPath === '') return 0;
   const parts = folderPath.split('/');
@@ -661,6 +703,7 @@ export function buildZipFolderTree(
 
   const topLevelDirs = new Set<string>();
   const skippedExecutables: string[] = [];
+  const detectedForms: ZipDetectedForm[] = [];
   let skippedDotfilesCount = 0;
   let skippedMacosCount = 0;
   let servableFiles = 0;
@@ -700,13 +743,29 @@ export function buildZipFolderTree(
       continue;
     }
 
-    if (segments.some((s) => s.startsWith('.'))) {
+    if (isDir && isPapiHostFormsDirSegments(segments)) {
+      continue;
+    }
+
+    if (!isDir) {
       const leaf = segments[segments.length - 1] ?? '';
-      if (!isDir && isExecutableOrForbiddenZipFilename(leaf)) {
+      if (isExecutableOrForbiddenZipFilename(leaf)) {
         skippedExecutables.push(trimmed);
-      } else {
-        skippedDotfilesCount++;
+        continue;
       }
+      const formMatch = matchPapiHostFormEntry(segments);
+      if (formMatch) {
+        detectedForms.push({
+          id: formMatch.id,
+          path: trimmed,
+          docroot: formMatch.docroot,
+        });
+        continue;
+      }
+    }
+
+    if (segments.some((s) => s.startsWith('.'))) {
+      skippedDotfilesCount++;
       continue;
     }
 
@@ -836,6 +895,11 @@ export function buildZipFolderTree(
     warnings.push('No servable static files were found in this archive.');
   }
 
+  detectedForms.sort((a, b) => {
+    const docCmp = a.docroot.localeCompare(b.docroot);
+    return docCmp !== 0 ? docCmp : a.id.localeCompare(b.id);
+  });
+
   return {
     ok: errors.length === 0,
     errors,
@@ -851,6 +915,8 @@ export function buildZipFolderTree(
     skipped_executables_count: skippedExecutables.length,
     skipped_dotfiles_count: skippedDotfilesCount,
     skipped_macos_count: skippedMacosCount,
+    detected_forms: detectedForms,
+    detected_forms_count: detectedForms.length,
   };
 }
 

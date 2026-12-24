@@ -250,6 +250,17 @@ export interface ZipFolderEntry {
   sample_files: string[];
 }
 
+export interface ZipDetectedFormInfo {
+  id: string;
+  path: string;
+  docroot: string;
+  valid?: boolean;
+  title?: string;
+  fields_count?: number;
+  actions?: string[];
+  errors?: string[];
+}
+
 export interface ZipInspectResult {
   total_entries: number;
   servable_files: number;
@@ -265,6 +276,8 @@ export interface ZipInspectResult {
   skipped_executables_count: number;
   skipped_dotfiles_count: number;
   skipped_macos_count: number;
+  detected_forms?: ZipDetectedFormInfo[];
+  detected_forms_count?: number;
   upload_id?: string;
   host?: string;
   source_type?: 'upload' | 'github' | 'url';

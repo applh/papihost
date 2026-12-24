@@ -276,3 +276,31 @@ test('filterDomainsList filters by search query and mode including zip_site meta
   assert.equal(filterDomainsList(list, 'repo-main/dist', 'all').length, 1);
   assert.equal(filterDomainsList(list, 'promo', 'single_html').length, 1);
 });
+
+test('buildZipFolderTree recognizes .papihost/forms/*.json as detected_forms without dotfile warnings while still blocking executables', () => {
+  const tree = buildZipFolderTree([
+    { path: 'index.html', size: 1200 },
+    { path: '.papihost/', dir: true },
+    { path: '.papihost/forms/', dir: true },
+    { path: '.papihost/forms/contact.json', size: 950 },
+    { path: 'sites/landing/', dir: true },
+    { path: 'sites/landing/index.html', size: 800 },
+    { path: 'sites/landing/.papihost/forms/waitlist.json', size: 700 },
+    { path: '.papihost/forms/evil.php', size: 120 },
+    { path: '.papihost/secret.txt', size: 64 },
+  ]);
+
+  assert.equal(tree.ok, true);
+  assert.equal(tree.detected_forms_count, 2);
+  assert.deepEqual(
+    tree.detected_forms.map((f) => ({ id: f.id, docroot: f.docroot })),
+    [
+      { id: 'contact', docroot: '' },
+      { id: 'waitlist', docroot: 'sites/landing' },
+    ]
+  );
+  assert.equal(tree.skipped_executables_count, 1);
+  assert.deepEqual(tree.skipped_executables, ['.papihost/forms/evil.php']);
+  assert.equal(tree.skipped_dotfiles_count, 1);
+});
+

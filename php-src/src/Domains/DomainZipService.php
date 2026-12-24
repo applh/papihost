@@ -5,6 +5,7 @@ namespace PapiHost\Domains;
 
 use PapiHost\Cache\CacheSecurityException;
 use PapiHost\Cache\SafePath;
+use PapiHost\Forms\FormSchemaValidator;
 use ZipArchive;
 
 /**
@@ -781,6 +782,8 @@ final class DomainZipService
         $skippedDotfiles = [];
         /** @var string[] $skippedMacos */
         $skippedMacos = [];
+        /** @var array<int, array<string, mixed>> $detectedForms */
+        $detectedForms = [];
         /** @var array<string, bool> $topLevelDirs */
         $topLevelDirs = [];
         /** @var array<string, bool> $seenFileEntries */
@@ -825,6 +828,9 @@ final class DomainZipService
                     $dirSegments = explode('/', $normalizedDir);
                     if ($this->isMacosMetadataSegments($dirSegments)) {
                         $skippedMacos[] = $normalizedDir . '/';
+                        continue;
+                    }
+                    if ($this->isPapiHostFormsDirSegments($dirSegments)) {
                         continue;
                     }
                     if ($this->hasDotSegment($dirSegments)) {
@@ -880,6 +886,19 @@ final class DomainZipService
                 $fileName = $segments[count($segments) - 1];
                 if ($this->isForbiddenExecutableOrConfigFile($fileName)) {
                     $skippedExecutables[] = $normalizedEntry;
+                    continue;
+                }
+
+                $formMatch = $this->matchPapiHostFormEntry($segments);
+                if ($formMatch !== null) {
+                    $detectedForms[] = $this->inspectDetectedFormEntry(
+                        $zip,
+                        $i,
+                        $normalizedEntry,
+                        $formMatch['id'],
+                        $formMatch['docroot'],
+                        $entrySize
+                    );
                     continue;
                 }
 
@@ -1013,6 +1032,14 @@ final class DomainZipService
             $selectedInfo = $folders[$normalizedSelected] ?? null;
         }
 
+        usort($detectedForms, static function (array $a, array $b): int {
+            $cmpDoc = strcmp((string) ($a['docroot'] ?? ''), (string) ($b['docroot'] ?? ''));
+            if ($cmpDoc !== 0) {
+                return $cmpDoc;
+            }
+            return strcmp((string) ($a['id'] ?? ''), (string) ($b['id'] ?? ''));
+        });
+
         return [
             'total_entries' => $totalEntries,
             'servable_files' => $servableFileCount,
@@ -1028,6 +1055,8 @@ final class DomainZipService
             'skipped_executables_count' => count($skippedExecutables),
             'skipped_dotfiles_count' => count($skippedDotfiles),
             'skipped_macos_count' => count($skippedMacos),
+            'detected_forms' => $detectedForms,
+            'detected_forms_count' => count($detectedForms),
         ];
     }
 
@@ -1758,6 +1787,133 @@ final class DomainZipService
             }
         }
         return false;
+    }
+
+    /**
+     * Recognizes `.papihost/` or `.papihost/forms/` directories at archive root or inside non-dot subfolders.
+     *
+     * @param string[] $segments
+     */
+    private function isPapiHostFormsDirSegments(array $segments): bool
+    {
+        $count = count($segments);
+        if ($count === 0) {
+            return false;
+        }
+        if ($segments[$count - 1] === '.papihost') {
+            $prefix = array_slice($segments, 0, -1);
+            return !$this->hasDotSegment($prefix);
+        }
+        if ($count >= 2 && $segments[$count - 2] === '.papihost' && $segments[$count - 1] === 'forms') {
+            $prefix = array_slice($segments, 0, -2);
+            return !$this->hasDotSegment($prefix);
+        }
+        return false;
+    }
+
+    /**
+     * Matches `<optionalNonDotPrefix>/.papihost/forms/<slug>.json`.
+     *
+     * @param string[] $segments
+     * @return array{id: string, docroot: string}|null
+     */
+    private function matchPapiHostFormEntry(array $segments): ?array
+    {
+        $count = count($segments);
+        if ($count < 3) {
+            return null;
+        }
+        if ($segments[$count - 3] !== '.papihost' || $segments[$count - 2] !== 'forms') {
+            return null;
+        }
+        $prefix = array_slice($segments, 0, -3);
+        if ($this->hasDotSegment($prefix)) {
+            return null;
+        }
+        $fileName = $segments[$count - 1];
+        if (preg_match('/^([a-z0-9][a-z0-9_-]{0,63})\.json$/', $fileName, $m) !== 1) {
+            return null;
+        }
+        return [
+            'id' => $m[1],
+            'docroot' => implode('/', $prefix),
+        ];
+    }
+
+    /**
+     * Safely reads and validates a detected `.papihost/forms/<id>.json` entry during inspection.
+     *
+     * @return array<string, mixed>
+     */
+    private function inspectDetectedFormEntry(
+        ZipArchive $zip,
+        int $entryIndex,
+        string $normalizedPath,
+        string $slug,
+        string $docroot,
+        int $declaredSize
+    ): array {
+        $base = [
+            'id' => $slug,
+            'path' => $normalizedPath,
+            'docroot' => $docroot,
+            'valid' => false,
+            'title' => $slug,
+            'actions' => [],
+            'errors' => [],
+        ];
+
+        if ($declaredSize > FormSchemaValidator::MAX_JSON_BYTES) {
+            $base['errors'] = [sprintf('Form JSON exceeds maximum allowed size (%d bytes).', FormSchemaValidator::MAX_JSON_BYTES)];
+            return $base;
+        }
+
+        $stream = method_exists($zip, 'getStreamIndex')
+            ? $zip->getStreamIndex($entryIndex)
+            : $zip->getStream($normalizedPath);
+        if (!is_resource($stream)) {
+            $base['errors'] = ['Unable to read form JSON stream from archive.'];
+            return $base;
+        }
+
+        $raw = '';
+        try {
+            while (!feof($stream)) {
+                $chunk = fread($stream, 8192);
+                if ($chunk === false || $chunk === '') {
+                    break;
+                }
+                $raw .= $chunk;
+                if (strlen($raw) > FormSchemaValidator::MAX_JSON_BYTES) {
+                    $base['errors'] = [sprintf('Form JSON exceeds maximum allowed size (%d bytes).', FormSchemaValidator::MAX_JSON_BYTES)];
+                    return $base;
+                }
+            }
+        } finally {
+            @fclose($stream);
+        }
+
+        $check = FormSchemaValidator::validate($raw);
+        if (!$check['valid'] || !is_array($check['normalized'])) {
+            $base['errors'] = array_values(array_slice((array) $check['errors'], 0, 5));
+            return $base;
+        }
+
+        $spec = $check['normalized'];
+        $specId = (string) ($spec['id'] ?? '');
+        if ($specId !== $slug) {
+            $base['errors'] = [sprintf("Form JSON id '%s' does not match filename '%s.json'.", $specId, $slug)];
+            return $base;
+        }
+
+        $base['valid'] = true;
+        $base['title'] = (string) ($spec['public']['title'] ?? $slug);
+        $base['fields_count'] = count((array) ($spec['public']['fields'] ?? []));
+        $base['actions'] = array_values(array_map(
+            static fn(array $a): string => (string) ($a['type'] ?? ''),
+            (array) ($spec['private']['actions'] ?? [])
+        ));
+        return $base;
     }
 
     private function isForbiddenExecutableOrConfigFile(string $fileName): bool

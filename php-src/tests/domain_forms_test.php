@@ -247,9 +247,41 @@ assertTrue($subs['total'] === 1 && ($subs['submissions'][0]['values']['email'] ?
 $builderHtml = (new FormBuilderPage($config))->buildHtml();
 assertTrue(str_contains($builderHtml, 'PapiHost Form Builder'), 'Standalone PHP FormBuilderPage renders cleanly');
 
+// Verify DomainZipService detected_forms recognition & nested <zip_docroot>/.papihost/forms/ discovery
+echo "4. ZIP inspection detected_forms & nested zip_docroot form discovery tests...\n";
+$nestedZipPath = $tmpRoot . '/storage/domains/nested_sample.zip';
+$nestedSpec = $validSpec;
+$nestedSpec['id'] = 'waitlist';
+$nestedSpec['public']['title'] = 'Nested Waitlist';
+
+$nz = new ZipArchive();
+$nz->open($nestedZipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+$nz->addFromString('sites/promo/index.html', '<html><body><papihost-form id="waitlist"></papihost-form></body></html>');
+$nz->addFromString('sites/promo/.papihost/forms/waitlist.json', json_encode($nestedSpec));
+$nz->addFromString('.papihost/forms/evil.php', '<?php echo 1;');
+$nz->close();
+
+$inspected = $dm->zipService()->inspectZipFolders($nestedZipPath);
+assertTrue(($inspected['detected_forms_count'] ?? 0) === 1, 'DomainZipService recognizes nested .papihost/forms/*.json');
+assertTrue(($inspected['skipped_dotfiles_count'] ?? 99) === 0, 'Valid .papihost/forms/*.json does not trigger dotfile warning');
+assertTrue(($inspected['skipped_executables_count'] ?? 0) === 1, 'Executable .php inside .papihost/forms/ is still blocked');
+assertTrue(($inspected['detected_forms'][0]['valid'] ?? false) === true && ($inspected['detected_forms'][0]['docroot'] ?? '') === 'sites/promo', 'Detected form reports valid schema and docroot');
+
+$nestedIds = $fm->discoverZipFormIds($nestedZipPath, 'sites/promo');
+assertTrue($nestedIds === ['waitlist'], 'FormManager discovers forms under <zip_docroot>/.papihost/forms/');
+
+$nestedRuntimeResp = $runtime->prepareResponse(
+    ['primary_host' => 'nested.example.com', 'zip_file' => $nestedZipPath, 'zip_docroot' => 'sites/promo'],
+    'nested.example.com',
+    '/_forms/waitlist.json',
+    ['REQUEST_METHOD' => 'GET']
+);
+assertTrue($nestedRuntimeResp['status'] === 200 && str_contains($nestedRuntimeResp['body'], 'Nested Waitlist'), 'FormRuntimeHandler serves form resolved from nested zip_docroot');
+
 // Cleanup domain removes forms.sqlite and form files
 $dm->deleteDomain('zipdemo.example.com');
 assertTrue(!is_file($tmpRoot . '/storage/domains/zipdemo.example.com/forms.sqlite'), 'Deleting domain cleans up per-domain forms.sqlite');
 
 echo "\nResults: {$passed} passed, {$failed} failed.\n";
 exit($failed > 0 ? 1 : 0);
+

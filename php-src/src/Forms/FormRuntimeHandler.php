@@ -80,6 +80,9 @@ final class FormRuntimeHandler
         $zipFile = is_string($domainConfig['zip_file'] ?? null) && trim($domainConfig['zip_file']) !== ''
             ? trim((string) $domainConfig['zip_file'])
             : null;
+        $zipDocroot = is_string($domainConfig['zip_docroot'] ?? null)
+            ? trim((string) $domainConfig['zip_docroot'])
+            : '';
 
         // 1. GET /_forms/runtime.js
         if ($rawUriPath === '/_forms/runtime.js') {
@@ -110,7 +113,7 @@ final class FormRuntimeHandler
             if (!FormSchemaValidator::isValidSlug($formId)) {
                 return $this->jsonResponse(400, ['ok' => false, 'error' => 'Invalid form identifier.']);
             }
-            $resolved = $this->formManager->resolveForm($primaryHost, $formId, $zipFile);
+            $resolved = $this->formManager->resolveForm($primaryHost, $formId, $zipFile, $zipDocroot);
             if ($resolved === null) {
                 return $this->jsonResponse(404, ['ok' => false, 'error' => 'Form not found.']);
             }
@@ -130,7 +133,7 @@ final class FormRuntimeHandler
                 return $this->jsonResponse(405, ['ok' => false, 'error' => 'Method not allowed.'], ['Allow' => 'GET, HEAD']);
             }
             $formId = $m[1];
-            $resolved = $this->formManager->resolveForm($primaryHost, $formId, $zipFile);
+            $resolved = $this->formManager->resolveForm($primaryHost, $formId, $zipFile, $zipDocroot);
             if ($resolved === null) {
                 return $this->jsonResponse(404, ['ok' => false, 'error' => 'Form not found.']);
             }
@@ -154,7 +157,7 @@ final class FormRuntimeHandler
             if ($method !== 'POST') {
                 return $this->jsonResponse(405, ['ok' => false, 'error' => 'Method not allowed.'], ['Allow' => 'POST']);
             }
-            return $this->handleSubmit($primaryHost, $requestHost, $m[1], $zipFile, $server, $parsedBody);
+            return $this->handleSubmit($primaryHost, $requestHost, $m[1], $zipFile, $zipDocroot, $server, $parsedBody);
         }
 
         return $this->jsonResponse(404, ['ok' => false, 'error' => 'Form endpoint not found.']);
@@ -229,10 +232,11 @@ final class FormRuntimeHandler
         string $requestHost,
         string $formId,
         ?string $zipFile,
+        string $zipDocroot,
         array $server,
         ?array $parsedBody
     ): array {
-        $resolved = $this->formManager->resolveForm($primaryHost, $formId, $zipFile);
+        $resolved = $this->formManager->resolveForm($primaryHost, $formId, $zipFile, $zipDocroot);
         if ($resolved === null) {
             return $this->jsonResponse(404, ['ok' => false, 'error' => 'Form not found.']);
         }

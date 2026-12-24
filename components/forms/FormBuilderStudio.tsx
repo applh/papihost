@@ -5,6 +5,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Code2,
+  FileArchive,
   FileJson,
   LayoutList,
   Palette,
@@ -20,8 +21,9 @@ import BackendPipelinePanel from './BackendPipelinePanel';
 import ExportEmbedPanel from './ExportEmbedPanel';
 import FieldEditorPanel from './FieldEditorPanel';
 import LiveFormPreview from './LiveFormPreview';
+import SampleSiteGallery from './SampleSiteGallery';
 
-type StudioTab = 'fields' | 'design' | 'backend' | 'export';
+type StudioTab = 'fields' | 'design' | 'backend' | 'export' | 'samples';
 
 interface FormBuilderStudioProps {
   initialSpec?: DomainFormSpec;
@@ -93,6 +95,7 @@ export default function FormBuilderStudio({
       icon: ServerCog,
     },
     { id: 'export', label: 'Export & JSON', icon: Code2 },
+    { id: 'samples', label: 'Starter Sites (4)', icon: FileArchive },
   ];
 
   return (
@@ -445,6 +448,18 @@ export default function FormBuilderStudio({
                 spec={spec}
                 targetHost={targetHost}
                 onImportSpec={(nextSpec) => setSpec(nextSpec)}
+              />
+            )}
+
+            {activeTab === 'samples' && (
+              <SampleSiteGallery
+                emailAliases={emailAliases}
+                capabilitiesLoaded={emailAliases.length > 0}
+                onEditFormInBuilder={(nextSpec) => {
+                  setSpec(cloneSpec(nextSpec));
+                  setShowErrors(false);
+                  setActiveTab('fields');
+                }}
               />
             )}
           </div>

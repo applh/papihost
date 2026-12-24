@@ -100,7 +100,7 @@ final class FormManager
      *   version_hash: string
      * }|null
      */
-    public function resolveForm(string $host, string $formId, ?string $zipFilePath = null): ?array
+    public function resolveForm(string $host, string $formId, ?string $zipFilePath = null, string $zipDocroot = ''): ?array
     {
         $safeHost = SafePath::sanitizeHost($host);
         $safeId = strtolower(trim($formId));
@@ -123,10 +123,10 @@ final class FormManager
             }
         }
 
-        // 2. ZIP archive embedded .papihost/forms/<id>.json
+        // 2. ZIP archive embedded .papihost/forms/<id>.json (checking <zipDocroot>/.papihost/forms/ first)
         $resolvedZip = $zipFilePath ?? $this->domainManager->resolveZipFilePath($safeHost);
         if (is_file($resolvedZip) && !is_link($resolvedZip)) {
-            $zipRaw = $this->readFormFromZip($resolvedZip, $safeId);
+            $zipRaw = $this->readFormFromZip($resolvedZip, $safeId, $zipDocroot);
             if (is_string($zipRaw)) {
                 $check = FormSchemaValidator::validate($zipRaw);
                 if ($check['valid'] && is_array($check['normalized']) && is_array($check['public_projection'])) {
@@ -172,7 +172,7 @@ final class FormManager
         $overrideIds = $this->formStore->listFormIds($host, false);
         $syncedIds = $this->formStore->listFormIds($host, true);
         $zipIds = $domain->mode === DomainRecord::MODE_ZIP_SITE && $this->domainManager->hasZipFile($host)
-            ? $this->discoverZipFormIds($this->domainManager->resolveZipFilePath($host))
+            ? $this->discoverZipFormIds($this->domainManager->resolveZipFilePath($host), $domain->zipDocroot)
             : [];
 
         $allIds = array_values(array_unique(array_merge($overrideIds, $zipIds, $syncedIds)));
@@ -183,7 +183,7 @@ final class FormManager
         $invalidForms = [];
 
         foreach ($allIds as $id) {
-            $resolved = $this->resolveForm($host, $id);
+            $resolved = $this->resolveForm($host, $id, null, $domain->zipDocroot);
             if ($resolved === null) {
                 $invalidForms[] = $id;
                 continue;
@@ -225,7 +225,7 @@ final class FormManager
     public function getDomainForm(string $rawHost, string $formId): array
     {
         $domain = $this->requireDomain($rawHost);
-        $resolved = $this->resolveForm($domain->host, $formId);
+        $resolved = $this->resolveForm($domain->host, $formId, null, $domain->zipDocroot);
         if ($resolved === null) {
             throw new \InvalidArgumentException(sprintf("Form '%s' was not found on domain '%s'.", $formId, $domain->host));
         }
@@ -320,7 +320,7 @@ final class FormManager
             if (!$this->domainManager->hasZipFile($domain->host)) {
                 throw new \InvalidArgumentException(sprintf("Domain '%s' has no published site.zip archive.", $domain->host));
             }
-            $summary = $this->inspectZipForms($this->domainManager->resolveZipFilePath($domain->host));
+            $summary = $this->inspectZipForms($this->domainManager->resolveZipFilePath($domain->host), $domain->zipDocroot);
             $this->purgeFormPublicCache($domain);
             return [
                 'host' => $domain->host,
@@ -444,14 +444,14 @@ final class FormManager
      *
      * @return array{valid_forms: array<int, array<string, mixed>>, invalid_forms: array<int, array<string, mixed>>}
      */
-    public function inspectZipForms(string $zipPath): array
+    public function inspectZipForms(string $zipPath, string $zipDocroot = ''): array
     {
-        $ids = $this->discoverZipFormIds($zipPath);
+        $ids = $this->discoverZipFormIds($zipPath, $zipDocroot);
         $valid = [];
         $invalid = [];
 
         foreach ($ids as $id) {
-            $raw = $this->readFormFromZip($zipPath, $id);
+            $raw = $this->readFormFromZip($zipPath, $id, $zipDocroot);
             if ($raw === null) {
                 $invalid[] = ['id' => $id, 'errors' => ['Unable to read form JSON entry from archive.']];
                 continue;
@@ -472,15 +472,21 @@ final class FormManager
     }
 
     /**
-     * Discovers valid form IDs located under `.papihost/forms/<id>.json` (at root or inside a single top-level wrapper folder).
+     * Discovers valid form IDs located under `<zipDocroot>/.papihost/forms/<id>.json`
+     * or `.papihost/forms/<id>.json` (at root or inside a single top-level wrapper folder).
      *
      * @return string[]
      */
-    public function discoverZipFormIds(string $zipPath): array
+    public function discoverZipFormIds(string $zipPath, string $zipDocroot = ''): array
     {
         if (!class_exists(\ZipArchive::class) || !is_file($zipPath) || is_link($zipPath)) {
             return [];
         }
+
+        $safeDocroot = $this->normalizeSafeDocroot($zipDocroot);
+        $docrootRegex = $safeDocroot !== ''
+            ? '#^' . preg_quote($safeDocroot, '#') . '/\.papihost/forms/([a-z0-9][a-z0-9_-]{0,63})\.json$#'
+            : null;
 
         $zip = new \ZipArchive();
         if ($zip->open($zipPath, \ZipArchive::RDONLY) !== true) {
@@ -494,6 +500,10 @@ final class FormManager
                 $name = (string) $zip->getNameIndex($i);
                 $normalized = ltrim(str_replace('\\', '/', $name), '/');
                 if (str_contains($normalized, '..') || str_contains($normalized, "\0")) {
+                    continue;
+                }
+                if ($docrootRegex !== null && preg_match($docrootRegex, $normalized, $m) === 1) {
+                    $ids[] = $m[1];
                     continue;
                 }
                 if (preg_match('#^(?:[^/]+/)?\.papihost/forms/([a-z0-9][a-z0-9_-]{0,63})\.json$#', $normalized, $m) === 1) {
@@ -511,8 +521,9 @@ final class FormManager
 
     /**
      * Reads `.papihost/forms/<formId>.json` safely from a ZIP archive with byte cap and symlink guard.
+     * When `$zipDocroot` is set, `<zipDocroot>/.papihost/forms/<formId>.json` takes precedence over root fallback.
      */
-    public function readFormFromZip(string $zipPath, string $formId): ?string
+    public function readFormFromZip(string $zipPath, string $formId, string $zipDocroot = ''): ?string
     {
         if (!class_exists(\ZipArchive::class) || !is_file($zipPath) || is_link($zipPath)) {
             return null;
@@ -522,6 +533,11 @@ final class FormManager
             return null;
         }
 
+        $safeDocroot = $this->normalizeSafeDocroot($zipDocroot);
+        $docrootTarget = $safeDocroot !== ''
+            ? $safeDocroot . '/.papihost/forms/' . $safeId . '.json'
+            : null;
+
         $zip = new \ZipArchive();
         if ($zip->open($zipPath, \ZipArchive::RDONLY) !== true) {
             return null;
@@ -529,6 +545,7 @@ final class FormManager
 
         try {
             $targetIndex = -1;
+            $fallbackIndex = -1;
             $count = min($zip->numFiles, 5000);
             $regex = '#^(?:[^/]+/)?\.papihost/forms/' . preg_quote($safeId, '#') . '\.json$#';
             for ($i = 0; $i < $count; $i++) {
@@ -536,10 +553,21 @@ final class FormManager
                 if (str_contains($name, '..') || str_contains($name, "\0")) {
                     continue;
                 }
-                if (preg_match($regex, $name) === 1) {
+                if ($docrootTarget !== null && $name === $docrootTarget) {
                     $targetIndex = $i;
                     break;
                 }
+                if ($fallbackIndex < 0 && preg_match($regex, $name) === 1) {
+                    $fallbackIndex = $i;
+                    if ($docrootTarget === null) {
+                        $targetIndex = $i;
+                        break;
+                    }
+                }
+            }
+
+            if ($targetIndex < 0) {
+                $targetIndex = $fallbackIndex;
             }
 
             if ($targetIndex < 0) {
@@ -683,6 +711,26 @@ final class FormManager
                 // Non-fatal
             }
         }
+    }
+
+    private function normalizeSafeDocroot(string $rawDocroot): string
+    {
+        $trimmed = trim(str_replace('\\', '/', $rawDocroot), '/');
+        if ($trimmed === '' || $trimmed === '.') {
+            return '';
+        }
+        if (strlen($trimmed) > 512 || preg_match('/[\x00-\x1F\x7F]/', $trimmed) === 1) {
+            return '';
+        }
+        $segments = explode('/', $trimmed);
+        $clean = [];
+        foreach ($segments as $seg) {
+            if ($seg === '' || $seg === '.' || $seg === '..' || str_starts_with($seg, '.')) {
+                return '';
+            }
+            $clean[] = $seg;
+        }
+        return implode('/', $clean);
     }
 
     private function assertWritable(): void
