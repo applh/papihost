@@ -20,6 +20,8 @@ final class PluginRuntime
     private bool $booted = false;
     /** @var array<string, PluginContext> */
     private array $contexts = [];
+    /** @var array<string, array<string, mixed>> */
+    private array $records = [];
 
     /**
      * @param array<string, mixed> $config
@@ -51,6 +53,7 @@ final class PluginRuntime
     {
         $this->booted = false;
         $this->contexts = [];
+        $this->records = [];
     }
 
     /**
@@ -78,10 +81,58 @@ final class PluginRuntime
             try {
                 $ctx = $this->loadPluginRecord($plugin);
                 $this->contexts[$slug] = $ctx;
+                $this->records[$slug] = $plugin;
             } catch (\Throwable $e) {
                 $this->store->recordRuntimeError($slug, 'Boot failure: ' . $e->getMessage());
             }
         }
+    }
+
+    /**
+     * Evaluates per-domain scoping (`domain_scope_mode`, `scoped_domains`, and `plugin_domain_overrides`)
+     * and returns a domain-scoped PluginContext with merged settings, or null if inactive for that domain.
+     *
+     * @param array<string, mixed> $request
+     */
+    public function resolveContextForRequest(string $slug, array $request): ?PluginContext
+    {
+        if (!isset($this->contexts[$slug])) {
+            return null;
+        }
+        $baseCtx = $this->contexts[$slug];
+        $record = $this->records[$slug] ?? null;
+        $domain = PluginStore::normalizeDomain($request['host'] ?? '');
+
+        if ($record === null || $domain === '') {
+            return $baseCtx;
+        }
+
+        $overrides = is_array($record['domain_overrides'] ?? null) ? $record['domain_overrides'] : [];
+        $override = is_array($overrides[$domain] ?? null) ? $overrides[$domain] : null;
+        $overrideEnabled = $override !== null && array_key_exists('enabled', $override) ? $override['enabled'] : null;
+
+        if ($overrideEnabled === false) {
+            return null;
+        }
+
+        if ($overrideEnabled !== true) {
+            $mode = (string) ($record['domain_scope_mode'] ?? 'all');
+            if ($mode === 'allowlist') {
+                $scoped = is_array($record['scoped_domains'] ?? null) ? $record['scoped_domains'] : [];
+                if (!in_array($domain, $scoped, true)) {
+                    return null;
+                }
+            }
+        }
+
+        $hostSettings = is_array($record['settings'] ?? null) ? $record['settings'] : [];
+        $overrideSettings = ($override !== null && is_array($override['settings'] ?? null)) ? $override['settings'] : [];
+        if ($overrideSettings === []) {
+            return $baseCtx->forDomain($domain, $hostSettings);
+        }
+
+        $merged = array_merge($hostSettings, $overrideSettings);
+        return $baseCtx->forDomain($domain, $merged);
     }
 
     /**
@@ -131,9 +182,16 @@ final class PluginRuntime
 
         foreach ($this->contexts as $slug => $ctx) {
             $callbacks = $ctx->getRegisteredHooks()['front_site.before_render'] ?? [];
+            if ($callbacks === []) {
+                continue;
+            }
+            $scopedCtx = $this->resolveContextForRequest($slug, $request);
+            if ($scopedCtx === null) {
+                continue;
+            }
             foreach ($callbacks as $cb) {
                 try {
-                    $result = $cb($request, $ctx);
+                    $result = $cb($request, $scopedCtx);
                     if (is_array($result) && isset($result['status'])) {
                         $headers = is_array($result['headers'] ?? null) ? $result['headers'] : [];
                         return [
@@ -165,9 +223,16 @@ final class PluginRuntime
 
         foreach ($this->contexts as $slug => $ctx) {
             $callbacks = $ctx->getRegisteredHooks()['http.response_headers'] ?? [];
+            if ($callbacks === []) {
+                continue;
+            }
+            $scopedCtx = $this->resolveContextForRequest($slug, $request);
+            if ($scopedCtx === null) {
+                continue;
+            }
             foreach ($callbacks as $cb) {
                 try {
-                    $next = $cb($current, $request, $ctx);
+                    $next = $cb($current, $request, $scopedCtx);
                     if (is_array($next)) {
                         $safe = [];
                         foreach ($next as $k => $v) {
@@ -200,9 +265,16 @@ final class PluginRuntime
 
         foreach ($this->contexts as $slug => $ctx) {
             $callbacks = $ctx->getRegisteredHooks()['front_site.html_filter'] ?? [];
+            if ($callbacks === []) {
+                continue;
+            }
+            $scopedCtx = $this->resolveContextForRequest($slug, $request);
+            if ($scopedCtx === null) {
+                continue;
+            }
             foreach ($callbacks as $cb) {
                 try {
-                    $next = $cb($current, $request, $ctx);
+                    $next = $cb($current, $request, $scopedCtx);
                     if (is_string($next)) {
                         $current = $next;
                     }
@@ -250,6 +322,10 @@ final class PluginRuntime
         }
 
         $ctx = $this->contexts[$slug];
+        $scopedCtx = $this->resolveContextForRequest($slug, $request);
+        if ($scopedCtx === null) {
+            return null;
+        }
         $cleanMethod = strtoupper(trim($method));
         $cleanPath = '/' . ltrim(trim($subpath), '/');
 
@@ -269,7 +345,7 @@ final class PluginRuntime
             }
 
             try {
-                $res = ($route['handler'])($request, $ctx);
+                $res = ($route['handler'])($request, $scopedCtx);
                 if (is_array($res) && isset($res['status'])) {
                     return [
                         'status' => (int) $res['status'],

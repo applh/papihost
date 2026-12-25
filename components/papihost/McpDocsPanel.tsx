@@ -63,6 +63,9 @@ const PLUGINS_QUICK_PRESET_NAMES = new Set([
   'papihost_plugins_install',
   'papihost_plugins_test',
   'papihost_plugins_enable',
+  'papihost_plugins_set_domain_scope',
+  'papihost_plugins_registry_list',
+  'papihost_plugins_check_updates',
 ]);
 const PLUGINS_QUICK_PRESETS = PLUGINS_TOOLS.filter((t) => PLUGINS_QUICK_PRESET_NAMES.has(t.name));
 const BUILD_DOMAIN_FORM_PROMPT = PHP_MCP_PROMPTS.find((p) => p.name === 'build-domain-form');
@@ -647,7 +650,7 @@ export default function McpDocsPanel({
                       {TOTAL_TOOLS_COUNT} tools · {PHP_MCP_RESOURCES.length} resources · {PHP_MCP_PROMPTS.length} prompts (includes Multi-Domain, Domain Forms, ZIP Plugins + dynamic plugin_&lt;slug&gt;_* tools, JIT admin &amp; PHP token tools)
                     </td>
                     <td className="py-3 px-5 text-slate-600 font-mono tabular-nums">
-                      76 tools · 7 prompts (includes multi-host registry, ZIP plugins + dynamic plugin MCP calls, &amp; agent self-upgrade)
+                      79 tools · 7 prompts (includes multi-host registry, ZIP plugins + Ed25519/scoping/registry tools, &amp; agent self-upgrade)
                     </td>
                   </tr>
                   <tr>
@@ -1194,7 +1197,7 @@ export default function McpDocsPanel({
                     Plugins Ecosystem MCP Tools ({PLUGINS_TOOLS.length}) &amp; Dynamic <span className="font-mono">plugin_&lt;slug&gt;_*</span> Discovery
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Stage ZIP uploads, fetch HTTPS <span className="font-mono">.zip</span> or Git repositories, run static PHP security scans, boot-test, enable, configure, or roll back plugins. Lifecycle tools require{' '}
+                    Stage ZIP uploads, fetch HTTPS <span className="font-mono">.zip</span> or private Git repos via server-side <span className="font-mono">credential_id</span>, verify Ed25519 signatures, scope plugins per domain, or check static <span className="font-mono">registry.json</span> updates. Lifecycle tools require{' '}
                     <span className="font-mono text-amber-700">root_admin</span>;{' '}
                     <span className="font-mono">schema</span> and <span className="font-mono">validate</span> are open to all tiers.
                   </p>

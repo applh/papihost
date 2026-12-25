@@ -1257,6 +1257,12 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
       { name: 'git_ref', type: 'string', description: 'Optional branch, tag, or commit ref override for Git URLs.' },
       { name: 'subpath', type: 'string', description: 'Optional subdirectory inside a monorepo containing plugin.json.' },
       { name: 'sha256', type: 'string', description: 'Optional expected 64-char hex SHA-256 digest.' },
+      {
+        name: 'credential_id',
+        type: 'string',
+        description:
+          'Optional named server-side Git credential profile ID from config.php plugins.git_credentials (raw tokens are never sent over MCP).',
+      },
     ],
     sampleArgs: {
       url: 'https://github.com/your-org/papihost-plugins',
@@ -1283,7 +1289,7 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     minTier: 'root_admin',
     mutates: true,
     summary:
-      '[root_admin only] Atomically extract and register a plugin from upload_id, inline zip_base64, or HTTPS/Git url into storage/plugins/installed/<slug>/<version>/ (defaults to disabled).',
+      '[root_admin only] Atomically extract and register a plugin from upload_id, inline zip_base64, or HTTPS/Git url into storage/plugins/installed/<slug>/<version>/ with optional Ed25519 signature verification and server-side Git credential_id (defaults to disabled).',
     params: [
       { name: 'upload_id', type: 'string', description: 'Staged pzip_... upload ID from stage or fetch_url.' },
       { name: 'zip_base64', type: 'string', description: 'Optional inline base64-encoded .zip archive.' },
@@ -1291,6 +1297,21 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
       { name: 'git_ref', type: 'string', description: 'Optional Git branch or release tag when using url.' },
       { name: 'subpath', type: 'string', description: 'Optional monorepo subfolder containing plugin.json.' },
       { name: 'sha256', type: 'string', description: 'Optional expected 64-char hex SHA-256 digest.' },
+      {
+        name: 'credential_id',
+        type: 'string',
+        description: 'Optional named server-side Git credential profile ID for private repos.',
+      },
+      {
+        name: 'signature',
+        type: 'string',
+        description: 'Optional detached 64-byte Ed25519 signature (base64/base64url/hex) over the raw ZIP archive.',
+      },
+      {
+        name: 'signature_key_id',
+        type: 'string',
+        description: 'Optional key ID from config.php plugins.signing.trusted_public_keys.',
+      },
       { name: 'enable', type: 'boolean', description: 'Enable immediately after install (recommended false: test first).' },
     ],
     sampleArgs: { upload_id: 'pzip_example123', enable: false },
@@ -1385,6 +1406,73 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
       { name: 'limit', type: 'integer', description: 'Maximum events to return (1-200, default 50).' },
     ],
     sampleArgs: { limit: 30 },
+  },
+  {
+    name: 'papihost_plugins_set_domain_scope',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Configure host-wide vs domain allowlist scoping and per-domain enable/disable or settings overrides for an installed plugin.',
+    params: [
+      { name: 'slug', type: 'string', required: true, description: 'Installed plugin slug.' },
+      {
+        name: 'domain_scope_mode',
+        type: '"all" | "allowlist"',
+        description: 'Run on all domains or only listed scoped_domains.',
+      },
+      {
+        name: 'scoped_domains',
+        type: 'string[]',
+        description: 'Allowed domain hostnames when domain_scope_mode is allowlist.',
+      },
+      {
+        name: 'domain_override',
+        type: 'object',
+        description: 'Optional per-domain override ({ domain, enabled: true|false|null, settings, remove }).',
+      },
+    ],
+    sampleArgs: {
+      slug: 'maintenance-banner',
+      domain_scope_mode: 'allowlist',
+      scoped_domains: ['launch.example.com'],
+      domain_override: {
+        domain: 'launch.example.com',
+        enabled: true,
+        settings: { message: 'Launch domain maintenance window tonight' },
+      },
+    },
+  },
+  {
+    name: 'papihost_plugins_registry_list',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] Fetch and validate plugins from configured static JSON plugin registries (papihost.plugin_registry/v1) with SSRF IP-pinning and 5-minute caching.',
+    params: [
+      {
+        name: 'registry_url',
+        type: 'string',
+        description: 'Optional allowlisted HTTPS registry.json URL (defaults to config.php plugins.registries).',
+      },
+      { name: 'refresh', type: 'boolean', description: 'Bypass cache and re-fetch (default false).' },
+      { name: 'search', type: 'string', description: 'Optional keyword filter across slug, name, and description.' },
+    ],
+    sampleArgs: { refresh: false },
+  },
+  {
+    name: 'papihost_plugins_check_updates',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] Compare installed plugin versions against configured static JSON registries and return available SemVer upgrades with SHA-256 and signature metadata.',
+    params: [
+      { name: 'registry_url', type: 'string', description: 'Optional allowlisted HTTPS registry.json URL.' },
+      { name: 'refresh', type: 'boolean', description: 'Bypass cache and re-fetch (default false).' },
+    ],
+    sampleArgs: { refresh: false },
   },
 ];
 

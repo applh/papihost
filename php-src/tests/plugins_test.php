@@ -18,7 +18,9 @@ require_once dirname(__DIR__) . '/bootstrap.php';
 use PapiHost\Plugins\PluginArchiveService;
 use PapiHost\Plugins\PluginManifestValidator;
 use PapiHost\Plugins\PluginManager;
+use PapiHost\Plugins\PluginRegistryService;
 use PapiHost\Plugins\PluginSecurityScanner;
+use PapiHost\Plugins\PluginSignatureVerifier;
 
 $passed = 0;
 $failed = 0;
@@ -171,6 +173,80 @@ $manager->installPlugin(['zip_base64' => base64_encode((string) file_get_content
 @unlink($zipV2);
 $rolled = $manager->rollbackPlugin('demo-tester');
 assertTrue($rolled['active_version'] === '1.0.0', 'Rolled back cleanly from 2.0.0 to 1.0.0');
+
+// 5. Per-Domain Scoping & Settings Overrides
+$scopedScope = $manager->setDomainScope([
+    'slug' => 'demo-tester',
+    'domain_scope_mode' => 'allowlist',
+    'scoped_domains' => ['alpha.example.com'],
+    'domain_override' => [
+        'domain' => 'alpha.example.com',
+        'enabled' => true,
+        'settings' => ['badge' => 'alpha-only-badge'],
+    ],
+]);
+assertTrue($scopedScope['domain_scope_mode'] === 'allowlist', 'Domain allowlist mode saved');
+$headersAlpha = $manager->runtime()->filterResponseHeaders([], ['path' => '/', 'host' => 'alpha.example.com']);
+$headersBeta = $manager->runtime()->filterResponseHeaders([], ['path' => '/', 'host' => 'beta.example.com']);
+assertTrue(($headersAlpha['X-Demo-Tester'] ?? '') === 'alpha-only-badge', 'Allowed domain receives merged per-domain settings override');
+assertTrue(!isset($headersBeta['X-Demo-Tester']), 'Non-allowlisted domain skipped cleanly');
+
+// 6. Named Server-Side Git Credential Profiles (metadata never exposes tokens)
+$archiveWithCreds = new PluginArchiveService([
+    'plugins' => [
+        'storage_dir' => $tmpRoot . '/plugins',
+        'git_credentials' => [
+            'org-gh' => [
+                'type' => 'bearer',
+                'token' => 'ghp_super_secret_never_exposed',
+                'allowed_hosts' => ['github.com', 'api.github.com'],
+            ],
+        ],
+    ],
+]);
+$profiles = $archiveWithCreds->listCredentialProfiles();
+assertTrue(count($profiles) === 1 && $profiles[0]['id'] === 'org-gh' && !isset($profiles[0]['token']), 'Credential profiles expose safe metadata without token leakage');
+
+// 7. Ed25519 Dual-Mode Archive Signing Verifier
+$sampleBytes = 'sample-zip-payload-bytes';
+$unsignedOpt = new PluginSignatureVerifier(['require_signature' => false, 'trusted_public_keys' => []]);
+$optRes = $unsignedOpt->verifyBytes($sampleBytes, null, null);
+assertTrue($optRes['ok'] === true && $optRes['status'] === 'unsigned', 'Dual-mode verifier permits unsigned archive when require_signature=false');
+
+$unsignedStrict = new PluginSignatureVerifier(['require_signature' => true, 'trusted_public_keys' => []]);
+$strictRes = $unsignedStrict->verifyBytes($sampleBytes, null, null);
+assertTrue($strictRes['ok'] === false && $strictRes['status'] === 'missing_required', 'Strict verifier blocks unsigned archive when require_signature=true');
+
+if (function_exists('sodium_crypto_sign_keypair')) {
+    $kp = sodium_crypto_sign_keypair();
+    $pub = sodium_crypto_sign_publickey($kp);
+    $sec = sodium_crypto_sign_secretkey($kp);
+    $sig = sodium_crypto_sign_detached($sampleBytes, $sec);
+    $strictSigned = new PluginSignatureVerifier([
+        'require_signature' => true,
+        'trusted_public_keys' => ['test-key-1' => base64_encode($pub)],
+    ]);
+    $goodSig = $strictSigned->verifyBytes($sampleBytes, base64_encode($sig), 'test-key-1');
+    $badSig = $strictSigned->verifyBytes($sampleBytes . 'tampered', base64_encode($sig), 'test-key-1');
+    assertTrue($goodSig['ok'] === true && $goodSig['status'] === 'verified', 'Valid Ed25519 detached signature verified via ext-sodium');
+    assertTrue($badSig['ok'] === false && $badSig['status'] === 'invalid', 'Tampered archive rejected by Ed25519 signature check');
+}
+
+// 8. Static JSON Registry Validation
+$regCheck = PluginRegistryService::validateRegistryPayload([
+    'schema' => 'papihost.plugin_registry/v1',
+    'name' => 'Unit Test Registry',
+    'plugins' => [
+        [
+            'slug' => 'demo-tester',
+            'name' => 'Demo Tester',
+            'version' => '2.1.0',
+            'download_url' => 'https://github.com/acme/demo-tester/archive/refs/tags/v2.1.0.zip',
+            'sha256' => str_repeat('a', 64),
+        ],
+    ],
+]);
+assertTrue($regCheck['ok'] === true && count($regCheck['plugins']) === 1, 'Valid papihost.plugin_registry/v1 payload accepted');
 
 // Uninstall
 $uninstalled = $manager->uninstallPlugin('demo-tester', true);

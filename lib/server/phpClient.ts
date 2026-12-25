@@ -99,6 +99,9 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'plugins.test',
   'plugins.mcp.tools',
   'plugins.mcp.call',
+  'plugins.scope.set',
+  'plugins.registry.list',
+  'plugins.updates.check',
 ]);
 
 const WRITE_ACTIONS = new Set([
@@ -143,6 +146,7 @@ const WRITE_ACTIONS = new Set([
   'plugins.settings.set',
   'plugins.rollback',
   'plugins.uninstall',
+  'plugins.scope.set',
 ]);
 
 export interface PhpAgentResponse {

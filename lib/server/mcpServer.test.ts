@@ -73,10 +73,13 @@ const PLUGIN_TOOLS = [
   'papihost_plugins_test',
   'papihost_plugins_mcp_tools',
   'papihost_plugins_mcp_call',
+  'papihost_plugins_set_domain_scope',
+  'papihost_plugins_registry_list',
+  'papihost_plugins_check_updates',
 ] as const;
 
-test('admin scope lists all 76 MCP tools (including 22 domain/form + 18 plugin tools), 7 prompts, and plugin/host resources', async () => {
-  assert.equal(MCP_TOOLS.length, 76);
+test('admin scope lists all 79 MCP tools (including 22 domain/form + 21 plugin tools), 7 prompts, and plugin/host resources', async () => {
+  assert.equal(MCP_TOOLS.length, 79);
   assert.equal(MCP_PROMPTS.length, 7);
 
   const toolsRes = await handleMcpJsonRpc(
@@ -86,7 +89,7 @@ test('admin scope lists all 76 MCP tools (including 22 domain/form + 18 plugin t
   );
   assert.ok(toolsRes && !toolsRes.error);
   const tools = (toolsRes.result as { tools: Array<{ name: string }> }).tools;
-  assert.equal(tools.length, 76);
+  assert.equal(tools.length, 79);
 
   const toolNames = new Set(tools.map((t) => t.name));
   for (const required of [
@@ -132,12 +135,12 @@ test('admin scope lists all 76 MCP tools (including 22 domain/form + 18 plugin t
   assert.equal(phpDomainAndFormTools.length, 22);
   assert.deepEqual(nextDomainAndFormTools, phpDomainAndFormTools);
 
-  // Verify all 16 native PHP papihost_plugins_* tools exist in Control Plane MCP_TOOLS
+  // Verify all 19 native PHP papihost_plugins_* tools exist in Control Plane MCP_TOOLS
   const phpPluginTools = Array.from(
     phpMcp.content.matchAll(/\$this->toolDef\(\s*'(papihost_plugins_[^']+)'/g),
     (m) => m[1]
   ).sort();
-  assert.equal(phpPluginTools.length, 16);
+  assert.equal(phpPluginTools.length, 19);
   for (const name of phpPluginTools) {
     assert.ok(toolNames.has(name), `Control plane MCP missing native PHP plugin tool: ${name}`);
   }
@@ -764,12 +767,23 @@ test('admin scope routes plugin tools to exact PHP plugins.* actions and manage-
     { tool: 'papihost_plugins_list', args: { host_id: 'host-1' }, expectedAction: 'plugins.list' },
     {
       tool: 'papihost_plugins_zip_fetch_url',
-      args: { host_id: 'host-1', url: 'https://github.com/org/repo', git_ref: 'v1.0.0' },
+      args: {
+        host_id: 'host-1',
+        url: 'https://github.com/org/repo',
+        ref: 'v1.0.0',
+        credential_id: 'github-private',
+      },
       expectedAction: 'plugins.zip.fetch_url',
     },
     {
       tool: 'papihost_plugins_install',
-      args: { host_id: 'host-1', upload_id: 'pzip_1', enable: false },
+      args: {
+        host_id: 'host-1',
+        upload_id: 'pzip_1',
+        activate: false,
+        signature: 'a'.repeat(128),
+        signature_key_id: 'org-release-2026',
+      },
       expectedAction: 'plugins.install',
     },
     {
@@ -779,8 +793,28 @@ test('admin scope routes plugin tools to exact PHP plugins.* actions and manage-
     },
     {
       tool: 'papihost_plugins_mcp_call',
-      args: { host_id: 'host-1', tool: 'plugin_seo_redirects_list', arguments: {} },
+      args: { host_id: 'host-1', tool_name: 'plugin_seo_redirects_list', arguments: {} },
       expectedAction: 'plugins.mcp.call',
+    },
+    {
+      tool: 'papihost_plugins_set_domain_scope',
+      args: {
+        host_id: 'host-1',
+        slug: 'maintenance-banner',
+        domain_scope_mode: 'allowlist',
+        scoped_domains: ['launch.example.com'],
+      },
+      expectedAction: 'plugins.scope.set',
+    },
+    {
+      tool: 'papihost_plugins_registry_list',
+      args: { host_id: 'host-1', refresh: true, search: 'security' },
+      expectedAction: 'plugins.registry.list',
+    },
+    {
+      tool: 'papihost_plugins_check_updates',
+      args: { host_id: 'host-1', refresh: true },
+      expectedAction: 'plugins.updates.check',
     },
   ];
 
@@ -834,5 +868,23 @@ test('admin scope routes plugin tools to exact PHP plugins.* actions and manage-
   const messages = (promptRes.result as { messages: Array<{ content: { text: string } }> }).messages;
   assert.ok(messages.length >= 1);
   assert.match(messages[0].content.text, /seo-redirects-plugin/);
+
+  // Verify papihost://plugins/registry MCP resource returns valid papihost.plugin_registry/v1 JSON
+  const regRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'res-registry',
+      method: 'resources/read',
+      params: { uri: 'papihost://plugins/registry' },
+    },
+    'mcp:plugin-test',
+    ADMIN_SCOPE
+  );
+  assert.ok(regRes && !regRes.error);
+  const regContents = (regRes.result as { contents: Array<{ text: string }> }).contents;
+  assert.equal(regContents.length, 1);
+  const regJson = JSON.parse(regContents[0].text) as { schema: string; plugins: unknown[] };
+  assert.equal(regJson.schema, 'papihost.plugin_registry/v1');
+  assert.equal(regJson.plugins.length, 4);
 });
 

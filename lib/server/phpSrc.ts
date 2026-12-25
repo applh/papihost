@@ -377,6 +377,7 @@ return [
         'allow_url_install' => true,
         'allowed_zip_hosts' => [
             'github.com',
+            'api.github.com',
             'codeload.github.com',
             'objects.githubusercontent.com',
             'release-assets.githubusercontent.com',
@@ -386,6 +387,26 @@ return [
         ],
         'block_high_risk_php' => true,
         'max_runtime_errors' => 5,
+        'signing' => [
+            'require_signature' => false,
+            'trusted_public_keys' => [
+                // 'org-release-2026' => 'BASE64_OR_HEX_32_BYTE_ED25519_PUBLIC_KEY',
+            ],
+        ],
+        'git_credentials' => [
+            // 'github-private' => [
+            //     'type' => 'bearer',
+            //     'token' => getenv('PAPIHOST_GIT_TOKEN') ?: '',
+            //     'allowed_hosts' => ['github.com', 'api.github.com', 'codeload.github.com'],
+            // ],
+        ],
+        'registries' => [],
+        'allowed_registry_hosts' => [
+            'github.com',
+            'raw.githubusercontent.com',
+            'gitlab.com',
+            'codeberg.org',
+        ],
     ],
 ];
 `;

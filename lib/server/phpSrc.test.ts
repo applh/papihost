@@ -420,7 +420,7 @@ test('generateConfigPhpContent and buildPhpSrcZip emit custom forms.email_aliase
   assert.ok(cfg.includes("'url' => 'https://hooks.slack.example/services/a/b/c',"));
 });
 
-test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 83-tool parity with php-src/src/McpServer.php', () => {
+test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 86-tool parity with php-src/src/McpServer.php', () => {
   const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
   assert.ok(mcpServerPhp);
 
@@ -430,8 +430,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 83-tool parity with php-src
   );
   const docToolNames = PHP_MCP_TOOLS.map((t) => t.name);
 
-  assert.equal(phpToolNames.length, 83, `Expected 83 tools in McpServer.php, found ${phpToolNames.length}`);
-  assert.equal(docToolNames.length, 83, `Expected 83 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
+  assert.equal(phpToolNames.length, 86, `Expected 86 tools in McpServer.php, found ${phpToolNames.length}`);
+  assert.equal(docToolNames.length, 86, `Expected 86 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
 
   const docSet = new Set(docToolNames);
   const phpSet = new Set(phpToolNames);
@@ -447,8 +447,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 83-tool parity with php-src
   );
   assert.equal(
     PHP_MCP_TOOLS.filter((t) => t.category === 'plugins').length,
-    16,
-    'Expected 16 documented Plugin Ecosystem tools'
+    19,
+    'Expected 19 documented Plugin Ecosystem tools'
   );
 });
 
@@ -504,6 +504,8 @@ test('PHP ZIP Plugin engine classes are strict-typed, packaged in upgrades & ZIP
   const pluginFiles = [
     'src/Plugins/PluginManifestValidator.php',
     'src/Plugins/PluginSecurityScanner.php',
+    'src/Plugins/PluginSignatureVerifier.php',
+    'src/Plugins/PluginRegistryService.php',
     'src/Plugins/PluginStore.php',
     'src/Plugins/PluginContext.php',
     'src/Plugins/PluginArchiveService.php',
@@ -522,6 +524,10 @@ test('PHP ZIP Plugin engine classes are strict-typed, packaged in upgrades & ZIP
     assert.ok(upgradePaths.has(rel), `${rel} must be packaged in agent upgrades`);
   }
 
+  const signCli = readPhpSrcFile('bin/plugin_sign.php');
+  assert.ok(signCli && signCli.content.includes("PHP_SAPI !== 'cli'"));
+  assert.ok(upgradePaths.has('bin/plugin_sign.php'));
+
   assert.equal(upgradePaths.has('tests/plugins_test.php'), false);
   const pluginsTest = readPhpSrcFile('tests/plugins_test.php');
   assert.ok(pluginsTest && pluginsTest.content.includes("PHP_SAPI !== 'cli'"));
@@ -533,6 +539,10 @@ test('PHP ZIP Plugin engine classes are strict-typed, packaged in upgrades & ZIP
   assert.ok(cfgPhp.includes("'plugins' => ["));
   assert.ok(cfgPhp.includes("'safe_mode' => false,"));
   assert.ok(cfgPhp.includes("'block_high_risk_php' => true,"));
+  assert.ok(cfgPhp.includes("'signing' => ["));
+  assert.ok(cfgPhp.includes("'git_credentials' => ["));
+  assert.ok(cfgPhp.includes("'registries' => [],"));
+  assert.ok(cfgPhp.includes("'api.github.com',"));
 
   const zipBuf = await buildPhpSrcZip();
   const zip = await JSZip.loadAsync(zipBuf);
@@ -540,6 +550,9 @@ test('PHP ZIP Plugin engine classes are strict-typed, packaged in upgrades & ZIP
   assert.ok(entryNames.includes('papihost-php/storage/plugins/'));
   assert.ok(entryNames.includes('papihost-php/src/Plugins/PluginManager.php'));
   assert.ok(entryNames.includes('papihost-php/src/Plugins/PluginRuntime.php'));
+  assert.ok(entryNames.includes('papihost-php/src/Plugins/PluginSignatureVerifier.php'));
+  assert.ok(entryNames.includes('papihost-php/src/Plugins/PluginRegistryService.php'));
+  assert.ok(entryNames.includes('papihost-php/bin/plugin_sign.php'));
 
   const fc = readPhpSrcFile('src/FrontController.php');
   const mcp = readPhpSrcFile('src/McpServer.php');

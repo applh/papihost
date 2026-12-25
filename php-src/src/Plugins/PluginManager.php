@@ -14,6 +14,8 @@ final class PluginManager
     private readonly PluginStore $store;
     private readonly PluginArchiveService $archives;
     private readonly PluginRuntime $runtime;
+    private readonly PluginSignatureVerifier $signatures;
+    private readonly PluginRegistryService $registries;
     /** @var array<string, mixed> */
     private readonly array $config;
 
@@ -31,6 +33,8 @@ final class PluginManager
         $this->store = new PluginStore($dbPath, $maxErrors);
         $this->archives = new PluginArchiveService($config);
         $this->runtime = new PluginRuntime($this->store, $this->archives, $config);
+        $this->signatures = new PluginSignatureVerifier($config);
+        $this->registries = new PluginRegistryService($config, $this->store);
     }
 
     public function runtime(): PluginRuntime
@@ -69,6 +73,15 @@ final class PluginManager
             'supported_git_providers' => ['github.com', 'gitlab.com', 'bitbucket.org', 'codeberg.org'],
             'zip_extension_loaded' => class_exists(\ZipArchive::class),
             'sqlite_extension_loaded' => extension_loaded('pdo_sqlite'),
+            'domain_scoping' => true,
+            'signing' => [
+                'algorithm' => 'Ed25519',
+                'require_signature' => $this->signatures->isSignatureRequired(),
+                'sodium_loaded' => PluginSignatureVerifier::isSodiumAvailable(),
+                'trusted_keys' => $this->signatures->listTrustedKeyMetadata(),
+            ],
+            'credential_profiles' => $this->archives->listCredentialProfiles(),
+            'registries' => $this->registries->getConfiguredRegistries(),
         ];
     }
 
@@ -173,11 +186,20 @@ final class PluginManager
         $ref = trim((string) ($payload['ref'] ?? $payload['branch'] ?? ''));
         $subpath = trim((string) ($payload['subpath'] ?? ''));
         $sha256 = isset($payload['sha256']) ? trim((string) $payload['sha256']) : null;
+        $credentialId = isset($payload['credential_id']) ? trim((string) $payload['credential_id']) : null;
+        $signature = isset($payload['signature']) ? trim((string) $payload['signature']) : null;
+        $signatureKeyId = isset($payload['signature_key_id']) ? trim((string) $payload['signature_key_id']) : null;
 
-        $staged = $this->archives->fetchRemoteToStaging($url, $ref, $subpath, $sha256);
+        $staged = $this->archives->fetchRemoteToStaging($url, $ref, $subpath, $sha256, $credentialId);
+        $sigCheck = $this->signatures->verifyFile(
+            $this->archives->getStagedZipPath((string) $staged['upload_id']),
+            $signature,
+            $signatureKeyId
+        );
         $inspection = $this->archives->inspectStagedZip($staged['upload_id'], (string) $staged['subpath']);
 
         return array_merge($staged, [
+            'signature_verification' => $sigCheck,
             'inspection' => $inspection,
         ]);
     }
@@ -195,6 +217,7 @@ final class PluginManager
 
     /**
      * Installs or upgrades a plugin from upload_id, zip_base64, url, or git_url.
+     * Supports named server-side `credential_id` profiles and dual-mode Ed25519 `signature` verification.
      *
      * @param array<string, mixed> $payload
      * @return array<string, mixed>
@@ -208,6 +231,9 @@ final class PluginManager
         $ref = trim((string) ($payload['ref'] ?? $payload['branch'] ?? ''));
         $subpath = trim((string) ($payload['subpath'] ?? ''));
         $expectedSha256 = isset($payload['sha256']) ? trim((string) $payload['sha256']) : null;
+        $credentialId = isset($payload['credential_id']) ? trim((string) $payload['credential_id']) : null;
+        $signature = isset($payload['signature']) ? trim((string) $payload['signature']) : null;
+        $signatureKeyId = isset($payload['signature_key_id']) ? trim((string) $payload['signature_key_id']) : null;
         $activate = !empty($payload['activate']);
         $dryRun = !empty($payload['dry_run']);
 
@@ -224,7 +250,7 @@ final class PluginManager
                 $createdTempStage = true;
             } elseif ($gitUrl !== '' || $url !== '') {
                 $targetUrl = $gitUrl !== '' ? $gitUrl : $url;
-                $staged = $this->archives->fetchRemoteToStaging($targetUrl, $ref, $subpath, $expectedSha256);
+                $staged = $this->archives->fetchRemoteToStaging($targetUrl, $ref, $subpath, $expectedSha256, $credentialId);
                 $uploadId = (string) $staged['upload_id'];
                 $sourceType = (string) $staged['source_type'];
                 $sourceUrl = (string) $staged['original_url'];
@@ -237,6 +263,9 @@ final class PluginManager
         }
 
         try {
+            $zipPath = $this->archives->getStagedZipPath($uploadId);
+            $sigVerification = $this->signatures->verifyFile($zipPath, $signature, $signatureKeyId);
+
             $inspection = $this->archives->inspectStagedZip($uploadId, $resolvedSubpath);
             if (!$inspection['ok'] || !is_array($inspection['manifest'])) {
                 $errs = $inspection['manifest_validation']['errors'] ?? ['Manifest validation failed.'];
@@ -271,6 +300,7 @@ final class PluginManager
                     'slug' => $slug,
                     'version' => $version,
                     'source_type' => $sourceType,
+                    'signature_verification' => $sigVerification,
                     'inspection' => $inspection,
                 ];
             }
@@ -311,6 +341,10 @@ final class PluginManager
                 'source_ref' => $sourceRef,
                 'source_subpath' => $resolvedSubpath,
                 'sha256' => (string) $inspection['sha256'],
+                'signature_status' => (string) $sigVerification['status'],
+                'signature_key_id' => (string) ($sigVerification['key_id'] ?? ''),
+                'domain_scope_mode' => $existing !== null ? (string) ($existing['domain_scope_mode'] ?? 'all') : 'all',
+                'scoped_domains' => $existing !== null && is_array($existing['scoped_domains'] ?? null) ? $existing['scoped_domains'] : [],
                 'manifest' => $manifest,
                 'settings' => $mergedSettings,
                 'scan_report' => $scan,
@@ -325,6 +359,8 @@ final class PluginManager
                 'previous_version' => $previousVersion,
                 'source_type' => $sourceType,
                 'sha256' => (string) $inspection['sha256'],
+                'signature_status' => (string) $sigVerification['status'],
+                'signature_key_id' => (string) ($sigVerification['key_id'] ?? ''),
             ]);
 
             $this->runtime->reset();
@@ -343,6 +379,7 @@ final class PluginManager
                 'slug' => $slug,
                 'version' => $version,
                 'enabled' => false,
+                'signature_verification' => $sigVerification,
                 'plugin' => $this->store->getPlugin($slug),
                 'security_scan' => $scan,
             ];
@@ -604,5 +641,95 @@ final class PluginManager
             'routes' => $routes,
             'mcp_tools' => $mcpTools,
         ];
+    }
+
+    /**
+     * Configures host-wide vs allowlisted domain scope and/or per-domain enablement & settings overrides.
+     *
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    public function setDomainScope(array $payload, string $actor = 'admin'): array
+    {
+        $cleanSlug = strtolower(trim((string) ($payload['slug'] ?? '')));
+        $plugin = $this->store->getPlugin($cleanSlug);
+        if ($plugin === null) {
+            throw new \InvalidArgumentException(sprintf("Plugin '%s' is not installed.", $cleanSlug));
+        }
+
+        if (isset($payload['domain_scope_mode']) || isset($payload['scoped_domains'])) {
+            $mode = isset($payload['domain_scope_mode'])
+                ? ((string) $payload['domain_scope_mode'] === 'allowlist' ? 'allowlist' : 'all')
+                : (string) ($plugin['domain_scope_mode'] ?? 'all');
+            $domains = is_array($payload['scoped_domains'] ?? null)
+                ? array_values(array_map('strval', $payload['scoped_domains']))
+                : (is_array($plugin['scoped_domains'] ?? null) ? $plugin['scoped_domains'] : []);
+            $this->store->updateDomainScope($cleanSlug, $mode, $domains);
+        }
+
+        $targetDomain = isset($payload['domain']) ? PluginStore::normalizeDomain($payload['domain']) : '';
+        if (isset($payload['domain']) && trim((string) $payload['domain']) !== '' && $targetDomain === '') {
+            throw new \InvalidArgumentException('Invalid domain hostname.');
+        }
+
+        if ($targetDomain !== '') {
+            if (!empty($payload['remove'])) {
+                $this->store->deleteDomainOverride($cleanSlug, $targetDomain);
+            } else {
+                $existingOverrides = is_array($plugin['domain_overrides'] ?? null) ? $plugin['domain_overrides'] : [];
+                $existingOv = is_array($existingOverrides[$targetDomain] ?? null) ? $existingOverrides[$targetDomain] : null;
+
+                $ovEnabled = array_key_exists('enabled', $payload)
+                    ? ($payload['enabled'] === null ? null : (bool) $payload['enabled'])
+                    : ($existingOv !== null ? $existingOv['enabled'] : null);
+
+                $rawSettings = is_array($payload['settings'] ?? null)
+                    ? $payload['settings']
+                    : ($existingOv !== null && is_array($existingOv['settings']) ? $existingOv['settings'] : []);
+
+                // Sanitize only the keys actually overridden for this domain against the plugin schema
+                $sanitizedFull = PluginManifestValidator::sanitizeSettings($plugin['manifest'], $rawSettings);
+                $sanitizedPartial = [];
+                foreach (array_keys($rawSettings) as $k) {
+                    if (array_key_exists($k, $sanitizedFull)) {
+                        $sanitizedPartial[$k] = $sanitizedFull[$k];
+                    }
+                }
+
+                $this->store->upsertDomainOverride($cleanSlug, $targetDomain, $ovEnabled, $sanitizedPartial);
+            }
+        }
+
+        $this->store->appendEvent($cleanSlug, 'domain_scope_updated', $actor, [
+            'domain' => $targetDomain !== '' ? $targetDomain : null,
+            'remove' => !empty($payload['remove']),
+            'domain_scope_mode' => $payload['domain_scope_mode'] ?? null,
+        ]);
+
+        $this->runtime->reset();
+
+        return [
+            'ok' => true,
+            'slug' => $cleanSlug,
+            'plugin' => $this->store->getPlugin($cleanSlug),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    public function listRegistry(array $payload = []): array
+    {
+        return $this->registries->listCatalog($payload);
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    public function checkUpdates(array $payload = []): array
+    {
+        return $this->registries->checkUpdates($payload);
     }
 }

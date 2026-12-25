@@ -50,6 +50,10 @@ final class PluginStore
                 source_ref TEXT NOT NULL DEFAULT "",
                 source_subpath TEXT NOT NULL DEFAULT "",
                 sha256 TEXT NOT NULL DEFAULT "",
+                signature_status TEXT NOT NULL DEFAULT "unsigned",
+                signature_key_id TEXT NOT NULL DEFAULT "",
+                domain_scope_mode TEXT NOT NULL DEFAULT "all",
+                scoped_domains_json TEXT NOT NULL DEFAULT "[]",
                 manifest_json TEXT NOT NULL,
                 settings_json TEXT NOT NULL DEFAULT "{}",
                 scan_report_json TEXT NOT NULL DEFAULT "{}",
@@ -57,6 +61,37 @@ final class PluginStore
                 last_error TEXT NOT NULL DEFAULT "",
                 installed_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            )'
+        );
+
+        // Safe additive column migrations for pre-existing plugins.sqlite databases
+        $existingCols = [];
+        $colStmt = $pdo->query('PRAGMA table_info(plugins)');
+        if ($colStmt !== false) {
+            foreach ($colStmt->fetchAll() as $colRow) {
+                $existingCols[(string) ($colRow['name'] ?? '')] = true;
+            }
+        }
+        $migrations = [
+            'signature_status' => 'ALTER TABLE plugins ADD COLUMN signature_status TEXT NOT NULL DEFAULT "unsigned"',
+            'signature_key_id' => 'ALTER TABLE plugins ADD COLUMN signature_key_id TEXT NOT NULL DEFAULT ""',
+            'domain_scope_mode' => 'ALTER TABLE plugins ADD COLUMN domain_scope_mode TEXT NOT NULL DEFAULT "all"',
+            'scoped_domains_json' => 'ALTER TABLE plugins ADD COLUMN scoped_domains_json TEXT NOT NULL DEFAULT "[]"',
+        ];
+        foreach ($migrations as $col => $ddl) {
+            if (!isset($existingCols[$col])) {
+                $pdo->exec($ddl);
+            }
+        }
+
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS plugin_domain_overrides (
+                slug TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                enabled INTEGER,
+                settings_json TEXT NOT NULL DEFAULT "{}",
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (slug, domain)
             )'
         );
 
@@ -139,15 +174,22 @@ final class PluginStore
     public function upsertPlugin(array $record): void
     {
         $now = gmdate('c');
+        $scopeMode = ($record['domain_scope_mode'] ?? 'all') === 'allowlist' ? 'allowlist' : 'all';
+        $scopedDomains = is_array($record['scoped_domains'] ?? null)
+            ? array_values(array_unique(array_filter(array_map([self::class, 'normalizeDomain'], $record['scoped_domains']))))
+            : [];
+
         $stmt = $this->pdo()->prepare(
             'INSERT INTO plugins (
                 slug, name, active_version, previous_version, installed_versions_json,
                 enabled, source_type, source_url, source_ref, source_subpath, sha256,
+                signature_status, signature_key_id, domain_scope_mode, scoped_domains_json,
                 manifest_json, settings_json, scan_report_json, error_count, last_error,
                 installed_at, updated_at
             ) VALUES (
                 :slug, :name, :active_version, :previous_version, :installed_versions_json,
                 :enabled, :source_type, :source_url, :source_ref, :source_subpath, :sha256,
+                :signature_status, :signature_key_id, :domain_scope_mode, :scoped_domains_json,
                 :manifest_json, :settings_json, :scan_report_json, :error_count, :last_error,
                 :installed_at, :updated_at
             )
@@ -162,6 +204,10 @@ final class PluginStore
                 source_ref = excluded.source_ref,
                 source_subpath = excluded.source_subpath,
                 sha256 = excluded.sha256,
+                signature_status = excluded.signature_status,
+                signature_key_id = excluded.signature_key_id,
+                domain_scope_mode = excluded.domain_scope_mode,
+                scoped_domains_json = excluded.scoped_domains_json,
                 manifest_json = excluded.manifest_json,
                 settings_json = excluded.settings_json,
                 scan_report_json = excluded.scan_report_json,
@@ -182,6 +228,10 @@ final class PluginStore
             ':source_ref' => (string) ($record['source_ref'] ?? ''),
             ':source_subpath' => (string) ($record['source_subpath'] ?? ''),
             ':sha256' => (string) ($record['sha256'] ?? ''),
+            ':signature_status' => (string) ($record['signature_status'] ?? 'unsigned'),
+            ':signature_key_id' => (string) ($record['signature_key_id'] ?? ''),
+            ':domain_scope_mode' => $scopeMode,
+            ':scoped_domains_json' => json_encode($scopedDomains, JSON_UNESCAPED_SLASHES),
             ':manifest_json' => json_encode($record['manifest'] ?? [], JSON_UNESCAPED_SLASHES),
             ':settings_json' => json_encode($record['settings'] ?? [], JSON_UNESCAPED_SLASHES),
             ':scan_report_json' => json_encode($record['scan_report'] ?? [], JSON_UNESCAPED_SLASHES),
@@ -190,6 +240,103 @@ final class PluginStore
             ':installed_at' => (string) ($record['installed_at'] ?? $now),
             ':updated_at' => $now,
         ]);
+    }
+
+    /**
+     * Updates a plugin's host-wide vs allowlisted domain scope.
+     *
+     * @param string[] $domains
+     */
+    public function updateDomainScope(string $slug, string $mode, array $domains): void
+    {
+        $cleanMode = $mode === 'allowlist' ? 'allowlist' : 'all';
+        $cleanDomains = array_values(array_unique(array_filter(array_map([self::class, 'normalizeDomain'], $domains))));
+        $stmt = $this->pdo()->prepare(
+            'UPDATE plugins SET domain_scope_mode = ?, scoped_domains_json = ?, updated_at = ? WHERE slug = ?'
+        );
+        $stmt->execute([
+            $cleanMode,
+            json_encode($cleanDomains, JSON_UNESCAPED_SLASHES),
+            gmdate('c'),
+            $slug,
+        ]);
+    }
+
+    /**
+     * Upserts a per-domain enablement and/or settings override for a plugin.
+     *
+     * @param ?bool $enabled null = inherit host scope, true = force enabled, false = force disabled
+     * @param array<string, mixed> $settings
+     */
+    public function upsertDomainOverride(string $slug, string $domain, ?bool $enabled, array $settings): void
+    {
+        $cleanDomain = self::normalizeDomain($domain);
+        if ($cleanDomain === '') {
+            throw new \InvalidArgumentException('Invalid domain hostname for plugin override.');
+        }
+
+        $stmt = $this->pdo()->prepare(
+            'INSERT INTO plugin_domain_overrides (slug, domain, enabled, settings_json, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(slug, domain) DO UPDATE SET
+                 enabled = excluded.enabled,
+                 settings_json = excluded.settings_json,
+                 updated_at = excluded.updated_at'
+        );
+        $stmt->execute([
+            $slug,
+            $cleanDomain,
+            $enabled === null ? null : ($enabled ? 1 : 0),
+            json_encode($settings, JSON_UNESCAPED_SLASHES),
+            gmdate('c'),
+        ]);
+    }
+
+    public function deleteDomainOverride(string $slug, string $domain): void
+    {
+        $cleanDomain = self::normalizeDomain($domain);
+        if ($cleanDomain === '') {
+            return;
+        }
+        $stmt = $this->pdo()->prepare('DELETE FROM plugin_domain_overrides WHERE slug = ? AND domain = ?');
+        $stmt->execute([$slug, $cleanDomain]);
+    }
+
+    /**
+     * @return array<string, array{domain: string, enabled: ?bool, settings: array<string, mixed>, updated_at: string}>
+     */
+    public function listDomainOverrides(string $slug): array
+    {
+        $stmt = $this->pdo()->prepare(
+            'SELECT domain, enabled, settings_json, updated_at FROM plugin_domain_overrides WHERE slug = ? ORDER BY domain ASC'
+        );
+        $stmt->execute([$slug]);
+        $out = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $dom = (string) $row['domain'];
+            $decoded = json_decode((string) ($row['settings_json'] ?? '{}'), true);
+            $out[$dom] = [
+                'domain' => $dom,
+                'enabled' => $row['enabled'] === null ? null : ((int) $row['enabled'] === 1),
+                'settings' => is_array($decoded) ? $decoded : [],
+                'updated_at' => (string) ($row['updated_at'] ?? ''),
+            ];
+        }
+        return $out;
+    }
+
+    public static function normalizeDomain(mixed $raw): string
+    {
+        $host = strtolower(trim((string) $raw));
+        $host = preg_replace('/:\d+$/', '', $host) ?? $host;
+        $host = rtrim($host, '.');
+        if ($host === '' || strlen($host) > 253) {
+            return '';
+        }
+        if (preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/', $host) !== 1) {
+            return '';
+        }
+        return $host;
     }
 
     public function setEnabled(string $slug, bool $enabled, bool $resetErrors = false): void
@@ -219,6 +366,8 @@ final class PluginStore
         $pdo = $this->pdo();
         $stmt = $pdo->prepare('DELETE FROM plugins WHERE slug = ?');
         $stmt->execute([$slug]);
+        $ovStmt = $pdo->prepare('DELETE FROM plugin_domain_overrides WHERE slug = ?');
+        $ovStmt->execute([$slug]);
         if ($purgeKv) {
             $kvStmt = $pdo->prepare('DELETE FROM plugin_kv WHERE slug = ?');
             $kvStmt->execute([$slug]);
@@ -372,9 +521,11 @@ final class PluginStore
         $settings = json_decode((string) ($row['settings_json'] ?? '{}'), true);
         $scanReport = json_decode((string) ($row['scan_report_json'] ?? '{}'), true);
         $versions = json_decode((string) ($row['installed_versions_json'] ?? '[]'), true);
+        $scopedDomains = json_decode((string) ($row['scoped_domains_json'] ?? '[]'), true);
+        $slug = (string) $row['slug'];
 
         return [
-            'slug' => (string) $row['slug'],
+            'slug' => $slug,
             'name' => (string) $row['name'],
             'active_version' => (string) $row['active_version'],
             'previous_version' => $row['previous_version'] !== null && $row['previous_version'] !== ''
@@ -387,6 +538,11 @@ final class PluginStore
             'source_ref' => (string) ($row['source_ref'] ?? ''),
             'source_subpath' => (string) ($row['source_subpath'] ?? ''),
             'sha256' => (string) ($row['sha256'] ?? ''),
+            'signature_status' => (string) ($row['signature_status'] ?? 'unsigned'),
+            'signature_key_id' => (string) ($row['signature_key_id'] ?? ''),
+            'domain_scope_mode' => (($row['domain_scope_mode'] ?? 'all') === 'allowlist') ? 'allowlist' : 'all',
+            'scoped_domains' => is_array($scopedDomains) ? $scopedDomains : [],
+            'domain_overrides' => $this->listDomainOverrides($slug),
             'manifest' => is_array($manifest) ? $manifest : [],
             'settings' => is_array($settings) ? $settings : [],
             'scan_report' => is_array($scanReport) ? $scanReport : [],

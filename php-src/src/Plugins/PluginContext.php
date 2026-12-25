@@ -19,6 +19,7 @@ final class PluginContext
     /** @var string[] */
     private readonly array $capabilities;
     private readonly PluginStore $store;
+    private ?string $currentDomain = null;
 
     /** @var array<string, array<int, callable>> */
     private array $hooks = [];
@@ -36,7 +37,8 @@ final class PluginContext
         string $version,
         array $manifest,
         array $settings,
-        PluginStore $store
+        PluginStore $store,
+        ?string $currentDomain = null
     ) {
         $this->slug = $slug;
         $this->version = $version;
@@ -45,6 +47,29 @@ final class PluginContext
         $caps = is_array($manifest['capabilities'] ?? null) ? $manifest['capabilities'] : [];
         $this->capabilities = array_values(array_map(static fn($c): string => (string) $c, $caps));
         $this->store = $store;
+        $this->currentDomain = $currentDomain;
+    }
+
+    /**
+     * Returns a lightweight domain-scoped view of this context with merged domain settings.
+     *
+     * @param array<string, mixed> $mergedSettings
+     */
+    public function forDomain(?string $domain, array $mergedSettings): self
+    {
+        return new self(
+            $this->slug,
+            $this->version,
+            $this->manifest,
+            $mergedSettings,
+            $this->store,
+            $domain
+        );
+    }
+
+    public function currentDomain(): ?string
+    {
+        return $this->currentDomain;
     }
 
     public function slug(): string

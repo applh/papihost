@@ -213,6 +213,7 @@ return [
         // Optional remote host allowlist for URL/Git plugin installs (empty = any public HTTPS host via ProxySecurityGuard)
         'allowed_zip_hosts' => [
             'github.com',
+            'api.github.com',
             'codeload.github.com',
             'objects.githubusercontent.com',
             'release-assets.githubusercontent.com',
@@ -222,6 +223,27 @@ return [
         ],
         'block_high_risk_php' => true, // Block critical PHP primitives (eval, exec, shell_exec, proc_open, backticks)
         'max_runtime_errors' => 5,     // Circuit breaker: auto-disable plugin after N runtime exceptions
+        // Dual-mode Ed25519 detached signature verification (ext-sodium)
+        // Generate keys & sign ZIPs with: php bin/plugin_sign.php keygen | sign
+        'signing' => [
+            'require_signature' => false, // Set true in production to reject unsigned plugin ZIPs
+            'trusted_public_keys' => [
+                // 'release-key-1' => getenv('PAPIHOST_PLUGIN_SIGNING_PUBKEY') ?: '',
+            ],
+        ],
+        // Named server-side credential profiles for private Git repositories (never exposed to browser or MCP)
+        'git_credentials' => [
+            // 'github_internal' => [
+            //     'provider' => 'github', // github | gitlab | bitbucket | codeberg | bearer | basic
+            //     'token' => getenv('PAPIHOST_GIT_GITHUB_TOKEN') ?: '',
+            //     'username' => '', // Optional for bitbucket/basic auth
+            //     'allowed_hosts' => ['github.com', 'api.github.com', 'codeload.github.com'],
+            // ],
+        ],
+        // Static HTTPS JSON plugin catalog feeds (papihost.plugin_registry/v1) for discovery & update checks
+        'registries' => [],
+        // Optional separate allowlist for registry.json feed hosts (defaults to allowed_zip_hosts when omitted)
+        'allowed_registry_hosts' => [],
     ],
 
     // Static multi-domain front-site registry (merged with dynamic domains.sqlite into config/domains.cache.php)

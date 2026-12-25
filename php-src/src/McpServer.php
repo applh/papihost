@@ -68,6 +68,7 @@ final class McpServer
         'plugins.settings.set',
         'plugins.rollback',
         'plugins.uninstall',
+        'plugins.scope.set',
     ];
 
     /** @var string[] */
@@ -108,6 +109,9 @@ final class McpServer
         'papihost_plugins_uninstall',
         'papihost_plugins_events',
         'papihost_plugins_test',
+        'papihost_plugins_set_domain_scope',
+        'papihost_plugins_registry_list',
+        'papihost_plugins_check_updates',
     ];
 
     /** @var string[] */
@@ -1199,6 +1203,12 @@ final class McpServer
             ],
             'papihost_plugins_events' => ['action' => 'plugins.events', 'payload' => $args],
             'papihost_plugins_test' => ['action' => 'plugins.test', 'payload' => ['slug' => (string) ($args['slug'] ?? '')]],
+            'papihost_plugins_set_domain_scope' => [
+                'action' => 'plugins.scope.set',
+                'payload' => array_merge($args, ['actor' => $actor]),
+            ],
+            'papihost_plugins_registry_list' => ['action' => 'plugins.registry.list', 'payload' => $args],
+            'papihost_plugins_check_updates' => ['action' => 'plugins.updates.check', 'payload' => $args],
             default => null,
         };
     }
@@ -1680,17 +1690,20 @@ final class McpServer
                 'chunk_base64' => ['type' => 'string', 'description' => 'Base64-encoded chunk bytes.'],
                 'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 digest verified on the final chunk.'],
             ], ['chunk_index', 'total_chunks', 'chunk_base64']),
-            $this->toolDef('papihost_plugins_zip_fetch_url', '[root_admin only] Safely download a plugin ZIP from a direct HTTPS .zip URL or Git repository (GitHub, GitLab, Bitbucket, Codeberg) into private staging and inspect it.', [
+            $this->toolDef('papihost_plugins_zip_fetch_url', '[root_admin only] Safely download a plugin ZIP from a direct HTTPS .zip URL or Git repository (GitHub, GitLab, Bitbucket, Codeberg) into private staging and inspect it, with optional server-side Git credential profile and Ed25519 signature verification.', [
                 'url' => ['type' => 'string', 'description' => 'Direct HTTPS .zip URL or Git repository URL.'],
                 'ref' => ['type' => 'string', 'description' => 'Optional Git branch, tag, or commit ref override.'],
                 'subpath' => ['type' => 'string', 'description' => 'Optional monorepo subfolder containing plugin.json.'],
                 'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 checksum.'],
+                'credential_id' => ['type' => 'string', 'description' => 'Optional named server-side Git credential profile from plugins.git_credentials (never pass raw tokens).'],
+                'signature' => ['type' => 'string', 'description' => 'Optional detached Ed25519 signature (base64 or 128-char hex) verified against plugins.signing.trusted_public_keys.'],
+                'signature_key_id' => ['type' => 'string', 'description' => 'Optional trusted public key ID hint for Ed25519 verification.'],
             ], ['url']),
             $this->toolDef('papihost_plugins_zip_inspect', '[root_admin only] Inspect a staged plugin ZIP archive (manifest validation, file list, SHA-256, Zip Slip checks, and static PHP security scan) without installing.', [
                 'upload_id' => ['type' => 'string', 'description' => 'Staged upload ID (pzip_...).'],
                 'subpath' => ['type' => 'string', 'description' => 'Optional monorepo subfolder inside the archive.'],
             ], ['upload_id']),
-            $this->toolDef('papihost_plugins_install', '[root_admin only] Install or upgrade a plugin from upload_id, inline zip_base64, direct HTTPS .zip url, or git_url (supports dry_run and activate: false).', [
+            $this->toolDef('papihost_plugins_install', '[root_admin only] Install or upgrade a plugin from upload_id, inline zip_base64, direct HTTPS .zip url, or git_url (supports dry_run, activate: false, named Git credential_id, and Ed25519 signature verification).', [
                 'upload_id' => ['type' => 'string', 'description' => 'Staged upload ID from papihost_plugins_zip_stage or fetch_url.'],
                 'zip_base64' => ['type' => 'string', 'description' => 'Inline base64-encoded plugin ZIP archive.'],
                 'url' => ['type' => 'string', 'description' => 'Direct HTTPS .zip URL.'],
@@ -1698,6 +1711,9 @@ final class McpServer
                 'ref' => ['type' => 'string', 'description' => 'Optional Git branch, tag, or commit ref.'],
                 'subpath' => ['type' => 'string', 'description' => 'Optional monorepo subfolder containing plugin.json.'],
                 'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 checksum.'],
+                'credential_id' => ['type' => 'string', 'description' => 'Optional named server-side Git credential profile from plugins.git_credentials.'],
+                'signature' => ['type' => 'string', 'description' => 'Optional detached Ed25519 signature (base64 or hex) verified against trusted_public_keys.'],
+                'signature_key_id' => ['type' => 'string', 'description' => 'Optional trusted public key ID hint.'],
                 'activate' => ['type' => 'boolean', 'description' => 'Enable immediately after install (default false — install disabled first).'],
                 'dry_run' => ['type' => 'boolean', 'description' => 'Validate and scan without extracting or modifying SQLite.'],
             ]),
@@ -1725,6 +1741,24 @@ final class McpServer
             $this->toolDef('papihost_plugins_test', '[root_admin only] Run a non-destructive boot diagnostic test on an installed plugin and list its registered hooks, /_plugins routes, and MCP tools.', [
                 'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
             ], ['slug']),
+            $this->toolDef('papihost_plugins_set_domain_scope', '[root_admin only] Configure host-wide vs allowlisted domain scope and/or per-domain enablement and settings overrides for an installed plugin.', [
+                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
+                'domain_scope_mode' => ['type' => 'string', 'enum' => ['all', 'allowlist'], 'description' => 'Whether the plugin applies to all hosted domains or only scoped_domains.'],
+                'scoped_domains' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'List of hostnames when domain_scope_mode is allowlist.'],
+                'domain' => ['type' => 'string', 'description' => 'Optional single domain hostname to create, update, or remove a per-domain override.'],
+                'enabled' => ['type' => ['boolean', 'null'], 'description' => 'Per-domain override enablement (true = force enabled, false = force disabled, null = inherit host scope).'],
+                'settings' => ['type' => 'object', 'description' => 'Optional per-domain settings override object merged on top of host settings.'],
+                'remove' => ['type' => 'boolean', 'description' => 'Set true to remove the per-domain override for the specified domain.'],
+            ], ['slug']),
+            $this->toolDef('papihost_plugins_registry_list', '[root_admin only] Fetch and validate static JSON plugin registry feeds (plugins.registries or explicit registry_url), annotated with installed status and SemVer update availability.', [
+                'registry_url' => ['type' => 'string', 'description' => 'Optional HTTPS URL to a papihost.plugin_registry/v1 JSON feed (defaults to plugins.registries).'],
+                'search' => ['type' => 'string', 'description' => 'Optional slug, name, description, or author search filter.'],
+                'category' => ['type' => 'string', 'description' => 'Optional category filter (e.g. security, frontend, seo, observability).'],
+                'refresh' => ['type' => 'boolean', 'description' => 'Bypass the 5-minute local registry feed cache.'],
+            ]),
+            $this->toolDef('papihost_plugins_check_updates', '[root_admin only] Compare all installed plugins against configured static JSON registry feeds and report available SemVer updates, SHA-256 digests, and signature status.', [
+                'registry_url' => ['type' => 'string', 'description' => 'Optional HTTPS registry.json feed URL override.'],
+            ]),
         ];
     }
 

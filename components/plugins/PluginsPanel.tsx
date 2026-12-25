@@ -14,6 +14,9 @@ import {
   FolderGit2,
   Globe,
   History,
+  KeyRound,
+  Layers,
+  PackageSearch,
   Play,
   Power,
   Puzzle,
@@ -36,6 +39,12 @@ import {
   type ManifestValidationResult,
   type PhpSecurityScanResult,
 } from '@/lib/pluginManifest';
+import {
+  isUpdateAvailable,
+  validateEd25519KeyOrSignatureFormat,
+  type PluginRegistryEntry,
+  type PluginRegistryFeed,
+} from '@/lib/pluginRegistry';
 import type {
   ExamplePluginItem,
   HostItem,
@@ -53,7 +62,7 @@ interface PluginsPanelProps {
   onNavigate: (section: NavSection) => void;
 }
 
-type SubTab = 'installed' | 'install' | 'examples' | 'validator';
+type SubTab = 'installed' | 'install' | 'registry' | 'examples' | 'validator';
 type InstallMode = 'upload' | 'url' | 'git';
 
 const STARTER_PHP_CODE = `<?php
@@ -105,19 +114,24 @@ const BEST_PRACTICES = [
       'Keep activate: false during install so you can review the static scan report, run papihost_plugins_test, and set initial configuration before exposing hooks or routes.',
   },
   {
-    title: 'Pin Git Releases to Tags or Commit SHAs + SHA-256',
+    title: 'Pin Git Releases to Tags + SHA-256 + Ed25519 Signatures',
     detail:
-      'Avoid tracking moving branches like main in production. Pin URL/Git installs to immutable release tags (e.g. v1.2.0) and supply an expected SHA-256 digest.',
+      'Pin URL/Git installs to immutable release tags (e.g. v1.2.0), supply a SHA-256 digest, and sign release ZIPs with php-src/bin/plugin_sign.php (ext-sodium Ed25519) before enabling require_signature = true.',
   },
   {
-    title: 'Least-Privilege Capabilities & Namespaced MCP Tools',
+    title: 'Use Named Server-Side Git Credential Profiles',
     detail:
-      'Declare only the capabilities the plugin actually calls. Prefix every custom MCP tool with plugin_<slug>_ and mark read-only tools accurately so read-only hosts stay safe.',
+      'Never paste raw GitHub/GitLab PATs in the browser or MCP payloads. Define named profiles in config.php plugins.git_credentials and reference only credential_id.',
   },
   {
-    title: 'Store State in Isolated KV Storage, Never Inside public/',
+    title: 'Roll Out Gradually with Per-Domain Scoping',
     detail:
-      'Plugins extract outside public/ under storage/plugins/installed/<slug>/<version>/. Use $ctx->kvGet()/kvSet() instead of writing files into web-accessible folders.',
+      'Restrict new plugins to a staging or canary domain via domain_scope_mode: allowlist before opening host-wide, and override settings per domain in plugin_domain_overrides.',
+  },
+  {
+    title: 'Publish a Static registry.json for Curated Updates',
+    detail:
+      'Host a papihost.plugin_registry/v1 JSON feed with SHA-256 digests and detached Ed25519 signatures to track SemVer updates via papihost_plugins_check_updates.',
   },
   {
     title: 'Keep Emergency Safe Mode & Version Rollback Ready',
@@ -151,6 +165,12 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
   const [busySlug, setBusySlug] = useState<string | null>(null);
   const [editingSettingsSlug, setEditingSettingsSlug] = useState<string | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<Record<string, unknown>>({});
+  const [editingScopeSlug, setEditingScopeSlug] = useState<string | null>(null);
+  const [scopeModeDraft, setScopeModeDraft] = useState<'all' | 'allowlist'>('all');
+  const [scopedDomainsText, setScopedDomainsText] = useState('');
+  const [overrideDomain, setOverrideDomain] = useState('');
+  const [overrideEnabled, setOverrideEnabled] = useState<'inherit' | 'true' | 'false'>('inherit');
+  const [overrideSettingsJson, setOverrideSettingsJson] = useState('{}');
   const [testOutput, setTestOutput] = useState<{ slug: string; data: unknown } | null>(null);
   const [purgeOnUninstall, setPurgeOnUninstall] = useState(false);
 
@@ -164,6 +184,8 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
   const [installMode, setInstallMode] = useState<InstallMode>('upload');
   const [activateAfterInstall, setActivateAfterInstall] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [ed25519Signature, setEd25519Signature] = useState('');
+  const [ed25519KeyId, setEd25519KeyId] = useState('');
 
   // Direct ZIP upload state
   const [selectedZipFile, setSelectedZipFile] = useState<File | null>(null);
@@ -178,8 +200,20 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
   const [remoteUrl, setRemoteUrl] = useState('');
   const [gitRef, setGitRef] = useState('');
   const [gitSubpath, setGitSubpath] = useState('');
+  const [gitCredentialId, setGitCredentialId] = useState('');
   const [expectedSha256, setExpectedSha256] = useState('');
   const [remoteInspection, setRemoteInspection] = useState<unknown | null>(null);
+
+  // Catalog & Registry tab state
+  const [registryFeed, setRegistryFeed] = useState<PluginRegistryFeed | null>(null);
+  const [registryLoading, setRegistryLoading] = useState(true);
+  const [registrySearch, setRegistrySearch] = useState('');
+  const [registryCategory, setRegistryCategory] = useState<string>('all');
+  const [showRegistryJson, setShowRegistryJson] = useState(false);
+  const [remoteRegistryUrl, setRemoteRegistryUrl] = useState('');
+  const [hostUpdateReport, setHostUpdateReport] = useState<unknown | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [installingRegistrySlug, setInstallingRegistrySlug] = useState<string | null>(null);
 
   // Example plugins state
   const [examples, setExamples] = useState<ExamplePluginItem[]>([]);
@@ -193,6 +227,8 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
   const [phpCodeText, setPhpCodeText] = useState(STARTER_PHP_CODE);
   const [serverValidateResult, setServerValidateResult] = useState<unknown | null>(null);
   const [serverValidating, setServerValidating] = useState(false);
+  const [pubKeyCheckInput, setPubKeyCheckInput] = useState('');
+  const [sigCheckInput, setSigCheckInput] = useState('');
 
   const proxyCall = useCallback(
     async (action: string, payload: Record<string, unknown> = {}) => {
@@ -293,12 +329,66 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    fetch('/api/plugins/registry')
+      .then((r) => r.json())
+      .then((data) => {
+        if (active && data?.schema === 'papihost.plugin_registry/v1' && Array.isArray(data.plugins)) {
+          setRegistryFeed(data as PluginRegistryFeed);
+        }
+      })
+      .catch(() => {
+        // Ignore transient registry load error
+      })
+      .finally(() => {
+        if (active) setRegistryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Client-side live validation for Validator workbench
   const localValidation = useMemo(() => validatePluginManifest(manifestText), [manifestText]);
   const localPhpScan = useMemo(
     () => scanPhpPluginFiles({ 'plugin.php': phpCodeText }),
     [phpCodeText]
   );
+
+  // Live Ed25519 signature & public key wire-format checks
+  const installSignatureCheck = useMemo(
+    () => (ed25519Signature.trim() ? validateEd25519KeyOrSignatureFormat(ed25519Signature, 64) : null),
+    [ed25519Signature]
+  );
+  const pubKeyFormatCheck = useMemo(
+    () => (pubKeyCheckInput.trim() ? validateEd25519KeyOrSignatureFormat(pubKeyCheckInput, 32) : null),
+    [pubKeyCheckInput]
+  );
+  const sigFormatCheck = useMemo(
+    () => (sigCheckInput.trim() ? validateEd25519KeyOrSignatureFormat(sigCheckInput, 64) : null),
+    [sigCheckInput]
+  );
+
+  const filteredRegistryPlugins = useMemo(() => {
+    const items = registryFeed?.plugins || [];
+    const q = registrySearch.trim().toLowerCase();
+    return items.filter((entry) => {
+      if (registryCategory !== 'all' && (entry.category || '') !== registryCategory) return false;
+      if (!q) return true;
+      return (
+        entry.slug.toLowerCase().includes(q) ||
+        entry.name.toLowerCase().includes(q) ||
+        entry.description.toLowerCase().includes(q)
+      );
+    });
+  }, [registryFeed, registrySearch, registryCategory]);
+
+  const installedBySlug = useMemo(() => {
+    const map = new Map<string, InstalledPluginRecord>();
+    for (const p of plugins) map.set(p.slug, p);
+    return map;
+  }, [plugins]);
 
   // Live preview of resolved URL/Git archive
   const resolvedRemotePreview = useMemo(() => {
@@ -394,11 +484,15 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
         uploadId = res.upload_id;
       }
 
-      const result = await proxyCall('plugins.install', {
+      const installPayload: Record<string, unknown> = {
         upload_id: uploadId,
         activate: dryRun ? false : activateAfterInstall,
         dry_run: dryRun,
-      });
+      };
+      if (ed25519Signature.trim()) installPayload.signature = ed25519Signature.trim();
+      if (ed25519KeyId.trim()) installPayload.signature_key_id = ed25519KeyId.trim();
+
+      const result = await proxyCall('plugins.install', installPayload);
 
       if (dryRun) {
         setRemoteInspection(result);
@@ -439,6 +533,7 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
           ref: gitRef.trim() || undefined,
           subpath: gitSubpath.trim() || undefined,
           sha256: expectedSha256.trim() || undefined,
+          credential_id: gitCredentialId.trim() || undefined,
         });
         setRemoteInspection(fetched);
         setNotice({ kind: 'info', message: 'Fetched and inspected remote plugin archive in private staging.' });
@@ -455,6 +550,9 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
         if (gitRef.trim()) payload.ref = gitRef.trim();
         if (gitSubpath.trim()) payload.subpath = gitSubpath.trim();
         if (expectedSha256.trim()) payload.sha256 = expectedSha256.trim();
+        if (gitCredentialId.trim()) payload.credential_id = gitCredentialId.trim();
+        if (ed25519Signature.trim()) payload.signature = ed25519Signature.trim();
+        if (ed25519KeyId.trim()) payload.signature_key_id = ed25519KeyId.trim();
 
         await proxyCall('plugins.install', payload);
         setNotice({
@@ -577,6 +675,124 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
     }
   }
 
+  async function handleSaveDomainScope(slug: string) {
+    setBusySlug(slug);
+    setNotice(null);
+    try {
+      const scopedDomains = scopedDomainsText
+        .split(/[\n,]+/)
+        .map((d) => d.trim().toLowerCase())
+        .filter(Boolean);
+      await proxyCall('plugins.scope.set', {
+        slug,
+        domain_scope_mode: scopeModeDraft,
+        scoped_domains: scopedDomains,
+      });
+      setNotice({ kind: 'success', message: `Updated domain scope for "${slug}".` });
+      await loadHostPlugins();
+    } catch (err) {
+      setNotice({ kind: 'error', message: err instanceof Error ? err.message : 'Saving domain scope failed.' });
+    } finally {
+      setBusySlug(null);
+    }
+  }
+
+  async function handleSaveDomainOverride(slug: string, removeDomain?: string) {
+    setBusySlug(slug);
+    setNotice(null);
+    try {
+      if (removeDomain) {
+        await proxyCall('plugins.scope.set', {
+          slug,
+          domain_override: { domain: removeDomain, remove: true },
+        });
+        setNotice({ kind: 'success', message: `Removed override for "${removeDomain}".` });
+      } else {
+        const cleanDomain = overrideDomain.trim().toLowerCase();
+        if (!cleanDomain) throw new Error('Enter a domain hostname for the override.');
+        const parsedSettings = overrideSettingsJson.trim() ? JSON.parse(overrideSettingsJson) : {};
+        await proxyCall('plugins.scope.set', {
+          slug,
+          domain_override: {
+            domain: cleanDomain,
+            enabled: overrideEnabled === 'inherit' ? null : overrideEnabled === 'true',
+            settings: parsedSettings,
+          },
+        });
+        setNotice({ kind: 'success', message: `Saved domain override for "${cleanDomain}".` });
+        setOverrideDomain('');
+        setOverrideEnabled('inherit');
+        setOverrideSettingsJson('{}');
+      }
+      await loadHostPlugins();
+    } catch (err) {
+      setNotice({ kind: 'error', message: err instanceof Error ? err.message : 'Saving domain override failed.' });
+    } finally {
+      setBusySlug(null);
+    }
+  }
+
+  async function handleInstallFromRegistry(entry: PluginRegistryEntry) {
+    if (!activeHost) {
+      setNotice({ kind: 'error', message: 'Select a PHP host first to install from the catalog.' });
+      return;
+    }
+    setInstallingRegistrySlug(entry.slug);
+    setNotice(null);
+    try {
+      if (entry.download_url.startsWith('/api/plugins/')) {
+        const zipRes = await fetch(entry.download_url);
+        if (!zipRes.ok) throw new Error('Failed to fetch catalog plugin ZIP.');
+        const bytes = new Uint8Array(await zipRes.arrayBuffer());
+        const payload: Record<string, unknown> = {
+          zip_base64: uint8ToBase64(bytes),
+          sha256: entry.sha256 || undefined,
+          activate: false,
+        };
+        if (entry.signature) payload.signature = entry.signature;
+        if (entry.signature_key_id) payload.signature_key_id = entry.signature_key_id;
+        await proxyCall('plugins.install', payload);
+      } else {
+        const payload: Record<string, unknown> = {
+          url: entry.download_url,
+          sha256: entry.sha256 || undefined,
+          activate: false,
+        };
+        if (entry.signature) payload.signature = entry.signature;
+        if (entry.signature_key_id) payload.signature_key_id = entry.signature_key_id;
+        await proxyCall('plugins.install', payload);
+      }
+      setNotice({
+        kind: 'success',
+        message: `Installed "${entry.name}" (${entry.version}) from catalog (disabled by default).`,
+      });
+      await loadHostPlugins();
+      setSubTab('installed');
+    } catch (err) {
+      setNotice({ kind: 'error', message: err instanceof Error ? err.message : 'Catalog install failed.' });
+    } finally {
+      setInstallingRegistrySlug(null);
+    }
+  }
+
+  async function handleCheckHostUpdates() {
+    if (!activeHost) return;
+    setCheckingUpdates(true);
+    setHostUpdateReport(null);
+    setNotice(null);
+    try {
+      const payload: Record<string, unknown> = { refresh: true };
+      if (remoteRegistryUrl.trim()) payload.registry_url = remoteRegistryUrl.trim();
+      const res = await proxyCall('plugins.updates.check', payload);
+      setHostUpdateReport(res);
+      setNotice({ kind: 'info', message: 'Checked installed plugins against configured static JSON registries.' });
+    } catch (err) {
+      setNotice({ kind: 'error', message: err instanceof Error ? err.message : 'Update check failed.' });
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }
+
   async function handleRunPluginMcpTool() {
     if (!selectedToolName) return;
     setToolRunning(true);
@@ -690,6 +906,12 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
           [
             { id: 'installed', label: 'Installed Plugins', icon: Puzzle, count: plugins.length },
             { id: 'install', label: 'Install Plugin', icon: Upload },
+            {
+              id: 'registry',
+              label: 'Catalog & Registry',
+              icon: PackageSearch,
+              count: registryFeed?.plugins.length ?? 0,
+            },
             { id: 'examples', label: 'Example Plugins', icon: Archive, count: examples.length },
             { id: 'validator', label: 'Validator & Best Practices', icon: ShieldCheck },
           ] as Array<{ id: SubTab; label: string; icon: React.ComponentType<{ className?: string }>; count?: number }>
@@ -774,11 +996,23 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                   </div>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <div className="text-xs text-slate-500">Scanner & Limits</div>
-                  <div className="text-sm font-medium text-slate-900 mt-2">
-                    {capabilities
-                      ? `${capabilities.max_zip_mb} MB ZIP · ${capabilities.block_high_risk_php ? 'Strict Scan' : 'Warn Only'}`
-                      : 'Loading...'}
+                  <div className="text-xs text-slate-500">Security, Signing &amp; Profiles</div>
+                  <div className="text-xs font-medium text-slate-900 mt-1.5 space-y-0.5">
+                    {capabilities ? (
+                      <>
+                        <div>
+                          {capabilities.max_zip_mb ?? 10} MB ZIP ·{' '}
+                          {capabilities.block_high_risk_php ? 'Strict Scan' : 'Warn Only'}
+                        </div>
+                        <div className="text-slate-600">
+                          Ed25519:{' '}
+                          {capabilities.signing?.require_signature ? 'Required' : 'Dual-Mode'} ·{' '}
+                          {capabilities.credential_profiles?.length ?? 0} Git profile(s)
+                        </div>
+                      </>
+                    ) : (
+                      'Loading...'
+                    )}
                   </div>
                 </div>
               </div>
@@ -847,7 +1081,11 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                   {filteredPlugins.map((plugin) => {
                     const isBusy = busySlug === plugin.slug;
                     const isEditing = editingSettingsSlug === plugin.slug;
+                    const isEditingScope = editingScopeSlug === plugin.slug;
                     const schemaFields = plugin.manifest?.settings_schema || [];
+                    const scopeMode = plugin.domain_scope_mode || 'all';
+                    const scopedCount = plugin.scoped_domains?.length ?? 0;
+                    const overrides = plugin.domain_overrides || [];
 
                     return (
                       <div
@@ -859,7 +1097,7 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                             <div className="flex flex-wrap items-center gap-2">
                               <h3 className="text-sm font-semibold text-slate-900">{plugin.name}</h3>
                               <code className="text-xs font-mono text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
-                                {plugin.slug}@{plugin.active_version}
+                                {plugin.slug}@{plugin.active_version || '0.0.0'}
                               </code>
                               <span
                                 className={`text-xs font-medium px-2 py-0.5 rounded border ${
@@ -869,6 +1107,23 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                                 }`}
                               >
                                 {plugin.enabled ? 'Enabled' : 'Disabled'}
+                              </span>
+                              <span
+                                className={`text-xs font-medium px-2 py-0.5 rounded border ${
+                                  plugin.signature_status === 'verified'
+                                    ? 'bg-blue-50 border-blue-200 text-blue-800'
+                                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                                }`}
+                              >
+                                {plugin.signature_status === 'verified'
+                                  ? `Ed25519 Verified${plugin.signature_key_id ? ` (${plugin.signature_key_id})` : ''}`
+                                  : 'Unsigned'}
+                              </span>
+                              <span className="text-xs font-medium px-2 py-0.5 rounded border bg-slate-50 border-slate-200 text-slate-700">
+                                {scopeMode === 'allowlist'
+                                  ? `Allowlist (${scopedCount} domain${scopedCount === 1 ? '' : 's'})`
+                                  : 'All Domains'}
+                                {overrides.length > 0 ? ` · ${overrides.length} override(s)` : ''}
                               </span>
                               {plugin.error_count > 0 && (
                                 <span className="text-xs font-medium px-2 py-0.5 rounded border bg-red-50 border-red-200 text-red-700">
@@ -924,6 +1179,24 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                               Test Boot
                             </button>
 
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isEditingScope) {
+                                  setEditingScopeSlug(null);
+                                } else {
+                                  setEditingScopeSlug(plugin.slug);
+                                  setEditingSettingsSlug(null);
+                                  setScopeModeDraft(plugin.domain_scope_mode || 'all');
+                                  setScopedDomainsText((plugin.scoped_domains || []).join(', '));
+                                }
+                              }}
+                              className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded-lg text-xs font-medium inline-flex items-center gap-1.5"
+                            >
+                              <Layers className="w-3.5 h-3.5" />
+                              Domain Scope
+                            </button>
+
                             {schemaFields.length > 0 && (
                               <button
                                 type="button"
@@ -932,6 +1205,7 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                                     setEditingSettingsSlug(null);
                                   } else {
                                     setEditingSettingsSlug(plugin.slug);
+                                    setEditingScopeSlug(null);
                                     setSettingsDraft({ ...(plugin.settings || {}) });
                                   }
                                 }}
@@ -965,6 +1239,144 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                             </button>
                           </div>
                         </div>
+
+                        {/* Inline Per-Domain Scoping & Overrides Drawer */}
+                        {isEditingScope && (
+                          <div className="border-t border-slate-200 pt-4 space-y-4">
+                            <div className="flex items-center justify-between">
+                              <div className="text-xs font-semibold text-slate-700 uppercase tracking-wide">
+                                Per-Domain Scoping &amp; Overrides ({plugin.slug})
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setEditingScopeSlug(null)}
+                                className="text-xs text-slate-500 hover:text-slate-800"
+                              >
+                                Close
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                              <div>
+                                <label className="block text-xs font-medium text-slate-700 mb-1">
+                                  Domain Scope Mode
+                                </label>
+                                <select
+                                  value={scopeModeDraft}
+                                  onChange={(e) =>
+                                    setScopeModeDraft(e.target.value === 'allowlist' ? 'allowlist' : 'all')
+                                  }
+                                  className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+                                >
+                                  <option value="all">All Domains (Host-Wide)</option>
+                                  <option value="allowlist">Explicit Domain Allowlist</option>
+                                </select>
+                              </div>
+                              <div className="md:col-span-2 flex gap-2">
+                                <div className="flex-1">
+                                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                                    Allowed Domains (comma-separated, used when mode is Allowlist)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={scopedDomainsText}
+                                    onChange={(e) => setScopedDomainsText(e.target.value)}
+                                    placeholder="staging.example.com, launch.example.com"
+                                    disabled={scopeModeDraft !== 'allowlist'}
+                                    className="w-full h-9 px-3 text-xs font-mono bg-white disabled:bg-slate-50 border border-slate-300 rounded-lg"
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleSaveDomainScope(plugin.slug)}
+                                  className="h-9 px-3.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-lg self-end whitespace-nowrap"
+                                >
+                                  Save Scope
+                                </button>
+                              </div>
+                            </div>
+
+                            {overrides.length > 0 && (
+                              <div className="space-y-1.5">
+                                <div className="text-xs font-medium text-slate-700">Active Domain Overrides</div>
+                                <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+                                  {overrides.map((ov) => (
+                                    <div
+                                      key={ov.domain}
+                                      className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                                    >
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <code className="font-mono font-semibold text-slate-900">
+                                          {ov.domain}
+                                        </code>
+                                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                                          {ov.enabled === true
+                                            ? 'Forced Enabled'
+                                            : ov.enabled === false
+                                              ? 'Forced Disabled'
+                                              : 'Inherit State'}
+                                        </span>
+                                        <code className="font-mono text-[11px] text-slate-500">
+                                          {JSON.stringify(ov.settings || {})}
+                                        </code>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => handleSaveDomainOverride(plugin.slug, ov.domain)}
+                                        className="text-red-700 hover:underline text-xs"
+                                      >
+                                        Remove
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5">
+                              <div className="text-xs font-medium text-slate-800">
+                                Add / Update Per-Domain Override
+                              </div>
+                              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                                <input
+                                  type="text"
+                                  value={overrideDomain}
+                                  onChange={(e) => setOverrideDomain(e.target.value)}
+                                  placeholder="domain.example.com"
+                                  className="h-8 px-2.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                                />
+                                <select
+                                  value={overrideEnabled}
+                                  onChange={(e) =>
+                                    setOverrideEnabled(e.target.value as 'inherit' | 'true' | 'false')
+                                  }
+                                  className="h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+                                >
+                                  <option value="inherit">State: Inherit Scope</option>
+                                  <option value="true">State: Force Enable</option>
+                                  <option value="false">State: Force Disable</option>
+                                </select>
+                                <input
+                                  type="text"
+                                  value={overrideSettingsJson}
+                                  onChange={(e) => setOverrideSettingsJson(e.target.value)}
+                                  placeholder='{"message": "Domain banner"}'
+                                  className="h-8 px-2.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                disabled={isBusy || !overrideDomain.trim()}
+                                onClick={() => handleSaveDomainOverride(plugin.slug)}
+                                className="h-8 px-3 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium rounded-lg"
+                              >
+                                Save Domain Override
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
                         {/* Inline Settings Editor */}
                         {isEditing && schemaFields.length > 0 && (
@@ -1279,6 +1691,45 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                   </div>
                 )}
 
+                {/* Optional Ed25519 Detached Archive Signature */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Ed25519 Detached Signature (optional, required if host enforces signing)
+                    </label>
+                    <input
+                      type="text"
+                      value={ed25519Signature}
+                      onChange={(e) => setEd25519Signature(e.target.value)}
+                      placeholder="64-byte Ed25519 signature (base64, base64url, or 128-char hex)"
+                      className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                    {installSignatureCheck && (
+                      <p
+                        className={`text-[11px] mt-1 ${
+                          installSignatureCheck.ok ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {installSignatureCheck.ok
+                          ? `Valid 64-byte ${installSignatureCheck.encoding} signature format`
+                          : installSignatureCheck.error}
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Signing Key ID (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={ed25519KeyId}
+                      onChange={(e) => setEd25519KeyId(e.target.value)}
+                      placeholder="org-release-2026"
+                      className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                </div>
+
                 <label className="inline-flex items-center gap-2 text-xs text-slate-700">
                   <input
                     type="checkbox"
@@ -1362,17 +1813,88 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                   </div>
                 )}
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Expected SHA-256 Checksum (optional, recommended for production)
-                  </label>
-                  <input
-                    type="text"
-                    value={expectedSha256}
-                    onChange={(e) => setExpectedSha256(e.target.value)}
-                    placeholder="64-character lowercase hex digest"
-                    className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Expected SHA-256 Checksum (optional, recommended)
+                    </label>
+                    <input
+                      type="text"
+                      value={expectedSha256}
+                      onChange={(e) => setExpectedSha256(e.target.value)}
+                      placeholder="64-character lowercase hex digest"
+                      className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Server-Side Git Credential Profile ID (private repos)
+                    </label>
+                    {capabilities?.credential_profiles && capabilities.credential_profiles.length > 0 ? (
+                      <select
+                        value={gitCredentialId}
+                        onChange={(e) => setGitCredentialId(e.target.value)}
+                        className="w-full h-9 px-2.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                      >
+                        <option value="">None (public repository / URL)</option>
+                        {capabilities.credential_profiles.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.id} ({p.type} · {p.allowed_hosts.join(', ')})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={gitCredentialId}
+                        onChange={(e) => setGitCredentialId(e.target.value)}
+                        placeholder="e.g. github-private (defined in config.php)"
+                        className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                      />
+                    )}
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Tokens stay exclusively on the PHP host in <code className="font-mono">plugins.git_credentials</code>; never paste raw PATs here.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Optional Ed25519 Detached Archive Signature */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Ed25519 Detached Signature (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={ed25519Signature}
+                      onChange={(e) => setEd25519Signature(e.target.value)}
+                      placeholder="64-byte Ed25519 signature (base64, base64url, or 128-char hex)"
+                      className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                    {installSignatureCheck && (
+                      <p
+                        className={`text-[11px] mt-1 ${
+                          installSignatureCheck.ok ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {installSignatureCheck.ok
+                          ? `Valid 64-byte ${installSignatureCheck.encoding} signature format`
+                          : installSignatureCheck.error}
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Signing Key ID (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={ed25519KeyId}
+                      onChange={(e) => setEd25519KeyId(e.target.value)}
+                      placeholder="org-release-2026"
+                      className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
                 </div>
 
                 {/* Live URL Resolver & SSRF Check Preview */}
@@ -1461,7 +1983,200 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
         </div>
       )}
 
-      {/* TAB 3: EXAMPLE PLUGINS */}
+      {/* TAB 3: CATALOG & REGISTRY */}
+      {subTab === 'registry' && (
+        <div className="space-y-5">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <PackageSearch className="w-4 h-4 text-blue-600" />
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    {registryFeed?.name || 'Static JSON Plugin Registry'}
+                  </h2>
+                  <code className="text-[11px] font-mono bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded">
+                    papihost.plugin_registry/v1
+                  </code>
+                </div>
+                <p className="text-xs text-slate-600 mt-1">
+                  {registryFeed?.description ||
+                    'Browse curated plugins with verified SHA-256 digests and check connected PHP hosts for SemVer upgrades.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <a
+                  href="/api/plugins/registry"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  /api/plugins/registry
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setShowRegistryJson((v) => !v)}
+                  className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg"
+                >
+                  {showRegistryJson ? 'Hide Feed JSON' : 'Inspect Feed JSON'}
+                </button>
+              </div>
+            </div>
+
+            {/* Filter & Host Update Checker Row */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={registrySearch}
+                  onChange={(e) => setRegistrySearch(e.target.value)}
+                  placeholder="Search catalog plugins..."
+                  className="h-9 w-56 px-3 text-xs bg-white border border-slate-300 rounded-lg"
+                />
+                <select
+                  value={registryCategory}
+                  onChange={(e) => setRegistryCategory(e.target.value)}
+                  className="h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700"
+                >
+                  <option value="all">All categories</option>
+                  <option value="security">Security</option>
+                  <option value="frontend">Frontend</option>
+                  <option value="seo">SEO</option>
+                  <option value="observability">Observability</option>
+                </select>
+              </div>
+
+              {activeHost && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="url"
+                    value={remoteRegistryUrl}
+                    onChange={(e) => setRemoteRegistryUrl(e.target.value)}
+                    placeholder="Optional remote HTTPS registry.json URL..."
+                    className="h-9 w-64 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    disabled={checkingUpdates}
+                    onClick={handleCheckHostUpdates}
+                    className="h-9 px-3.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdates ? 'animate-spin' : ''}`} />
+                    {checkingUpdates ? 'Checking...' : 'Check Host Updates'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {showRegistryJson && registryFeed && (
+              <pre className="bg-slate-950 text-slate-100 rounded-lg p-3.5 text-xs font-mono max-h-72 overflow-auto">
+                {JSON.stringify(registryFeed, null, 2)}
+              </pre>
+            )}
+
+            {hostUpdateReport !== null && (
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-slate-800">Remote Host SemVer Update Check</div>
+                <pre className="bg-slate-950 text-slate-100 rounded-lg p-3 text-xs font-mono max-h-60 overflow-auto">
+                  {JSON.stringify(hostUpdateReport, null, 2)}
+                </pre>
+              </div>
+            )}
+          </div>
+
+          {registryLoading ? (
+            <div className="text-sm text-slate-500 py-8 text-center">Loading plugin registry feed...</div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredRegistryPlugins.map((entry) => {
+                const installed = installedBySlug.get(entry.slug);
+                const hasUpdate = installed
+                  ? isUpdateAvailable(installed.active_version, entry.version)
+                  : false;
+
+                return (
+                  <div
+                    key={entry.slug}
+                    className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-semibold text-slate-900">{entry.name}</h3>
+                          <code className="text-xs font-mono text-slate-500">
+                            {entry.slug}@{entry.version}
+                          </code>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {entry.category && (
+                            <span className="text-[11px] font-medium uppercase tracking-wide text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded">
+                              {entry.category}
+                            </span>
+                          )}
+                          {hasUpdate && (
+                            <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                              Update Available
+                            </span>
+                          )}
+                          {installed && !hasUpdate && (
+                            <span className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                              Installed
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <p className="text-xs text-slate-600 leading-relaxed">{entry.description}</p>
+
+                      <div className="text-[11px] text-slate-500 space-y-1 bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-mono">
+                        <div className="truncate">
+                          SHA-256: <span className="text-slate-800">{entry.sha256 || 'unpinned'}</span>
+                        </div>
+                        <div>
+                          Signature:{' '}
+                          <span className={entry.signature ? 'text-blue-700 font-semibold' : 'text-slate-600'}>
+                            {entry.signature
+                              ? `Ed25519 Signed${entry.signature_key_id ? ` (${entry.signature_key_id})` : ''}`
+                              : 'Unsigned (Dual-Mode compatible)'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                      <a
+                        href={entry.download_url}
+                        download={`${entry.slug}-${entry.version}.zip`}
+                        className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download .zip
+                      </a>
+                      {activeHost && (
+                        <button
+                          type="button"
+                          disabled={installingRegistrySlug === entry.slug}
+                          onClick={() => handleInstallFromRegistry(entry)}
+                          className="h-8 px-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 ml-auto"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          {installingRegistrySlug === entry.slug
+                            ? 'Installing...'
+                            : hasUpdate
+                              ? `Upgrade to ${entry.version}`
+                              : 'Install to Host'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: EXAMPLE PLUGINS */}
       {subTab === 'examples' && (
         <div className="space-y-5">
           {/* Source Preview Panel positioned ABOVE the 4-card grid for immediate visibility */}
@@ -1776,6 +2491,79 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                 {JSON.stringify(serverValidateResult, null, 2)}
               </pre>
             )}
+          </div>
+
+          {/* Ed25519 Archive Signing CLI & Wire-Format Checker */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-blue-600" />
+              <h2 className="text-sm font-semibold text-slate-900">
+                Ed25519 Archive Signing CLI &amp; Key/Signature Format Checker
+              </h2>
+            </div>
+            <p className="text-xs text-slate-600">
+              Sign plugin <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">.zip</code> archives offline using PHP <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">ext-sodium</code> and register only the 32-byte public key inside <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">config/config.php</code> under <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">plugins.signing.trusted_public_keys</code>.
+            </p>
+            <pre className="bg-slate-950 text-slate-100 rounded-lg p-3.5 text-xs font-mono overflow-x-auto leading-relaxed">
+{`# 1. Generate an Ed25519 keypair (store private key strictly in CI/CD secrets)
+php php-src/bin/plugin_sign.php keygen
+
+# 2. Produce a 64-byte detached signature over a release ZIP archive
+php php-src/bin/plugin_sign.php sign dist/my-plugin-1.0.0.zip <PRIVATE_KEY_BASE64>
+
+# 3. Verify locally before publishing to your registry.json feed
+php php-src/bin/plugin_sign.php verify dist/my-plugin-1.0.0.zip <SIGNATURE_BASE64> <PUBLIC_KEY_BASE64>`}
+            </pre>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700">
+                  Check 32-Byte Ed25519 Public Key Format (base64 / base64url / hex)
+                </label>
+                <input
+                  type="text"
+                  value={pubKeyCheckInput}
+                  onChange={(e) => setPubKeyCheckInput(e.target.value)}
+                  placeholder="Paste 32-byte public key to verify encoding..."
+                  className="w-full h-9 px-3 text-xs font-mono bg-slate-50 border border-slate-300 rounded-lg"
+                />
+                {pubKeyFormatCheck && (
+                  <p
+                    className={`text-xs ${
+                      pubKeyFormatCheck.ok ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {pubKeyFormatCheck.ok
+                      ? `Valid 32-byte ${pubKeyFormatCheck.encoding} public key ready for config.php`
+                      : pubKeyFormatCheck.error}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700">
+                  Check 64-Byte Detached Signature Format (base64 / base64url / hex)
+                </label>
+                <input
+                  type="text"
+                  value={sigCheckInput}
+                  onChange={(e) => setSigCheckInput(e.target.value)}
+                  placeholder="Paste 64-byte detached signature to verify encoding..."
+                  className="w-full h-9 px-3 text-xs font-mono bg-slate-50 border border-slate-300 rounded-lg"
+                />
+                {sigFormatCheck && (
+                  <p
+                    className={`text-xs ${
+                      sigFormatCheck.ok ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {sigFormatCheck.ok
+                      ? `Valid 64-byte ${sigFormatCheck.encoding} detached signature`
+                      : sigFormatCheck.error}
+                  </p>
+                )}
+              </div>
+            </div>
           </div>
 
           {/* Best Practices Reference Card */}

@@ -3,6 +3,7 @@ import { runAgentSelfUpgrade, type AgentUpgradeStep } from './agentUpgrade';
 import { listPublicHosts, recordActivity } from './hosts';
 import { callPhpAgent } from './phpClient';
 import { listPhpSrcFiles, readPhpSrcFile } from './phpSrc';
+import { buildDefaultRegistryFeed } from './pluginSigning';
 import type { McpTokenScope } from './security';
 
 export interface JsonRpcRequest {
@@ -1248,6 +1249,11 @@ export const MCP_TOOLS = [
         ref: { type: 'string', description: 'Optional Git branch, tag, or commit ref.' },
         subpath: { type: 'string', description: 'Optional monorepo subfolder containing plugin.json.' },
         sha256: { type: 'string', description: 'Optional expected 64-char hex SHA-256 digest.' },
+        credential_id: {
+          type: 'string',
+          description:
+            'Optional named server-side Git credential profile ID from config.php plugins.git_credentials (raw tokens are never accepted over MCP).',
+        },
       },
       additionalProperties: false,
     },
@@ -1270,7 +1276,7 @@ export const MCP_TOOLS = [
   {
     name: 'papihost_plugins_install',
     description:
-      'Install or upgrade a PHP plugin from a staged upload_id, inline zip_base64, direct HTTPS .zip url, or git_url (supports dry_run and activate: false).',
+      'Install or upgrade a PHP plugin from a staged upload_id, inline zip_base64, direct HTTPS .zip url, or git_url (supports Ed25519 signature verification, server-side credential_id, dry_run, and activate: false).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1282,6 +1288,18 @@ export const MCP_TOOLS = [
         ref: { type: 'string', description: 'Optional Git branch, tag, or commit ref.' },
         subpath: { type: 'string', description: 'Optional monorepo subfolder containing plugin.json.' },
         sha256: { type: 'string', description: 'Optional expected 64-char hex SHA-256 digest.' },
+        credential_id: {
+          type: 'string',
+          description: 'Optional named server-side Git credential profile ID for private repositories.',
+        },
+        signature: {
+          type: 'string',
+          description: 'Optional detached 64-byte Ed25519 signature (base64/base64url/hex) over the raw ZIP archive.',
+        },
+        signature_key_id: {
+          type: 'string',
+          description: 'Optional key ID from config.php plugins.signing.trusted_public_keys.',
+        },
         activate: { type: 'boolean', description: 'Enable immediately after install (default false).' },
         dry_run: { type: 'boolean', description: 'Inspect and scan without writing to disk or SQLite.' },
       },
@@ -1411,6 +1429,72 @@ export const MCP_TOOLS = [
         host_id: { type: 'string', description: 'Target host ID.' },
         tool_name: { type: 'string', description: 'Namespaced plugin MCP tool (plugin_<slug>_*).' },
         arguments: { type: 'object', description: 'JSON arguments object passed to the plugin tool handler.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_set_domain_scope',
+    description:
+      'Configure host-wide vs domain-allowlist scoping and per-domain enable/disable or settings overrides for an installed plugin.',
+    inputSchema: {
+      type: 'object',
+      required: ['slug'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        slug: { type: 'string', description: 'Installed plugin slug.' },
+        domain_scope_mode: {
+          type: 'string',
+          enum: ['all', 'allowlist'],
+          description: 'Scope mode: all domains or explicit allowlist.',
+        },
+        scoped_domains: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Allowed domain hostnames when domain_scope_mode is allowlist.',
+        },
+        domain_override: {
+          type: 'object',
+          description: 'Optional single-domain override ({ domain, enabled: true|false|null, settings, remove }).',
+          properties: {
+            domain: { type: 'string' },
+            enabled: { type: ['boolean', 'null'] },
+            settings: { type: 'object' },
+            remove: { type: 'boolean' },
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_registry_list',
+    description:
+      'Fetch and validate plugins from configured static JSON plugin registries (papihost.plugin_registry/v1) on a PHP host.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        registry_url: {
+          type: 'string',
+          description: 'Optional allowlisted HTTPS registry.json URL (defaults to configured registries).',
+        },
+        refresh: { type: 'boolean', description: 'Bypass the 5-minute cache and re-fetch.' },
+        search: { type: 'string', description: 'Optional keyword filter.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_check_updates',
+    description:
+      'Compare installed plugin versions on a PHP host against configured static JSON registries and report available SemVer upgrades.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        registry_url: { type: 'string', description: 'Optional allowlisted HTTPS registry.json URL.' },
+        refresh: { type: 'boolean', description: 'Bypass the 5-minute cache and re-fetch.' },
       },
       additionalProperties: false,
     },
@@ -2202,6 +2286,9 @@ async function executeTool(
       if (typeof args.ref === 'string') payload.ref = args.ref;
       if (typeof args.subpath === 'string') payload.subpath = args.subpath;
       if (typeof args.sha256 === 'string') payload.sha256 = args.sha256;
+      if (typeof args.credential_id === 'string' && args.credential_id.trim()) {
+        payload.credential_id = args.credential_id.trim();
+      }
       return invokeHostAction(invokeAgent, hostId, 'plugins.zip.fetch_url', payload, actor);
     }
     if (name === 'papihost_plugins_zip_inspect') {
@@ -2220,6 +2307,15 @@ async function executeTool(
       if (typeof args.ref === 'string') payload.ref = args.ref;
       if (typeof args.subpath === 'string') payload.subpath = args.subpath;
       if (typeof args.sha256 === 'string') payload.sha256 = args.sha256;
+      if (typeof args.credential_id === 'string' && args.credential_id.trim()) {
+        payload.credential_id = args.credential_id.trim();
+      }
+      if (typeof args.signature === 'string' && args.signature.trim()) {
+        payload.signature = args.signature.trim();
+      }
+      if (typeof args.signature_key_id === 'string' && args.signature_key_id.trim()) {
+        payload.signature_key_id = args.signature_key_id.trim();
+      }
       if (typeof args.activate === 'boolean') payload.activate = args.activate;
       if (typeof args.dry_run === 'boolean') payload.dry_run = args.dry_run;
       return invokeHostAction(invokeAgent, hostId, 'plugins.install', payload, actor);
@@ -2313,6 +2409,47 @@ async function executeTool(
         },
         actor
       );
+    }
+    if (name === 'papihost_plugins_set_domain_scope') {
+      const payload: Record<string, unknown> = {
+        slug: typeof args.slug === 'string' ? args.slug : '',
+        actor,
+      };
+      if (typeof args.domain_scope_mode === 'string') {
+        payload.domain_scope_mode = args.domain_scope_mode;
+      }
+      if (Array.isArray(args.scoped_domains)) {
+        payload.scoped_domains = args.scoped_domains.filter((d): d is string => typeof d === 'string');
+      }
+      if (
+        args.domain_override &&
+        typeof args.domain_override === 'object' &&
+        !Array.isArray(args.domain_override)
+      ) {
+        payload.domain_override = args.domain_override;
+      }
+      return invokeHostAction(invokeAgent, hostId, 'plugins.scope.set', payload, actor);
+    }
+    if (name === 'papihost_plugins_registry_list') {
+      const payload: Record<string, unknown> = {
+        refresh: Boolean(args.refresh),
+      };
+      if (typeof args.registry_url === 'string' && args.registry_url.trim()) {
+        payload.registry_url = args.registry_url.trim();
+      }
+      if (typeof args.search === 'string' && args.search.trim()) {
+        payload.search = args.search.trim();
+      }
+      return invokeHostAction(invokeAgent, hostId, 'plugins.registry.list', payload, actor);
+    }
+    if (name === 'papihost_plugins_check_updates') {
+      const payload: Record<string, unknown> = {
+        refresh: Boolean(args.refresh),
+      };
+      if (typeof args.registry_url === 'string' && args.registry_url.trim()) {
+        payload.registry_url = args.registry_url.trim();
+      }
+      return invokeHostAction(invokeAgent, hostId, 'plugins.updates.check', payload, actor);
     }
 
     return toolResult({ error: `Unknown plugins MCP tool: ${name}` }, true);
@@ -2586,6 +2723,13 @@ export async function handleMcpJsonRpc(
             'Catalog of 4 downloadable, schema-validated example PHP plugins (security-headers, maintenance-banner, seo-redirects, webhook-audit).',
           mimeType: 'application/json',
         },
+        {
+          uri: 'papihost://plugins/registry',
+          name: 'Built-In Static Plugin Registry (papihost.plugin_registry/v1)',
+          description:
+            'Curated static JSON plugin registry feed with real computed SHA-256 digests and version metadata.',
+          mimeType: 'application/json',
+        },
         ...phpFiles.map((f) => ({
           uri: `papihost://php-src/${f.path}`,
           name: `php-src/${f.path}`,
@@ -2641,6 +2785,22 @@ export async function handleMcpJsonRpc(
                 uri,
                 mimeType: 'application/json',
                 text: JSON.stringify({ count: catalog.length, examples: catalog }, null, 2),
+              },
+            ],
+          },
+        };
+      }
+      if (uri === 'papihost://plugins/registry') {
+        const feed = await buildDefaultRegistryFeed();
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(feed, null, 2),
               },
             ],
           },

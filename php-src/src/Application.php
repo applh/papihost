@@ -515,6 +515,22 @@ final class Application
                 (string) ($body['slug'] ?? $_GET['slug'] ?? '')
             ),
 
+            'plugins.scope.set' => $services->plugins()->setDomainScope(
+                $body,
+                (string) ($body['actor'] ?? 'admin')
+            ),
+
+            'plugins.registry.list' => $services->plugins()->listRegistry([
+                'registry_url' => (string) ($body['registry_url'] ?? $_GET['registry_url'] ?? ''),
+                'search' => (string) ($body['search'] ?? $_GET['search'] ?? ''),
+                'category' => (string) ($body['category'] ?? $_GET['category'] ?? ''),
+                'refresh' => (bool) ($body['refresh'] ?? false),
+            ]),
+
+            'plugins.updates.check' => $services->plugins()->checkUpdates([
+                'registry_url' => (string) ($body['registry_url'] ?? $_GET['registry_url'] ?? ''),
+            ]),
+
             'plugins.mcp.tools' => [
                 'ok' => true,
                 'tools' => $services->pluginRuntime()->listActiveMcpTools(),

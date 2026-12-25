@@ -100,11 +100,12 @@ For remote authenticated execution over HTTPS, send a signed request to `/api/cr
 
 PapiHost includes a native ZIP-based PHP plugin engine extracted strictly outside `public/` (`storage/plugins/installed/<slug>/<version>/`) with SQLite registry and isolated per-plugin KV storage (`storage/data/plugins.sqlite`):
 
-- **Three Install Channels**: Direct `.zip` upload (inline or chunked staging via `plugins.zip.stage`), direct HTTPS `.zip` URL, or Git repository URL (GitHub, GitLab, Bitbucket, Codeberg with optional branch/tag `git_ref` and monorepo `subpath`).
-- **Defense in Depth**: `plugin.json` Schema v1.0 validation, static PHP security scanning via `token_get_all()`, SSRF IP-pinned downloads (`ProxySecurityGuard` + `CURLOPT_RESOLVE`), Zip Slip / symlink / Zip Bomb rejection, automatic error circuit breaker (`max_runtime_errors`), and instant `plugins.safe_mode` kill-switch in `config/config.php`.
+- **Three Install Channels + Private Repos**: Direct `.zip` upload (inline or chunked staging via `plugins.zip.stage`), direct HTTPS `.zip` URL, or Git repository URL (GitHub, GitLab, Bitbucket, Codeberg with optional branch/tag `git_ref`, monorepo `subpath`, and named server-side `credential_id` profiles in `config.php`).
+- **Defense in Depth & Ed25519 Signing**: `plugin.json` Schema v1.0 validation, static PHP security scanning via `token_get_all()`, dual-mode Ed25519 detached archive signature verification (`ext-sodium` + `bin/plugin_sign.php`), SSRF IP-pinned downloads (`ProxySecurityGuard` + `CURLOPT_RESOLVE`), Zip Slip / symlink / Zip Bomb rejection, automatic error circuit breaker (`max_runtime_errors`), and instant `plugins.safe_mode` kill-switch in `config/config.php`.
+- **Per-Domain Scoping & Static Registries**: Scope installed plugins host-wide or per-domain allowlist with per-domain enable/disable and merged settings overrides (`plugin_domain_overrides`), and fetch/check updates from static `papihost.plugin_registry/v1` JSON feeds.
 - **Hooks, Routes & Custom MCP Tools**: Plugins can hook into `http.response_headers`, `front_site.before_render`, `front_site.html_filter`, and lifecycle events, mount HTTP endpoints under `/_plugins/<slug>/*` (admin-protected by default), and register namespaced `plugin_<slug>_*` MCP tools discovered dynamically by `/mcp`.
-- **Native MCP Ecosystem Control**: Exposes 16 `papihost_plugins_*` tools, the `papihost://plugins` resource, and the `manage-plugin-lifecycle` prompt on `/mcp`.
-- **PHP Test Suite**: Run `php php-src/tests/plugins_test.php` on PHP 8.1+ (`pdo_sqlite` + `zip`).
+- **Native MCP Ecosystem Control**: Exposes 19 `papihost_plugins_*` tools, the `papihost://plugins` resource, and the `manage-plugin-lifecycle` prompt on `/mcp`.
+- **PHP Test Suite & Signing CLI**: Run `php php-src/tests/plugins_test.php` on PHP 8.1+ (`pdo_sqlite` + `zip`), and `php php-src/bin/plugin_sign.php keygen|sign|verify` to sign release ZIPs.
 
 See [`../docs/plugins/README.md`](../docs/plugins/README.md), [`../docs/plugins/ARCHITECTURE.md`](../docs/plugins/ARCHITECTURE.md), [`../docs/plugins/PLUGIN_MANIFEST_V1.json`](../docs/plugins/PLUGIN_MANIFEST_V1.json), and [`../docs/plugins/BEST_PRACTICES.md`](../docs/plugins/BEST_PRACTICES.md) for full specifications and authoring guidance.
 

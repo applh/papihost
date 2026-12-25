@@ -21,6 +21,8 @@ final class PluginArchiveService
     private readonly bool $allowUrlInstall;
     /** @var string[] */
     private readonly array $allowedZipHosts;
+    /** @var array<string, array{id: string, provider: string, token: string, username: string, allowed_hosts: string[]}> */
+    private readonly array $gitCredentials;
 
     /**
      * @param array<string, mixed> $config
@@ -42,6 +44,60 @@ final class PluginArchiveService
             static fn($h): string => strtolower(trim((string) $h)),
             $rawAllowed
         ), static fn(string $h): bool => $h !== ''));
+
+        $rawCreds = is_array($pluginCfg['git_credentials'] ?? null) ? $pluginCfg['git_credentials'] : [];
+        $parsedCreds = [];
+        foreach ($rawCreds as $credId => $entry) {
+            $cleanId = trim((string) $credId);
+            if (!is_array($entry) || preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/', $cleanId) !== 1) {
+                continue;
+            }
+            $provider = strtolower(trim((string) ($entry['provider'] ?? 'bearer')));
+            $token = trim((string) ($entry['token'] ?? ''));
+            $username = trim((string) ($entry['username'] ?? ''));
+            $hostsRaw = is_array($entry['allowed_hosts'] ?? null) ? $entry['allowed_hosts'] : self::defaultHostsForProvider($provider);
+            $hosts = array_values(array_filter(array_map(
+                static fn($h): string => strtolower(trim((string) $h)),
+                $hostsRaw
+            ), static fn(string $h): bool => $h !== ''));
+            $parsedCreds[$cleanId] = [
+                'id' => $cleanId,
+                'provider' => $provider,
+                'token' => $token,
+                'username' => $username,
+                'allowed_hosts' => $hosts,
+            ];
+        }
+        $this->gitCredentials = $parsedCreds;
+    }
+
+    /**
+     * Returns public metadata for configured server-side Git credential profiles (never exposes tokens).
+     *
+     * @return array<int, array{id: string, provider: string, allowed_hosts: string[], configured: bool}>
+     */
+    public function listCredentialProfiles(): array
+    {
+        $out = [];
+        foreach ($this->gitCredentials as $cred) {
+            $out[] = [
+                'id' => $cred['id'],
+                'provider' => $cred['provider'],
+                'allowed_hosts' => $cred['allowed_hosts'],
+                'configured' => $cred['token'] !== '',
+            ];
+        }
+        return $out;
+    }
+
+    public function getStagedZipPath(string $uploadId): string
+    {
+        $id = $this->validateUploadId($uploadId);
+        $path = $this->stagingPathFor($id);
+        if (!is_file($path)) {
+            throw new \InvalidArgumentException('Staged plugin upload_id not found or expired.');
+        }
+        return $path;
     }
 
     public function getInstalledVersionDir(string $slug, string $version): string
@@ -365,7 +421,8 @@ final class PluginArchiveService
         string $rawUrl,
         string $branch = '',
         string $subpath = '',
-        ?string $expectedSha256 = null
+        ?string $expectedSha256 = null,
+        ?string $credentialId = null
     ): array {
         if (!$this->allowUrlInstall) {
             throw new \RuntimeException('Remote URL / Git plugin installs are disabled on this host (plugins.allow_url_install = false).');
@@ -373,6 +430,8 @@ final class PluginArchiveService
         if (!function_exists('curl_init')) {
             throw new \RuntimeException('PHP cURL extension is required for remote plugin downloads.');
         }
+
+        $credential = $this->resolveCredentialProfile($credentialId);
 
         $this->ensureDirs();
         $this->cleanupStaleStaging();
@@ -384,7 +443,7 @@ final class PluginArchiveService
             $id = 'pzip_' . bin2hex(random_bytes(8));
             $destPath = $this->stagingPathFor($id);
             try {
-                $finalUrl = $this->downloadHardenedHttps($candidateUrl, $destPath);
+                $finalUrl = $this->downloadHardenedHttps($candidateUrl, $destPath, $credential);
                 $bytes = (int) (@filesize($destPath) ?: 0);
                 if ($bytes < 22) {
                     @unlink($destPath);
@@ -408,6 +467,7 @@ final class PluginArchiveService
                     'downloaded_url' => $finalUrl,
                     'branch' => $resolved['branch'],
                     'subpath' => $resolved['subpath'],
+                    'credential_id' => $credential !== null ? $credential['id'] : null,
                     'bytes' => $bytes,
                     'sha256' => $sha256,
                 ];
@@ -768,9 +828,12 @@ final class PluginArchiveService
     }
 
     /**
-     * IP-pinned HTTPS download with manual redirect verification (max 5 hops) and byte cap.
+     * IP-pinned HTTPS download with manual redirect verification (max 5 hops), byte cap,
+     * and host-bound server-side credential headers (automatically stripped on cross-host redirects).
+     *
+     * @param ?array{id: string, provider: string, token: string, username: string, allowed_hosts: string[]} $credential
      */
-    private function downloadHardenedHttps(string $url, string $destPath): string
+    private function downloadHardenedHttps(string $url, string $destPath, ?array $credential = null): string
     {
         $currentUrl = $url;
         $maxRedirects = 5;
@@ -805,7 +868,12 @@ final class PluginArchiveService
                 throw new \RuntimeException('Failed to initialize cURL.');
             }
 
-            curl_setopt_array($ch, [
+            $reqHeaders = [];
+            if ($credential !== null && $credential['token'] !== '' && in_array($host, $credential['allowed_hosts'], true)) {
+                $reqHeaders = self::buildCredentialHeaders($credential);
+            }
+
+            $curlOpts = [
                 CURLOPT_RETURNTRANSFER => false,
                 CURLOPT_FOLLOWLOCATION => false,
                 CURLOPT_CONNECTTIMEOUT => 10,
@@ -830,7 +898,11 @@ final class PluginArchiveService
                     fwrite($fp, $chunk);
                     return $len;
                 },
-            ]);
+            ];
+            if ($reqHeaders !== []) {
+                $curlOpts[CURLOPT_HTTPHEADER] = $reqHeaders;
+            }
+            curl_setopt_array($ch, $curlOpts);
 
             $ok = curl_exec($ch);
             $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -868,6 +940,57 @@ final class PluginArchiveService
         }
 
         throw new \RuntimeException('Too many redirects while downloading plugin archive.');
+    }
+
+    /**
+     * @return ?array{id: string, provider: string, token: string, username: string, allowed_hosts: string[]}
+     */
+    private function resolveCredentialProfile(?string $credentialId): ?array
+    {
+        $clean = trim((string) ($credentialId ?? ''));
+        if ($clean === '') {
+            return null;
+        }
+        if (preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/', $clean) !== 1) {
+            throw new \InvalidArgumentException('Invalid credential_id format.');
+        }
+        if (!isset($this->gitCredentials[$clean])) {
+            throw new \InvalidArgumentException(sprintf("Git credential profile '%s' is not defined in plugins.git_credentials.", $clean));
+        }
+        $profile = $this->gitCredentials[$clean];
+        if ($profile['token'] === '') {
+            throw new \RuntimeException(sprintf("Git credential profile '%s' has an empty token in server configuration.", $clean));
+        }
+        return $profile;
+    }
+
+    /**
+     * @param array{id: string, provider: string, token: string, username: string, allowed_hosts: string[]} $credential
+     * @return string[]
+     */
+    private static function buildCredentialHeaders(array $credential): array
+    {
+        return match ($credential['provider']) {
+            'gitlab' => ['PRIVATE-TOKEN: ' . $credential['token']],
+            'bitbucket', 'basic' => [
+                'Authorization: Basic ' . base64_encode(($credential['username'] !== '' ? $credential['username'] : 'x-token-auth') . ':' . $credential['token']),
+            ],
+            default => ['Authorization: Bearer ' . $credential['token']],
+        };
+    }
+
+    /**
+     * @return string[]
+     */
+    private static function defaultHostsForProvider(string $provider): array
+    {
+        return match ($provider) {
+            'github' => ['github.com', 'api.github.com', 'codeload.github.com'],
+            'gitlab' => ['gitlab.com'],
+            'bitbucket' => ['bitbucket.org'],
+            'codeberg' => ['codeberg.org'],
+            default => [],
+        };
     }
 
     /**

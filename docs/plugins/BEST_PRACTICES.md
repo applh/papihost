@@ -13,13 +13,23 @@ Never install and immediately activate an unverified archive on a live productio
 3. **Install Disabled & Boot-Test** (`plugins.install` with `enable: false`, followed by `plugins.test`).
 4. **Configure & Enable** (`plugins.settings.set`, then `plugins.enable`).
 
-### Pin Releases and Verify SHA-256 Checksums
+### Pin Releases, Verify SHA-256 Checksums, and Enforce Ed25519 Signatures
 - When installing from GitHub, GitLab, Bitbucket, or Codeberg, **pin an immutable release tag** (e.g., `v1.2.0`) or commit SHA instead of a moving branch like `main`.
 - Supply the `sha256` parameter for automated CI/CD or MCP installs so tampered archives are rejected before extraction.
+- For production hosts, generate an Ed25519 signing keypair with `php php-src/bin/plugin_sign.php keygen`, store the private key exclusively in CI/CD secrets, register only the 32-byte public key in `config.php` (`plugins.signing.trusted_public_keys`), and set `plugins.signing.require_signature = true`.
 
-### Restrict Remote Fetch Hosts in Production
+### Use Named Server-Side Git Credential Profiles for Private Repositories
+- Never paste raw GitHub/GitLab PATs into browser forms, MCP tool arguments, or URLs (`https://token@github.com/...`).
+- Define named profiles in `config/config.php` (`plugins.git_credentials`) backed by `getenv('PAPIHOST_GIT_TOKEN')` with strict `allowed_hosts`, and pass only `credential_id` during install.
+
+### Roll Out Safely with Per-Domain Scoping & Canary Overrides
+- On multi-domain hosts, install a new plugin with `domain_scope_mode: "allowlist"` targeting a staging or canary domain first (`papihost_plugins_set_domain_scope`).
+- Use `plugin_domain_overrides` to customize banners, CSP headers, or redirect rules per domain without duplicating plugin installs.
+
+### Restrict Remote Fetch & Registry Hosts in Production
 In `php-src/config/config.php`:
-- Set `'allowed_zip_hosts' => ['github.com', 'codeload.github.com', 'objects.githubusercontent.com']` (or your own release domain) if you only install from trusted providers.
+- Set `'allowed_zip_hosts' => ['github.com', 'api.github.com', 'codeload.github.com', 'objects.githubusercontent.com']` (or your own release domain) if you only install from trusted providers.
+- Restrict `'allowed_registry_hosts'` to the exact HTTPS origins hosting your curated `registry.json` (`papihost.plugin_registry/v1`) feeds.
 - Set `'allow_url_install' => false` on locked-down hosts where only signed direct ZIP uploads should be permitted.
 - Keep `'block_high_risk_php' => true` enabled in production.
 

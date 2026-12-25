@@ -333,6 +333,13 @@ export interface PluginMcpToolInfo {
   read_only: boolean;
 }
 
+export interface PluginDomainOverride {
+  domain: string;
+  enabled: boolean | null;
+  settings: Record<string, unknown>;
+  updated_at?: string;
+}
+
 export interface InstalledPluginRecord {
   slug: string;
   name: string;
@@ -345,6 +352,11 @@ export interface InstalledPluginRecord {
   source_ref: string;
   source_subpath: string;
   sha256: string;
+  signature_status?: 'verified' | 'unsigned' | string;
+  signature_key_id?: string | null;
+  domain_scope_mode?: 'all' | 'allowlist';
+  scoped_domains?: string[];
+  domain_overrides?: PluginDomainOverride[];
   manifest: import('@/lib/pluginManifest').PluginManifest;
   settings: Record<string, unknown>;
   scan_report?: import('@/lib/pluginManifest').PhpSecurityScanResult;
@@ -363,6 +375,20 @@ export interface PluginEventRecord {
   created_at: string;
 }
 
+export interface PluginCredentialProfileInfo {
+  id: string;
+  type: string;
+  allowed_hosts: string[];
+  configured: boolean;
+}
+
+export interface PluginSigningCapabilities {
+  sodium_available: boolean;
+  require_signature: boolean;
+  trusted_key_ids: string[];
+  trusted_keys_count: number;
+}
+
 export interface PluginCapabilitiesInfo {
   enabled: boolean;
   safe_mode: boolean;
@@ -376,6 +402,13 @@ export interface PluginCapabilitiesInfo {
   supported_git_providers: string[];
   zip_extension_loaded: boolean;
   sqlite_extension_loaded: boolean;
+  domain_scoping?: boolean;
+  signing?: PluginSigningCapabilities;
+  credential_profiles?: PluginCredentialProfileInfo[];
+  registries?: {
+    configured_urls: string[];
+    allowed_registry_hosts: string[];
+  };
 }
 
 export interface ExamplePluginItem {
