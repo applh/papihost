@@ -450,6 +450,82 @@ final class Application
                 (int) ($body['offset'] ?? $_GET['offset'] ?? 0)
             ),
 
+            // --- ZIP Plugin Ecosystem ---
+            'plugins.schema' => $services->plugins()->getSchema(),
+
+            'plugins.capabilities' => $services->plugins()->getCapabilities(),
+
+            'plugins.validate' => $services->plugins()->validateManifest($body),
+
+            'plugins.list' => $services->plugins()->listPlugins([
+                'status' => (string) ($body['status'] ?? $_GET['status'] ?? 'all'),
+                'search' => (string) ($body['search'] ?? $_GET['search'] ?? ''),
+            ]),
+
+            'plugins.get' => $services->plugins()->getPlugin(
+                (string) ($body['slug'] ?? $_GET['slug'] ?? '')
+            ),
+
+            'plugins.zip.stage' => $services->plugins()->stageZipChunk($body),
+
+            'plugins.zip.fetch_url' => $services->plugins()->fetchZipFromUrl($body),
+
+            'plugins.zip.inspect' => $services->plugins()->inspectZip($body),
+
+            'plugins.install' => $services->plugins()->installPlugin(
+                $body,
+                (string) ($body['actor'] ?? 'admin')
+            ),
+
+            'plugins.enable' => $services->plugins()->enablePlugin(
+                (string) ($body['slug'] ?? ''),
+                (string) ($body['actor'] ?? 'admin')
+            ),
+
+            'plugins.disable' => $services->plugins()->disablePlugin(
+                (string) ($body['slug'] ?? ''),
+                (string) ($body['actor'] ?? 'admin')
+            ),
+
+            'plugins.settings.set' => $services->plugins()->updateSettings(
+                (string) ($body['slug'] ?? ''),
+                is_array($body['settings'] ?? null) ? $body['settings'] : [],
+                (string) ($body['actor'] ?? 'admin')
+            ),
+
+            'plugins.rollback' => $services->plugins()->rollbackPlugin(
+                (string) ($body['slug'] ?? ''),
+                (string) ($body['actor'] ?? 'admin')
+            ),
+
+            'plugins.uninstall' => $services->plugins()->uninstallPlugin(
+                (string) ($body['slug'] ?? ''),
+                (bool) ($body['purge_data'] ?? false),
+                (string) ($body['actor'] ?? 'admin')
+            ),
+
+            'plugins.events' => $services->plugins()->listEvents([
+                'slug' => isset($body['slug']) && is_string($body['slug'])
+                    ? (string) $body['slug']
+                    : (isset($_GET['slug']) && is_string($_GET['slug']) ? (string) $_GET['slug'] : null),
+                'limit' => (int) ($body['limit'] ?? $_GET['limit'] ?? 50),
+            ]),
+
+            'plugins.test' => $services->plugins()->testPlugin(
+                (string) ($body['slug'] ?? $_GET['slug'] ?? '')
+            ),
+
+            'plugins.mcp.tools' => [
+                'ok' => true,
+                'tools' => $services->pluginRuntime()->listActiveMcpTools(),
+            ],
+
+            'plugins.mcp.call' => $services->pluginRuntime()->callMcpTool(
+                (string) ($body['tool_name'] ?? $body['name'] ?? ''),
+                is_array($body['arguments'] ?? null) ? $body['arguments'] : [],
+                $services->security()->isReadOnly()
+            ),
+
             default => throw new \InvalidArgumentException('Unknown API action: ' . $action),
         };
     }

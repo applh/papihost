@@ -200,6 +200,30 @@ return [
         ],
     ],
 
+    // ZIP-based PHP Plugin System (extracted outside public/ in storage/plugins/)
+    'plugins' => [
+        'enabled' => true,
+        'safe_mode' => false, // Emergency kill-switch (or set env PAPIHOST_PLUGINS_SAFE_MODE=1)
+        'storage_dir' => $baseDir . '/storage/plugins',
+        'sqlite_path' => $baseDir . '/storage/data/plugins.sqlite',
+        'max_zip_mb' => 15,
+        'max_uncompressed_mb' => 50,
+        'max_files' => 1500,
+        'allow_url_install' => true,
+        // Optional remote host allowlist for URL/Git plugin installs (empty = any public HTTPS host via ProxySecurityGuard)
+        'allowed_zip_hosts' => [
+            'github.com',
+            'codeload.github.com',
+            'objects.githubusercontent.com',
+            'release-assets.githubusercontent.com',
+            'gitlab.com',
+            'bitbucket.org',
+            'codeberg.org',
+        ],
+        'block_high_risk_php' => true, // Block critical PHP primitives (eval, exec, shell_exec, proc_open, backticks)
+        'max_runtime_errors' => 5,     // Circuit breaker: auto-disable plugin after N runtime exceptions
+    ],
+
     // Static multi-domain front-site registry (merged with dynamic domains.sqlite into config/domains.cache.php)
     'domains' => [
         // 'example.com' => [

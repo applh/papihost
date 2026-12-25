@@ -81,6 +81,24 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'domains.forms.delete',
   'domains.forms.sync',
   'domains.forms.submissions',
+  'plugins.schema',
+  'plugins.capabilities',
+  'plugins.validate',
+  'plugins.list',
+  'plugins.get',
+  'plugins.zip.stage',
+  'plugins.zip.fetch_url',
+  'plugins.zip.inspect',
+  'plugins.install',
+  'plugins.enable',
+  'plugins.disable',
+  'plugins.settings.set',
+  'plugins.rollback',
+  'plugins.uninstall',
+  'plugins.events',
+  'plugins.test',
+  'plugins.mcp.tools',
+  'plugins.mcp.call',
 ]);
 
 const WRITE_ACTIONS = new Set([
@@ -117,6 +135,14 @@ const WRITE_ACTIONS = new Set([
   'domains.forms.upsert',
   'domains.forms.delete',
   'domains.forms.sync',
+  'plugins.zip.stage',
+  'plugins.zip.fetch_url',
+  'plugins.install',
+  'plugins.enable',
+  'plugins.disable',
+  'plugins.settings.set',
+  'plugins.rollback',
+  'plugins.uninstall',
 ]);
 
 export interface PhpAgentResponse {
@@ -166,7 +192,8 @@ export async function callPhpAgentByCredentials(
     action === 'workspace.vfs.read' ||
     action === 'workspace.vfs.import' ||
     action === 'workspace.vfs.export' ||
-    action.startsWith('domains.zip.');
+    action.startsWith('domains.zip.') ||
+    action.startsWith('plugins.');
   const timeoutMs = isLongRunning ? 60000 : 15000;
 
   const result = await dispatchPhpHostRequest({

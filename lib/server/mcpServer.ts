@@ -1,3 +1,4 @@
+import { EXAMPLE_PLUGINS } from '../examplePlugins';
 import { runAgentSelfUpgrade, type AgentUpgradeStep } from './agentUpgrade';
 import { listPublicHosts, recordActivity } from './hosts';
 import { callPhpAgent } from './phpClient';
@@ -1144,6 +1145,276 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+
+  // --- ZIP Plugin Ecosystem MCP Tools (Admin Scope Only) ---
+  {
+    name: 'papihost_plugins_schema',
+    description:
+      'Return the PapiHost Plugin Manifest v1.0 schema metadata, supported capabilities, lifecycle hooks, and starter plugin.json template.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_capabilities',
+    description:
+      'Inspect plugin subsystem limits, safe_mode status, allowed remote ZIP hosts, and static PHP scanner enforcement on a PHP host.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_validate',
+    description:
+      'Validate a candidate plugin.json v1.0 manifest and optionally run the static PHP security scanner on plugin.php source code.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        manifest: { type: 'object', description: 'plugin.json object to validate.' },
+        manifest_json: { type: 'string', description: 'Raw plugin.json string to validate.' },
+        php_code: { type: 'string', description: 'Optional plugin.php source code to scan.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_list',
+    description:
+      'List installed ZIP plugins on a PHP host, including versions, enabled status, safe_mode state, and active plugin-registered MCP tools.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        status: { type: 'string', enum: ['all', 'enabled', 'disabled'], description: 'Status filter.' },
+        search: { type: 'string', description: 'Optional slug, name, or description search.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_get',
+    description:
+      'Fetch full details (manifest, settings, scan report, and recent lifecycle audit events) for an installed plugin.',
+    inputSchema: {
+      type: 'object',
+      required: ['slug'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        slug: { type: 'string', description: 'Installed plugin slug.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_zip_stage',
+    description:
+      'Stage a sequential base64 chunk of a plugin ZIP archive outside public/ (storage/plugins/_staging/) prior to inspection and installation.',
+    inputSchema: {
+      type: 'object',
+      required: ['chunk_index', 'total_chunks', 'chunk_base64'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        upload_id: {
+          type: 'string',
+          description: 'Staged upload ID (pzip_...); omit on chunk_index 0 to allocate a new ID.',
+        },
+        chunk_index: { type: 'integer', minimum: 0, description: 'Zero-based sequential chunk index.' },
+        total_chunks: { type: 'integer', minimum: 1, maximum: 200, description: 'Total chunk count.' },
+        chunk_base64: { type: 'string', description: 'Base64-encoded chunk bytes.' },
+        sha256: { type: 'string', description: 'Optional expected 64-char hex SHA-256 checksum.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_zip_fetch_url',
+    description:
+      'Safely download a plugin ZIP from a direct HTTPS .zip URL or Git repository URL (GitHub, GitLab, Bitbucket, Codeberg) into private staging and inspect it.',
+    inputSchema: {
+      type: 'object',
+      required: ['url'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        url: { type: 'string', description: 'Direct HTTPS .zip URL or Git repository URL.' },
+        ref: { type: 'string', description: 'Optional Git branch, tag, or commit ref.' },
+        subpath: { type: 'string', description: 'Optional monorepo subfolder containing plugin.json.' },
+        sha256: { type: 'string', description: 'Optional expected 64-char hex SHA-256 digest.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_zip_inspect',
+    description:
+      'Inspect a staged plugin ZIP archive (manifest validation, files, SHA-256, Zip Slip checks, and static PHP security scan) without installing.',
+    inputSchema: {
+      type: 'object',
+      required: ['upload_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        upload_id: { type: 'string', description: 'Completed staged upload ID (pzip_...).' },
+        subpath: { type: 'string', description: 'Optional monorepo subfolder inside the archive.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_install',
+    description:
+      'Install or upgrade a PHP plugin from a staged upload_id, inline zip_base64, direct HTTPS .zip url, or git_url (supports dry_run and activate: false).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        upload_id: { type: 'string', description: 'Staged upload ID (pzip_...).' },
+        zip_base64: { type: 'string', description: 'Inline base64-encoded plugin ZIP archive.' },
+        url: { type: 'string', description: 'Direct HTTPS .zip archive URL.' },
+        git_url: { type: 'string', description: 'Git repository URL (GitHub, GitLab, Bitbucket, Codeberg).' },
+        ref: { type: 'string', description: 'Optional Git branch, tag, or commit ref.' },
+        subpath: { type: 'string', description: 'Optional monorepo subfolder containing plugin.json.' },
+        sha256: { type: 'string', description: 'Optional expected 64-char hex SHA-256 digest.' },
+        activate: { type: 'boolean', description: 'Enable immediately after install (default false).' },
+        dry_run: { type: 'boolean', description: 'Inspect and scan without writing to disk or SQLite.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_enable',
+    description:
+      'Verify boot health and enable an installed plugin so its hooks, /_plugins routes, and custom MCP tools become active.',
+    inputSchema: {
+      type: 'object',
+      required: ['slug'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        slug: { type: 'string', description: 'Installed plugin slug.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_disable',
+    description:
+      'Disable an installed plugin immediately without deleting its files or isolated KV store data.',
+    inputSchema: {
+      type: 'object',
+      required: ['slug'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        slug: { type: 'string', description: 'Installed plugin slug.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_set_settings',
+    description:
+      'Validate and persist JSON settings for an installed plugin against its declared settings_schema.',
+    inputSchema: {
+      type: 'object',
+      required: ['slug', 'settings'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        slug: { type: 'string', description: 'Installed plugin slug.' },
+        settings: { type: 'object', description: 'Settings object matching settings_schema.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_rollback',
+    description:
+      'Roll back an upgraded plugin to its previous installed version directory and invalidate OPcache.',
+    inputSchema: {
+      type: 'object',
+      required: ['slug'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        slug: { type: 'string', description: 'Installed plugin slug.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_uninstall',
+    description:
+      'Uninstall a plugin, remove its extracted files outside public/, and optionally purge its isolated KV store data.',
+    inputSchema: {
+      type: 'object',
+      required: ['slug'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        slug: { type: 'string', description: 'Installed plugin slug.' },
+        purge_data: { type: 'boolean', description: 'Also purge isolated plugin KV records (default false).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_events',
+    description:
+      'List recent plugin lifecycle, security, and circuit-breaker audit events from plugins.sqlite.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        slug: { type: 'string', description: 'Optional plugin slug filter.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Max events (default 50).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_test',
+    description:
+      'Run a non-destructive boot diagnostic test on an installed plugin and report registered hooks, /_plugins routes, and MCP tools.',
+    inputSchema: {
+      type: 'object',
+      required: ['slug'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        slug: { type: 'string', description: 'Installed plugin slug.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_mcp_tools',
+    description:
+      'Discover all custom namespaced MCP tools (plugin_<slug>_*) registered by active plugins on a PHP host.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_plugins_mcp_call',
+    description:
+      'Invoke a custom plugin-registered MCP tool (plugin_<slug>_*) on a PHP host with JSON arguments.',
+    inputSchema: {
+      type: 'object',
+      required: ['tool_name'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        tool_name: { type: 'string', description: 'Namespaced plugin MCP tool (plugin_<slug>_*).' },
+        arguments: { type: 'object', description: 'JSON arguments object passed to the plugin tool handler.' },
+      },
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
@@ -1217,6 +1488,15 @@ export const MCP_PROMPTS = [
       { name: 'host_id', description: 'Target PapiHost host ID', required: false },
       { name: 'version', description: 'Target release version (e.g. v2.0.0)', required: true },
       { name: 'preserve_paths', description: 'Comma-separated paths to preserve (e.g. uploads,media)', required: false },
+    ],
+  },
+  {
+    name: 'manage-plugin-lifecycle',
+    description:
+      'Safely stage or fetch a PHP plugin ZIP, inspect its manifest and static PHP security scan, install disabled, test, configure settings, and activate.',
+    arguments: [
+      { name: 'host_id', description: 'Target PapiHost host ID', required: false },
+      { name: 'source', description: 'Git repo URL, direct HTTPS .zip URL, or example plugin slug', required: false },
     ],
   },
 ] as const;
@@ -1862,6 +2142,182 @@ async function executeTool(
     return toolResult({ error: `Unknown domain forms MCP tool: ${name}` }, true);
   }
 
+  // --- ZIP Plugin Ecosystem tools (Admin Scope Only) ---
+  if (name.startsWith('papihost_plugins_')) {
+    if (name === 'papihost_plugins_schema') {
+      return invokeHostAction(invokeAgent, hostId, 'plugins.schema', {}, actor);
+    }
+    if (name === 'papihost_plugins_capabilities') {
+      return invokeHostAction(invokeAgent, hostId, 'plugins.capabilities', {}, actor);
+    }
+    if (name === 'papihost_plugins_validate') {
+      const payload: Record<string, unknown> = {};
+      if (args.manifest && typeof args.manifest === 'object' && !Array.isArray(args.manifest)) {
+        payload.manifest = args.manifest;
+      }
+      if (typeof args.manifest_json === 'string') payload.manifest_json = args.manifest_json;
+      if (typeof args.php_code === 'string') payload.php_code = args.php_code;
+      return invokeHostAction(invokeAgent, hostId, 'plugins.validate', payload, actor);
+    }
+    if (name === 'papihost_plugins_list') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'plugins.list',
+        {
+          status: typeof args.status === 'string' ? args.status : 'all',
+          search: typeof args.search === 'string' ? args.search : '',
+        },
+        actor
+      );
+    }
+    if (name === 'papihost_plugins_get') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'plugins.get',
+        { slug: typeof args.slug === 'string' ? args.slug : '' },
+        actor
+      );
+    }
+    if (name === 'papihost_plugins_zip_stage') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'plugins.zip.stage',
+        {
+          upload_id: typeof args.upload_id === 'string' ? args.upload_id : '',
+          chunk_index: typeof args.chunk_index === 'number' ? args.chunk_index : 0,
+          total_chunks: typeof args.total_chunks === 'number' ? args.total_chunks : 1,
+          chunk_base64: typeof args.chunk_base64 === 'string' ? args.chunk_base64 : '',
+          sha256: typeof args.sha256 === 'string' ? args.sha256 : '',
+        },
+        actor
+      );
+    }
+    if (name === 'papihost_plugins_zip_fetch_url') {
+      const payload: Record<string, unknown> = {
+        url: typeof args.url === 'string' ? args.url : '',
+      };
+      if (typeof args.ref === 'string') payload.ref = args.ref;
+      if (typeof args.subpath === 'string') payload.subpath = args.subpath;
+      if (typeof args.sha256 === 'string') payload.sha256 = args.sha256;
+      return invokeHostAction(invokeAgent, hostId, 'plugins.zip.fetch_url', payload, actor);
+    }
+    if (name === 'papihost_plugins_zip_inspect') {
+      const payload: Record<string, unknown> = {
+        upload_id: typeof args.upload_id === 'string' ? args.upload_id : '',
+      };
+      if (typeof args.subpath === 'string') payload.subpath = args.subpath;
+      return invokeHostAction(invokeAgent, hostId, 'plugins.zip.inspect', payload, actor);
+    }
+    if (name === 'papihost_plugins_install') {
+      const payload: Record<string, unknown> = { actor };
+      if (typeof args.upload_id === 'string') payload.upload_id = args.upload_id;
+      if (typeof args.zip_base64 === 'string') payload.zip_base64 = args.zip_base64;
+      if (typeof args.url === 'string') payload.url = args.url;
+      if (typeof args.git_url === 'string') payload.git_url = args.git_url;
+      if (typeof args.ref === 'string') payload.ref = args.ref;
+      if (typeof args.subpath === 'string') payload.subpath = args.subpath;
+      if (typeof args.sha256 === 'string') payload.sha256 = args.sha256;
+      if (typeof args.activate === 'boolean') payload.activate = args.activate;
+      if (typeof args.dry_run === 'boolean') payload.dry_run = args.dry_run;
+      return invokeHostAction(invokeAgent, hostId, 'plugins.install', payload, actor);
+    }
+    if (name === 'papihost_plugins_enable') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'plugins.enable',
+        { slug: typeof args.slug === 'string' ? args.slug : '', actor },
+        actor
+      );
+    }
+    if (name === 'papihost_plugins_disable') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'plugins.disable',
+        { slug: typeof args.slug === 'string' ? args.slug : '', actor },
+        actor
+      );
+    }
+    if (name === 'papihost_plugins_set_settings') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'plugins.settings.set',
+        {
+          slug: typeof args.slug === 'string' ? args.slug : '',
+          settings:
+            args.settings && typeof args.settings === 'object' && !Array.isArray(args.settings)
+              ? args.settings
+              : {},
+          actor,
+        },
+        actor
+      );
+    }
+    if (name === 'papihost_plugins_rollback') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'plugins.rollback',
+        { slug: typeof args.slug === 'string' ? args.slug : '', actor },
+        actor
+      );
+    }
+    if (name === 'papihost_plugins_uninstall') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'plugins.uninstall',
+        {
+          slug: typeof args.slug === 'string' ? args.slug : '',
+          purge_data: Boolean(args.purge_data),
+          actor,
+        },
+        actor
+      );
+    }
+    if (name === 'papihost_plugins_events') {
+      const payload: Record<string, unknown> = {
+        limit: typeof args.limit === 'number' ? args.limit : 50,
+      };
+      if (typeof args.slug === 'string' && args.slug.trim()) payload.slug = args.slug.trim();
+      return invokeHostAction(invokeAgent, hostId, 'plugins.events', payload, actor);
+    }
+    if (name === 'papihost_plugins_test') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'plugins.test',
+        { slug: typeof args.slug === 'string' ? args.slug : '' },
+        actor
+      );
+    }
+    if (name === 'papihost_plugins_mcp_tools') {
+      return invokeHostAction(invokeAgent, hostId, 'plugins.mcp.tools', {}, actor);
+    }
+    if (name === 'papihost_plugins_mcp_call') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'plugins.mcp.call',
+        {
+          tool_name: typeof args.tool_name === 'string' ? args.tool_name : '',
+          arguments:
+            args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
+              ? args.arguments
+              : {},
+        },
+        actor
+      );
+    }
+
+    return toolResult({ error: `Unknown plugins MCP tool: ${name}` }, true);
+  }
+
   // --- Standard host-level tools ---
   const actionMap: Record<string, { action: string; payload: Record<string, unknown> }> = {
     papihost_host_health: { action: 'health', payload: {} },
@@ -2123,6 +2579,13 @@ export async function handleMcpJsonRpc(
           description: 'Current list of PHP shared hosting endpoints managed by PapiHost.',
           mimeType: 'application/json',
         },
+        {
+          uri: 'papihost://plugins/examples',
+          name: 'Bundled Example PHP Plugins',
+          description:
+            'Catalog of 4 downloadable, schema-validated example PHP plugins (security-headers, maintenance-banner, seo-redirects, webhook-audit).',
+          mimeType: 'application/json',
+        },
         ...phpFiles.map((f) => ({
           uri: `papihost://php-src/${f.path}`,
           name: `php-src/${f.path}`,
@@ -2152,6 +2615,32 @@ export async function handleMcpJsonRpc(
                 uri,
                 mimeType: 'application/json',
                 text: JSON.stringify(listPublicHosts(), null, 2),
+              },
+            ],
+          },
+        };
+      }
+      if (uri === 'papihost://plugins/examples') {
+        const catalog = EXAMPLE_PLUGINS.map((p) => ({
+          id: p.id,
+          slug: p.slug,
+          name: p.name,
+          version: p.version,
+          category: p.category,
+          summary: p.summary,
+          testScenario: p.testScenario,
+          zipUrl: `/api/plugins/examples/${p.id}/zip`,
+          manifest: p.manifest,
+        }));
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify({ count: catalog.length, examples: catalog }, null, 2),
               },
             ],
           },
@@ -2318,6 +2807,26 @@ export async function handleMcpJsonRpc(
                 content: {
                   type: 'text',
                   text: `Verify host health${hostHint} via papihost_host_health (confirm zip extension is loaded and host is writable). Stage large archives in chunks via papihost_stage_zip_chunk or pass zip_base64 directly to papihost_upgrade_project_zip with dry_run: true, mode: "replace", version: "${version}", and preserve_paths: ["${preserve}"]. Review the diff (to_create, to_update, to_delete, skipped_protected), then run papihost_upgrade_project_zip with dry_run: false. Save the returned snapshot_id so you can run papihost_rollback_backup immediately if post-upgrade checks fail.`,
+                },
+              },
+            ],
+          },
+        };
+      }
+
+      if (promptName === 'manage-plugin-lifecycle' && scope.kind === 'admin') {
+        const source = promptArgs.source || '<git-or-zip-url>';
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: 'Safe ZIP plugin inspection, disabled install, test, configuration, and activation workflow.',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Inspect plugin runtime limits${hostHint} with papihost_plugins_capabilities and papihost_plugins_list. Stage or fetch "${source}" via papihost_plugins_zip_fetch_url (or papihost_plugins_zip_stage), inspect manifest & static PHP security scan with papihost_plugins_zip_inspect, install disabled (activate: false) via papihost_plugins_install, run papihost_plugins_test, configure settings with papihost_plugins_set_settings, and enable with papihost_plugins_enable. Discover any custom plugin MCP tools with papihost_plugins_mcp_tools.`,
                 },
               },
             ],

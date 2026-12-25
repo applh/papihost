@@ -54,9 +54,30 @@ const DOMAIN_FORMS_TOOLS = [
 
 const ALL_22_DOMAIN_AND_FORM_TOOLS = [...MULTI_DOMAIN_TOOLS, ...DOMAIN_FORMS_TOOLS] as const;
 
-test('admin scope lists all 58 MCP tools (including 22 domain/form parity tools), 6 prompts, and host/php-src resources', async () => {
-  assert.equal(MCP_TOOLS.length, 58);
-  assert.equal(MCP_PROMPTS.length, 6);
+const PLUGIN_TOOLS = [
+  'papihost_plugins_schema',
+  'papihost_plugins_capabilities',
+  'papihost_plugins_validate',
+  'papihost_plugins_list',
+  'papihost_plugins_get',
+  'papihost_plugins_zip_stage',
+  'papihost_plugins_zip_fetch_url',
+  'papihost_plugins_zip_inspect',
+  'papihost_plugins_install',
+  'papihost_plugins_enable',
+  'papihost_plugins_disable',
+  'papihost_plugins_set_settings',
+  'papihost_plugins_rollback',
+  'papihost_plugins_uninstall',
+  'papihost_plugins_events',
+  'papihost_plugins_test',
+  'papihost_plugins_mcp_tools',
+  'papihost_plugins_mcp_call',
+] as const;
+
+test('admin scope lists all 76 MCP tools (including 22 domain/form + 18 plugin tools), 7 prompts, and plugin/host resources', async () => {
+  assert.equal(MCP_TOOLS.length, 76);
+  assert.equal(MCP_PROMPTS.length, 7);
 
   const toolsRes = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 1, method: 'tools/list' },
@@ -65,7 +86,7 @@ test('admin scope lists all 58 MCP tools (including 22 domain/form parity tools)
   );
   assert.ok(toolsRes && !toolsRes.error);
   const tools = (toolsRes.result as { tools: Array<{ name: string }> }).tools;
-  assert.equal(tools.length, 58);
+  assert.equal(tools.length, 76);
 
   const toolNames = new Set(tools.map((t) => t.name));
   for (const required of [
@@ -93,6 +114,7 @@ test('admin scope lists all 58 MCP tools (including 22 domain/form parity tools)
     'papihost_workspace_vfs_export',
     'papihost_workspace_vfs_import',
     ...ALL_22_DOMAIN_AND_FORM_TOOLS,
+    ...PLUGIN_TOOLS,
   ]) {
     assert.ok(toolNames.has(required), `Missing expected MCP tool: ${required}`);
   }
@@ -110,6 +132,16 @@ test('admin scope lists all 58 MCP tools (including 22 domain/form parity tools)
   assert.equal(phpDomainAndFormTools.length, 22);
   assert.deepEqual(nextDomainAndFormTools, phpDomainAndFormTools);
 
+  // Verify all 16 native PHP papihost_plugins_* tools exist in Control Plane MCP_TOOLS
+  const phpPluginTools = Array.from(
+    phpMcp.content.matchAll(/\$this->toolDef\(\s*'(papihost_plugins_[^']+)'/g),
+    (m) => m[1]
+  ).sort();
+  assert.equal(phpPluginTools.length, 16);
+  for (const name of phpPluginTools) {
+    assert.ok(toolNames.has(name), `Control plane MCP missing native PHP plugin tool: ${name}`);
+  }
+
   const promptsRes = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 2, method: 'prompts/list' },
     'test-admin',
@@ -117,8 +149,9 @@ test('admin scope lists all 58 MCP tools (including 22 domain/form parity tools)
   );
   assert.ok(promptsRes && !promptsRes.error);
   const prompts = (promptsRes.result as { prompts: Array<{ name: string }> }).prompts;
-  assert.equal(prompts.length, 6);
+  assert.equal(prompts.length, 7);
   assert.ok(prompts.some((p) => p.name === 'upgrade-project-from-zip'));
+  assert.ok(prompts.some((p) => p.name === 'manage-plugin-lifecycle'));
 
   const resourcesRes = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 3, method: 'resources/list' },
@@ -128,7 +161,18 @@ test('admin scope lists all 58 MCP tools (including 22 domain/form parity tools)
   assert.ok(resourcesRes && !resourcesRes.error);
   const resources = (resourcesRes.result as { resources: Array<{ uri: string }> }).resources;
   assert.ok(resources.some((r) => r.uri === 'papihost://hosts'));
+  assert.ok(resources.some((r) => r.uri === 'papihost://plugins/examples'));
   assert.ok(resources.some((r) => r.uri === 'papihost://php-src/src/WorkspaceManager.php'));
+
+  const examplesResource = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'papihost://plugins/examples' } },
+    'test-admin',
+    ADMIN_SCOPE
+  );
+  assert.ok(examplesResource && !examplesResource.error);
+  const exContents = (examplesResource.result as { contents: Array<{ text: string }> }).contents;
+  const exParsed = JSON.parse(exContents[0].text) as { examples: Array<{ slug: string }> };
+  assert.equal(exParsed.examples.length, 4);
 });
 
 test('member scope restricts tools, resources, and prompts strictly to member workspace (blocks all 22 domain/form tools)', async () => {
@@ -145,7 +189,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.equal(withEmailTools.length, 13);
   assert.ok(withEmailTools.includes('papihost_send_email'));
 
-  for (const adminOnlyTool of ALL_22_DOMAIN_AND_FORM_TOOLS) {
+  for (const adminOnlyTool of [...ALL_22_DOMAIN_AND_FORM_TOOLS, ...PLUGIN_TOOLS]) {
     assert.equal(
       noEmailTools.includes(adminOnlyTool),
       false,
@@ -710,3 +754,85 @@ test('read-only host guard blocks all 11 mutating domain/form tools cleanly and 
     }
   }
 });
+
+test('admin scope routes plugin tools to exact PHP plugins.* actions and manage-plugin-lifecycle prompt renders safely', async () => {
+  const pluginCases: Array<{
+    tool: string;
+    args: Record<string, unknown>;
+    expectedAction: string;
+  }> = [
+    { tool: 'papihost_plugins_list', args: { host_id: 'host-1' }, expectedAction: 'plugins.list' },
+    {
+      tool: 'papihost_plugins_zip_fetch_url',
+      args: { host_id: 'host-1', url: 'https://github.com/org/repo', git_ref: 'v1.0.0' },
+      expectedAction: 'plugins.zip.fetch_url',
+    },
+    {
+      tool: 'papihost_plugins_install',
+      args: { host_id: 'host-1', upload_id: 'pzip_1', enable: false },
+      expectedAction: 'plugins.install',
+    },
+    {
+      tool: 'papihost_plugins_test',
+      args: { host_id: 'host-1', slug: 'security-headers' },
+      expectedAction: 'plugins.test',
+    },
+    {
+      tool: 'papihost_plugins_mcp_call',
+      args: { host_id: 'host-1', tool: 'plugin_seo_redirects_list', arguments: {} },
+      expectedAction: 'plugins.mcp.call',
+    },
+  ];
+
+  for (const tc of pluginCases) {
+    const calls: Array<{ hostId: string; action: string; payload: Record<string, unknown> }> = [];
+    const res = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: tc.tool,
+        method: 'tools/call',
+        params: { name: tc.tool, arguments: tc.args },
+      },
+      'mcp:plugin-test',
+      ADMIN_SCOPE,
+      {
+        invokeAgent: async (hostId, action, payload = {}) => {
+          calls.push({ hostId, action, payload });
+          return {
+            ok: true,
+            action,
+            data: { ok: true },
+            httpStatus: 200,
+            latencyMs: 3,
+            transport: 'mcp',
+          };
+        },
+      }
+    );
+    assert.ok(res && !res.error, `Unexpected RPC error for ${tc.tool}`);
+    const result = res.result as { isError?: boolean };
+    assert.equal(result.isError, false);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].action, tc.expectedAction);
+    assert.equal('host_id' in calls[0].payload, false);
+  }
+
+  const promptRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'prompt-plugin',
+      method: 'prompts/get',
+      params: {
+        name: 'manage-plugin-lifecycle',
+        arguments: { source: 'https://github.com/acme/seo-redirects-plugin' },
+      },
+    },
+    'mcp:plugin-test',
+    ADMIN_SCOPE
+  );
+  assert.ok(promptRes && !promptRes.error);
+  const messages = (promptRes.result as { messages: Array<{ content: { text: string } }> }).messages;
+  assert.ok(messages.length >= 1);
+  assert.match(messages[0].content.text, /seo-redirects-plugin/);
+});
+

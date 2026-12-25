@@ -7,7 +7,8 @@ export type McpToolCategory =
   | 'members'
   | 'workspaces'
   | 'domains'
-  | 'forms';
+  | 'forms'
+  | 'plugins';
 
 export type McpAuthTier = 'member' | 'admin' | 'root_admin';
 
@@ -87,6 +88,7 @@ export const MCP_CATEGORY_LABELS: Record<McpToolCategory, string> = {
   workspaces: 'Member Workspaces',
   domains: 'Multi-Domain Hosting',
   forms: 'Domain Forms',
+  plugins: 'Plugin Ecosystem',
 };
 
 export const PHP_MCP_TOOLS: McpToolDoc[] = [
@@ -1157,6 +1159,233 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     ],
     sampleArgs: { host: 'launch.example.com', form_id: 'contact', limit: 25, offset: 0 },
   },
+
+  // Plugin Ecosystem (ZIP Archives, Git Repos & Dynamic plugin_<slug>_* Tools)
+  {
+    name: 'papihost_plugins_schema',
+    category: 'plugins',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Return the PapiHost Plugin Manifest Schema v1.0, supported capabilities, lifecycle hooks, route/MCP tool rules, and a starter plugin.json template.',
+    params: [],
+    sampleArgs: {},
+  },
+  {
+    name: 'papihost_plugins_validate',
+    category: 'plugins',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Validate a candidate plugin.json manifest (and optional PHP source snippet) with the static PHP token security scanner without installing anything.',
+    params: [
+      { name: 'manifest', type: 'object', description: 'Candidate plugin.json object (or supply manifest_json).' },
+      { name: 'manifest_json', type: 'string', description: 'Raw plugin.json string to validate.' },
+      { name: 'php_code', type: 'string', description: 'Optional PHP entry source to scan with token_get_all().' },
+    ],
+    sampleArgs: {
+      manifest: {
+        schema_version: '1.0',
+        slug: 'security-headers',
+        name: 'Security Headers Guard',
+        version: '1.0.0',
+        entry: 'plugin.php',
+        capabilities: ['http_headers', 'hooks'],
+        hooks: ['http.response_headers'],
+      },
+    },
+  },
+  {
+    name: 'papihost_plugins_capabilities',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] Inspect host plugin engine configuration: enabled/safe_mode flags, ZIP size caps, allow_url_install, allowed_zip_hosts, and circuit-breaker limits.',
+    params: [],
+    sampleArgs: {},
+  },
+  {
+    name: 'papihost_plugins_list',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] List installed PHP ZIP plugins, active versions, enabled status, error counts, declared capabilities, and source metadata.',
+    params: [
+      { name: 'enabled_only', type: 'boolean', description: 'Filter to currently enabled plugins only.' },
+    ],
+    sampleArgs: { enabled_only: false },
+  },
+  {
+    name: 'papihost_plugins_get',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] Fetch full details for one installed plugin slug, including manifest, current settings, available rollback versions, routes, and custom MCP tools.',
+    params: [
+      { name: 'slug', type: 'string', required: true, description: 'Installed plugin slug (e.g. security-headers).' },
+    ],
+    sampleArgs: { slug: 'security-headers' },
+  },
+  {
+    name: 'papihost_plugins_zip_stage',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Stage sequential base64 chunks of a plugin .zip archive into private storage/plugins/staging/ before inspection and installation.',
+    params: [
+      { name: 'upload_id', type: 'string', description: 'Existing pzip_... upload ID (omit on chunk_index 0).' },
+      { name: 'chunk_index', type: 'integer', required: true, description: 'Zero-based sequential chunk index.' },
+      { name: 'total_chunks', type: 'integer', required: true, description: 'Total number of chunks.' },
+      { name: 'chunk_base64', type: 'string', required: true, description: 'Base64-encoded chunk bytes.' },
+      { name: 'sha256', type: 'string', description: 'Optional 64-char hex SHA-256 checksum verified on final chunk.' },
+    ],
+    sampleArgs: { chunk_index: 0, total_chunks: 1, chunk_base64: '<BASE64_PLUGIN_ZIP>' },
+  },
+  {
+    name: 'papihost_plugins_zip_fetch_url',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Download a plugin ZIP archive over SSRF-hardened HTTPS from a direct .zip URL or Git repository (GitHub, GitLab, Bitbucket, Codeberg) into private staging and inspect it.',
+    params: [
+      { name: 'url', type: 'string', required: true, description: 'Public HTTPS .zip URL or Git repository URL.' },
+      { name: 'git_ref', type: 'string', description: 'Optional branch, tag, or commit ref override for Git URLs.' },
+      { name: 'subpath', type: 'string', description: 'Optional subdirectory inside a monorepo containing plugin.json.' },
+      { name: 'sha256', type: 'string', description: 'Optional expected 64-char hex SHA-256 digest.' },
+    ],
+    sampleArgs: {
+      url: 'https://github.com/your-org/papihost-plugins',
+      git_ref: 'v1.0.0',
+      subpath: 'plugins/security-headers',
+    },
+  },
+  {
+    name: 'papihost_plugins_zip_inspect',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] Inspect a staged plugin upload_id: validates plugin.json v1.0, computes SHA-256, checks Zip Slip/symlinks/size caps, and runs the static PHP security scanner.',
+    params: [
+      { name: 'upload_id', type: 'string', required: true, description: 'Completed staged upload ID (pzip_...).' },
+      { name: 'subpath', type: 'string', description: 'Optional subdirectory inside archive containing plugin.json.' },
+    ],
+    sampleArgs: { upload_id: 'pzip_example123' },
+  },
+  {
+    name: 'papihost_plugins_install',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Atomically extract and register a plugin from upload_id, inline zip_base64, or HTTPS/Git url into storage/plugins/installed/<slug>/<version>/ (defaults to disabled).',
+    params: [
+      { name: 'upload_id', type: 'string', description: 'Staged pzip_... upload ID from stage or fetch_url.' },
+      { name: 'zip_base64', type: 'string', description: 'Optional inline base64-encoded .zip archive.' },
+      { name: 'url', type: 'string', description: 'Optional direct HTTPS .zip URL or Git repo URL.' },
+      { name: 'git_ref', type: 'string', description: 'Optional Git branch or release tag when using url.' },
+      { name: 'subpath', type: 'string', description: 'Optional monorepo subfolder containing plugin.json.' },
+      { name: 'sha256', type: 'string', description: 'Optional expected 64-char hex SHA-256 digest.' },
+      { name: 'enable', type: 'boolean', description: 'Enable immediately after install (recommended false: test first).' },
+    ],
+    sampleArgs: { upload_id: 'pzip_example123', enable: false },
+  },
+  {
+    name: 'papihost_plugins_test',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] Boot-test an installed plugin in an isolated sandboxed context and report registered hooks, routes, and custom plugin_<slug>_* MCP tools without serving live traffic.',
+    params: [
+      { name: 'slug', type: 'string', required: true, description: 'Installed plugin slug to boot-test.' },
+    ],
+    sampleArgs: { slug: 'security-headers' },
+  },
+  {
+    name: 'papihost_plugins_enable',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Boot-verify and enable an installed plugin, resetting its circuit-breaker error count and triggering the plugin.enabled lifecycle hook.',
+    params: [
+      { name: 'slug', type: 'string', required: true, description: 'Installed plugin slug to enable.' },
+    ],
+    sampleArgs: { slug: 'security-headers' },
+  },
+  {
+    name: 'papihost_plugins_disable',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Immediately disable an active plugin while preserving its version files, settings, and isolated KV storage.',
+    params: [
+      { name: 'slug', type: 'string', required: true, description: 'Installed plugin slug to disable.' },
+    ],
+    sampleArgs: { slug: 'security-headers' },
+  },
+  {
+    name: 'papihost_plugins_set_settings',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Validate typed configuration values against settings_schema and save them for an installed plugin.',
+    params: [
+      { name: 'slug', type: 'string', required: true, description: 'Installed plugin slug.' },
+      { name: 'settings', type: 'object', required: true, description: 'Key-value settings object matching settings_schema.' },
+    ],
+    sampleArgs: {
+      slug: 'maintenance-banner',
+      settings: { enabled: true, message: 'Scheduled upgrade tonight at 02:00 UTC', tone: 'info' },
+    },
+  },
+  {
+    name: 'papihost_plugins_rollback',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Switch an installed plugin back to its previously extracted version directory without re-uploading.',
+    params: [
+      { name: 'slug', type: 'string', required: true, description: 'Installed plugin slug.' },
+      { name: 'version', type: 'string', description: 'Optional target version string (defaults to previous_version).' },
+    ],
+    sampleArgs: { slug: 'security-headers' },
+  },
+  {
+    name: 'papihost_plugins_uninstall',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin only] Uninstall a plugin, remove its extracted version directories, and optionally purge its isolated KV storage.',
+    params: [
+      { name: 'slug', type: 'string', required: true, description: 'Installed plugin slug to remove.' },
+      { name: 'purge_data', type: 'boolean', description: 'Also delete isolated plugin_kv rows (default false).' },
+    ],
+    sampleArgs: { slug: 'maintenance-banner', purge_data: false },
+  },
+  {
+    name: 'papihost_plugins_events',
+    category: 'plugins',
+    minTier: 'root_admin',
+    mutates: false,
+    summary:
+      '[root_admin only] Read recent plugin lifecycle audit events, runtime errors, and circuit-breaker trips from storage/data/plugins.sqlite.',
+    params: [
+      { name: 'slug', type: 'string', description: 'Optional plugin slug filter.' },
+      { name: 'limit', type: 'integer', description: 'Maximum events to return (1-200, default 50).' },
+    ],
+    sampleArgs: { limit: 30 },
+  },
 ];
 
 export const PHP_MCP_RESOURCES: McpResourceDoc[] = [
@@ -1173,6 +1402,13 @@ export const PHP_MCP_RESOURCES: McpResourceDoc[] = [
     mimeType: 'application/json',
     minTier: 'admin',
     description: 'Top-level files and directories inside the managed site_root.',
+  },
+  {
+    uri: 'papihost://plugins',
+    name: 'Installed PHP Plugins Registry',
+    mimeType: 'application/json',
+    minTier: 'root_admin',
+    description: 'Live list of installed ZIP plugins, versions, enabled state, capabilities, and active plugin_<slug>_* MCP tools.',
   },
 ];
 
@@ -1215,6 +1451,23 @@ export const PHP_MCP_PROMPTS: McpPromptDoc[] = [
     description:
       'Design, validate, and attach a standard PapiHost v1.0 JSON form using papihost_forms_schema, papihost_forms_capabilities, papihost_forms_validate, and papihost_forms_upsert.',
     sampleArgs: { host: 'launch.example.com', purpose: 'contact form' },
+  },
+  {
+    name: 'manage-plugin-lifecycle',
+    minTier: 'root_admin',
+    arguments: [
+      { name: 'source_url', required: false, description: 'HTTPS .zip URL or Git repository URL to fetch.' },
+      { name: 'slug', required: false, description: 'Target plugin slug to inspect, test, configure, or roll back.' },
+      { name: 'git_ref', required: false, description: 'Pinned Git release tag or branch.' },
+      { name: 'subpath', required: false, description: 'Optional monorepo subfolder containing plugin.json.' },
+    ],
+    description:
+      'Safely stage/fetch a ZIP plugin, inspect manifest & static PHP security report, install disabled, boot-test via papihost_plugins_test, configure, enable, and discover custom plugin_<slug>_* MCP tools.',
+    sampleArgs: {
+      source_url: 'https://github.com/your-org/papihost-plugins',
+      git_ref: 'v1.0.0',
+      subpath: 'plugins/security-headers',
+    },
   },
 ];
 
@@ -2324,5 +2577,116 @@ const inbox = await callFormTool('papihost_forms_submissions', {
   limit: 25,
 });
 console.log('Submissions:', inbox.submissions?.length ?? 0);`,
+  },
+
+  {
+    id: 'plugin-ecosystem-automation',
+    title: 'Safe ZIP & Git Plugin Rollout + Dynamic Plugin MCP Tools',
+    audience: 'Platform Ops & AI Agents',
+    minTier: 'root_admin',
+    summary:
+      'Fetch a pinned PHP plugin from a Git repository or HTTPS .zip archive, inspect its manifest and static PHP security report, install disabled, run an isolated boot test, enable it, and immediately invoke its newly registered plugin_<slug>_* MCP tools.',
+    mechanism: 'manage-plugin-lifecycle prompt + fetch_url -> inspect -> install(disabled) -> test -> enable -> plugin_<slug>_*',
+    benefit:
+      'Zero-SSH plugin lifecycle with static PHP token auditing, versioned instant rollback, circuit breaker protection, and dynamic MCP extensibility.',
+    tools: [
+      'papihost_plugins_capabilities',
+      'papihost_plugins_zip_fetch_url',
+      'papihost_plugins_zip_inspect',
+      'papihost_plugins_install',
+      'papihost_plugins_test',
+      'papihost_plugins_enable',
+      'papihost_plugins_rollback',
+    ],
+    steps: [
+      {
+        title: 'Fetch from Git or HTTPS .zip',
+        tool: 'papihost_plugins_zip_fetch_url',
+        detail: 'Download a pinned Git tag (GitHub/GitLab/Bitbucket/Codeberg) or HTTPS .zip into private staging via SSRF-checked IP-pinned curl.',
+      },
+      {
+        title: 'Inspect manifest & PHP scan',
+        tool: 'papihost_plugins_zip_inspect',
+        detail: 'Verify Schema v1.0 capabilities, SHA-256 digest, and zero high-risk PHP security findings before extraction.',
+      },
+      {
+        title: 'Install disabled & boot-test',
+        tool: 'papihost_plugins_test',
+        detail: 'Install with enable: false, then run papihost_plugins_test to verify clean boot and preview hooks, routes, and plugin_<slug>_* MCP tools.',
+      },
+      {
+        title: 'Enable & invoke plugin MCP tools',
+        tool: 'papihost_plugins_enable',
+        detail: 'Activate the plugin and re-run tools/list to discover and call its custom plugin_<slug>_* MCP tools immediately.',
+      },
+    ],
+    codeLanguage: 'TypeScript (Plugin Rollout Agent)',
+    codeFilename: 'scripts/rollout-php-plugin.ts',
+    inspectorPreset: {
+      method: 'prompts/get',
+      params: {
+        name: 'manage-plugin-lifecycle',
+        arguments: {
+          source_url: 'https://github.com/your-org/papihost-plugins',
+          git_ref: 'v1.0.0',
+          subpath: 'plugins/seo-redirects',
+        },
+      },
+    },
+    buildCode: ({ mcpUrl }) => `// Automated safe ZIP/Git plugin rollout & custom plugin MCP tool invocation
+const MCP_URL = process.env.PHP_MCP_URL ?? '${mcpUrl}';
+const MCP_TOKEN = process.env.PHP_MCP_ROOT_TOKEN!;
+
+async function callMcpTool(name: string, args: Record<string, unknown> = {}) {
+  const res = await fetch(MCP_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'MCP-Protocol-Version': '2025-03-26',
+      Authorization: \`Bearer \${MCP_TOKEN}\`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: Date.now(),
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  });
+  const json = await res.json();
+  const data = JSON.parse(json.result.content[0].text);
+  if (json.result.isError) throw new Error(data.error);
+  return data;
+}
+
+// 1. Fetch pinned Git release tag into private staging
+const staged = await callMcpTool('papihost_plugins_zip_fetch_url', {
+  url: 'https://github.com/your-org/papihost-plugins',
+  git_ref: 'v1.0.0',
+  subpath: 'plugins/seo-redirects',
+});
+
+// 2. Verify zero blocked PHP security findings before extracting
+const report = await callMcpTool('papihost_plugins_zip_inspect', {
+  upload_id: staged.upload_id,
+  subpath: 'plugins/seo-redirects',
+});
+if (report.security?.blocked) {
+  throw new Error('Blocked by static PHP security scanner');
+}
+
+// 3. Install disabled, run isolated boot test, then enable
+const installed = await callMcpTool('papihost_plugins_install', {
+  upload_id: staged.upload_id,
+  subpath: 'plugins/seo-redirects',
+  enable: false,
+});
+const boot = await callMcpTool('papihost_plugins_test', { slug: installed.plugin.slug });
+if (!boot.ok) throw new Error('Plugin boot test failed');
+
+await callMcpTool('papihost_plugins_enable', { slug: installed.plugin.slug });
+
+// 4. Immediately invoke custom MCP tools registered by the active plugin
+const redirects = await callMcpTool('plugin_seo_redirects_list');
+console.log('Active redirects:', redirects);`,
   },
 ];

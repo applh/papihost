@@ -3,6 +3,7 @@ export type NavSection =
   | 'hosts'
   | 'domains'
   | 'forms'
+  | 'plugins'
   | 'files'
   | 'database'
   | 'emails'
@@ -322,6 +323,73 @@ export interface ProxyProbeResult {
   location?: string | null;
   latency_ms: number;
   error?: string | null;
+}
+
+export interface PluginMcpToolInfo {
+  slug: string;
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+  read_only: boolean;
+}
+
+export interface InstalledPluginRecord {
+  slug: string;
+  name: string;
+  active_version: string;
+  previous_version: string | null;
+  installed_versions: string[];
+  enabled: boolean;
+  source_type: string;
+  source_url: string;
+  source_ref: string;
+  source_subpath: string;
+  sha256: string;
+  manifest: import('@/lib/pluginManifest').PluginManifest;
+  settings: Record<string, unknown>;
+  scan_report?: import('@/lib/pluginManifest').PhpSecurityScanResult;
+  error_count: number;
+  last_error: string;
+  installed_at: string;
+  updated_at?: string;
+}
+
+export interface PluginEventRecord {
+  id: number;
+  slug: string;
+  event: string;
+  actor: string;
+  meta: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface PluginCapabilitiesInfo {
+  enabled: boolean;
+  safe_mode: boolean;
+  max_zip_mb: number;
+  max_uncompressed_mb: number;
+  max_files: number;
+  allow_url_install: boolean;
+  allowed_zip_hosts: string[];
+  block_high_risk_php: boolean;
+  max_runtime_errors: number;
+  supported_git_providers: string[];
+  zip_extension_loaded: boolean;
+  sqlite_extension_loaded: boolean;
+}
+
+export interface ExamplePluginItem {
+  id: string;
+  slug: string;
+  name: string;
+  version: string;
+  category: 'security' | 'frontend' | 'seo' | 'observability';
+  summary: string;
+  highlights: string[];
+  testScenario: string;
+  manifest: import('@/lib/pluginManifest').PluginManifest;
+  files: Record<string, string>;
+  zipUrl: string;
 }
 
 export function formatBytes(bytes: number | null | undefined): string {

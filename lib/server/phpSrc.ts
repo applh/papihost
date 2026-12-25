@@ -366,6 +366,27 @@ return [
         'email_aliases' => ${formEmailAliasesPhp},
         'webhook_aliases' => ${formWebhookAliasesPhp},
     ],
+    'plugins' => [
+        'enabled' => true,
+        'safe_mode' => false,
+        'storage_dir' => $baseDir . '/storage/plugins',
+        'sqlite_path' => $baseDir . '/storage/data/plugins.sqlite',
+        'max_zip_mb' => 15,
+        'max_uncompressed_mb' => 50,
+        'max_files' => 1500,
+        'allow_url_install' => true,
+        'allowed_zip_hosts' => [
+            'github.com',
+            'codeload.github.com',
+            'objects.githubusercontent.com',
+            'release-assets.githubusercontent.com',
+            'gitlab.com',
+            'bitbucket.org',
+            'codeberg.org',
+        ],
+        'block_high_risk_php' => true,
+        'max_runtime_errors' => 5,
+    ],
 ];
 `;
 }
@@ -397,6 +418,7 @@ export async function buildPhpSrcZip(options?: {
   zip.folder('papihost-php/storage/data');
   zip.folder('papihost-php/storage/backups');
   zip.folder('papihost-php/storage/workspaces');
+  zip.folder('papihost-php/storage/plugins');
 
   // Optionally generate a ready-to-upload config/config.php (outside public/) inside the downloaded archive only
   if (options?.apiKey && options?.hmacSecret) {

@@ -19,11 +19,12 @@ php-src/
 │   ├── DatabaseManager.php    # Parameterized PDO inspector & query runner
 │   ├── Deployer.php           # Atomic bundle deploy, full-project ZIP upgrades & rollback
 │   ├── FileManager.php        # Confined file CRUD, atomic writes & search
-│   ├── FrontController.php    # Single HTTP router dispatching /, /mcp, /api/*, /robots.txt, /sitemap.xml
+│   ├── FrontController.php    # Single HTTP router dispatching /, /mcp, /api/*, /_plugins/*, /robots.txt, /sitemap.xml
 │   ├── LandingPage.php        # Public landing page renderer & contact form handler
 │   ├── MailService.php        # Outbound PHP mail() & optional SMTP relay with guardrails
 │   ├── McpServer.php          # Native PHP Streamable HTTP MCP server (2025-03-26 / 2025-06-18)
 │   ├── MemberManager.php      # SQLite-backed member registry & quota management
+│   ├── Plugins/               # ZIP plugin engine (manifest validator, token scanner, SSRF fetch, SQLite store, runtime)
 │   ├── Security.php           # HMAC-SHA256 auth, MCP Bearer auth, nonce replay guard & path confinement
 │   ├── SeoControl.php         # Dynamic robots.txt, sitemap.xml, and meta robots toggle
 │   ├── SystemInspector.php    # Runtime telemetry, log tailing & allowlisted cron runner
@@ -32,8 +33,9 @@ php-src/
 │   └── cron.php               # Scheduled CLI crontab runner
 ├── storage/                   # Confidential runtime state (outside public/)
 │   ├── .htaccess              # Defense-in-depth HTTP deny
-│   ├── data/                  # Nonces, rate limits, audit log, mail logs & members.sqlite
+│   ├── data/                  # Nonces, rate limits, audit log, mail logs, members.sqlite & plugins.sqlite
 │   ├── backups/               # Pre-write and pre-deploy rollback snapshots
+│   ├── plugins/               # Versioned ZIP plugin installations & private staging (outside public/)
 │   └── workspaces/            # Per-member isolated SQLite databases & workspace.zip VFS
 └── bootstrap.php              # PSR-4 autoloader & config loader (outside public/)
 ```
@@ -94,7 +96,20 @@ For remote authenticated execution over HTTPS, send a signed request to `/api/cr
 - **Automatic Backups**: File edits, multi-file bundles, and full-project ZIP upgrades snapshot existing files into `storage/backups/` for one-click rollback (including cleaning up newly created files on ZIP upgrade rollback).
 - **Read-Only & DB Write Guards**: Optional `read_only` and `allow_db_writes` flags protect production hosts.
 
+## ZIP Plugin System (`src/Plugins/` & `/_plugins/*`)
+
+PapiHost includes a native ZIP-based PHP plugin engine extracted strictly outside `public/` (`storage/plugins/installed/<slug>/<version>/`) with SQLite registry and isolated per-plugin KV storage (`storage/data/plugins.sqlite`):
+
+- **Three Install Channels**: Direct `.zip` upload (inline or chunked staging via `plugins.zip.stage`), direct HTTPS `.zip` URL, or Git repository URL (GitHub, GitLab, Bitbucket, Codeberg with optional branch/tag `git_ref` and monorepo `subpath`).
+- **Defense in Depth**: `plugin.json` Schema v1.0 validation, static PHP security scanning via `token_get_all()`, SSRF IP-pinned downloads (`ProxySecurityGuard` + `CURLOPT_RESOLVE`), Zip Slip / symlink / Zip Bomb rejection, automatic error circuit breaker (`max_runtime_errors`), and instant `plugins.safe_mode` kill-switch in `config/config.php`.
+- **Hooks, Routes & Custom MCP Tools**: Plugins can hook into `http.response_headers`, `front_site.before_render`, `front_site.html_filter`, and lifecycle events, mount HTTP endpoints under `/_plugins/<slug>/*` (admin-protected by default), and register namespaced `plugin_<slug>_*` MCP tools discovered dynamically by `/mcp`.
+- **Native MCP Ecosystem Control**: Exposes 16 `papihost_plugins_*` tools, the `papihost://plugins` resource, and the `manage-plugin-lifecycle` prompt on `/mcp`.
+- **PHP Test Suite**: Run `php php-src/tests/plugins_test.php` on PHP 8.1+ (`pdo_sqlite` + `zip`).
+
+See [`../docs/plugins/README.md`](../docs/plugins/README.md), [`../docs/plugins/ARCHITECTURE.md`](../docs/plugins/ARCHITECTURE.md), [`../docs/plugins/PLUGIN_MANIFEST_V1.json`](../docs/plugins/PLUGIN_MANIFEST_V1.json), and [`../docs/plugins/BEST_PRACTICES.md`](../docs/plugins/BEST_PRACTICES.md) for full specifications and authoring guidance.
+
 ## Cache Subsystem Documentation (IONOS Shared Hosting)
 
 For the planned two-tier caching layer (multi-domain public front-site cache + private workspace ZIP extraction cache), see [`../docs/php-cache/README.md`](../docs/php-cache/README.md).
+
 

@@ -420,7 +420,7 @@ test('generateConfigPhpContent and buildPhpSrcZip emit custom forms.email_aliase
   assert.ok(cfg.includes("'url' => 'https://hooks.slack.example/services/a/b/c',"));
 });
 
-test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 67-tool parity with php-src/src/McpServer.php', () => {
+test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 83-tool parity with php-src/src/McpServer.php', () => {
   const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
   assert.ok(mcpServerPhp);
 
@@ -430,8 +430,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 67-tool parity with php-src
   );
   const docToolNames = PHP_MCP_TOOLS.map((t) => t.name);
 
-  assert.equal(phpToolNames.length, 67, `Expected 67 tools in McpServer.php, found ${phpToolNames.length}`);
-  assert.equal(docToolNames.length, 67, `Expected 67 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
+  assert.equal(phpToolNames.length, 83, `Expected 83 tools in McpServer.php, found ${phpToolNames.length}`);
+  assert.equal(docToolNames.length, 83, `Expected 83 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
 
   const docSet = new Set(docToolNames);
   const phpSet = new Set(phpToolNames);
@@ -444,6 +444,11 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 67-tool parity with php-src
     PHP_MCP_TOOLS.filter((t) => t.category === 'domains').length,
     13,
     'Expected 13 documented Multi-Domain Hosting tools'
+  );
+  assert.equal(
+    PHP_MCP_TOOLS.filter((t) => t.category === 'plugins').length,
+    16,
+    'Expected 16 documented Plugin Ecosystem tools'
   );
 });
 
@@ -494,6 +499,57 @@ test('PHP Core framework primitives and front-site strategies are strict-typed, 
   assert.ok(fc.content.includes('new StaticSiteHandler($config, $cacheConfig)'));
   assert.ok(fc.content.includes('AgentConfig::isManagementHost($config, $server)'));
 });
+
+test('PHP ZIP Plugin engine classes are strict-typed, packaged in upgrades & ZIP, and wired into config/FrontController/McpServer', async () => {
+  const pluginFiles = [
+    'src/Plugins/PluginManifestValidator.php',
+    'src/Plugins/PluginSecurityScanner.php',
+    'src/Plugins/PluginStore.php',
+    'src/Plugins/PluginContext.php',
+    'src/Plugins/PluginArchiveService.php',
+    'src/Plugins/PluginRuntime.php',
+    'src/Plugins/PluginManager.php',
+  ];
+
+  const upgradePaths = new Set(buildAgentUpgradeFiles().map((f) => f.path));
+  for (const rel of pluginFiles) {
+    const file = readPhpSrcFile(rel);
+    assert.ok(file, `Expected Plugin class missing: ${rel}`);
+    assert.ok(file.content.includes('declare(strict_types=1);'), `${rel} must declare strict_types=1`);
+    assert.ok(file.content.includes('namespace PapiHost\\Plugins;'), `${rel} must use PapiHost\\Plugins namespace`);
+    assert.equal(file.content.includes('readonly class'), false, `${rel} must remain PHP 8.1 compatible`);
+    assert.equal(isAllowedAgentRuntimePath(rel), true, `${rel} must be allowed in agent runtime path filter`);
+    assert.ok(upgradePaths.has(rel), `${rel} must be packaged in agent upgrades`);
+  }
+
+  assert.equal(upgradePaths.has('tests/plugins_test.php'), false);
+  const pluginsTest = readPhpSrcFile('tests/plugins_test.php');
+  assert.ok(pluginsTest && pluginsTest.content.includes("PHP_SAPI !== 'cli'"));
+
+  const cfgPhp = generateConfigPhpContent({
+    apiKey: 'pk_plug_123456',
+    hmacSecret: 'secret_plug_1234567890abcdef',
+  });
+  assert.ok(cfgPhp.includes("'plugins' => ["));
+  assert.ok(cfgPhp.includes("'safe_mode' => false,"));
+  assert.ok(cfgPhp.includes("'block_high_risk_php' => true,"));
+
+  const zipBuf = await buildPhpSrcZip();
+  const zip = await JSZip.loadAsync(zipBuf);
+  const entryNames = Object.keys(zip.files);
+  assert.ok(entryNames.includes('papihost-php/storage/plugins/'));
+  assert.ok(entryNames.includes('papihost-php/src/Plugins/PluginManager.php'));
+  assert.ok(entryNames.includes('papihost-php/src/Plugins/PluginRuntime.php'));
+
+  const fc = readPhpSrcFile('src/FrontController.php');
+  const mcp = readPhpSrcFile('src/McpServer.php');
+  assert.ok(fc && fc.content.includes('tryHandlePluginRoute('));
+  assert.ok(fc && fc.content.includes('applyFrontSitePluginFilters('));
+  assert.ok(mcp && mcp.content.includes('papihost://plugins'));
+  assert.ok(mcp && mcp.content.includes('manage-plugin-lifecycle'));
+  assert.ok(mcp && mcp.content.includes("str_starts_with($toolName, 'plugin_')"));
+});
+
 
 
 

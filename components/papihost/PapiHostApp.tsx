@@ -15,6 +15,7 @@ import {
   Mail,
   Menu,
   Plug,
+  Puzzle,
   Server,
   Users,
   X,
@@ -22,6 +23,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import DomainFormsPanel from '@/components/forms/DomainFormsPanel';
 import PublishedMediaPlayer from '@/components/media/PublishedMediaPlayer';
+import PluginsPanel from '@/components/plugins/PluginsPanel';
 import AuthGate from './AuthGate';
 import DatabaseLogsPanel from './DatabaseLogsPanel';
 import DomainsPanel from './DomainsPanel';
@@ -49,6 +51,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentTyp
   { id: 'hosts', label: 'PHP Hosts', icon: Server },
   { id: 'domains', label: 'Domains', icon: Globe },
   { id: 'forms', label: 'Domain Forms', icon: ClipboardList },
+  { id: 'plugins', label: 'Plugins', icon: Puzzle },
   { id: 'files', label: 'Files & Deploy', icon: FolderCode },
   { id: 'database', label: 'Database & Logs', icon: Database },
   { id: 'emails', label: 'Emails', icon: Mail },
@@ -65,6 +68,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   hosts: 'PHP Hosts',
   domains: 'Domains',
   forms: 'Domain Forms & Builder',
+  plugins: 'PHP Plugins (ZIP Ecosystem)',
   files: 'Files & Deploy',
   database: 'Database & Logs',
   emails: 'Emails',
@@ -488,6 +492,15 @@ export default function PapiHostApp() {
                 token={sessionToken}
                 activeHost={activeHost}
                 initialDomain={selectedFormsDomain}
+                onNavigate={handleNavigate}
+              />
+            )}
+
+            {activeSection === 'plugins' && (
+              <PluginsPanel
+                key={activeHost?.id || 'none'}
+                token={sessionToken}
+                activeHost={activeHost}
                 onNavigate={handleNavigate}
               />
             )}

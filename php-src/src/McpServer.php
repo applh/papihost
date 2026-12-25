@@ -60,6 +60,14 @@ final class McpServer
         'domains.forms.upsert',
         'domains.forms.delete',
         'domains.forms.sync',
+        'plugins.zip.stage',
+        'plugins.zip.fetch_url',
+        'plugins.install',
+        'plugins.enable',
+        'plugins.disable',
+        'plugins.settings.set',
+        'plugins.rollback',
+        'plugins.uninstall',
     ];
 
     /** @var string[] */
@@ -86,6 +94,20 @@ final class McpServer
         'papihost_forms_delete',
         'papihost_forms_sync',
         'papihost_forms_submissions',
+        'papihost_plugins_capabilities',
+        'papihost_plugins_list',
+        'papihost_plugins_get',
+        'papihost_plugins_zip_stage',
+        'papihost_plugins_zip_fetch_url',
+        'papihost_plugins_zip_inspect',
+        'papihost_plugins_install',
+        'papihost_plugins_enable',
+        'papihost_plugins_disable',
+        'papihost_plugins_set_settings',
+        'papihost_plugins_rollback',
+        'papihost_plugins_uninstall',
+        'papihost_plugins_events',
+        'papihost_plugins_test',
     ];
 
     /** @var string[] */
@@ -105,6 +127,8 @@ final class McpServer
         'papihost_workspace_vfs_import',
         'papihost_forms_schema',
         'papihost_forms_validate',
+        'papihost_plugins_schema',
+        'papihost_plugins_validate',
     ];
 
     public function handleHttpRequest(): never
@@ -221,7 +245,7 @@ final class McpServer
                 'scope' => $context['scope'],
                 'tokenExpiresAt' => $context['token_expires_at'],
                 'roleExpiresAt' => $context['role_expires_at'],
-                'toolsCount' => count($this->getPermittedTools($context)),
+                'toolsCount' => count($this->getPermittedTools($context, $config)),
                 'promptsCount' => count($this->getPermittedPrompts($context)),
             ]);
         }
@@ -319,7 +343,7 @@ final class McpServer
             'tools/list' => [
                 'jsonrpc' => '2.0',
                 'id' => $id,
-                'result' => ['tools' => $this->getPermittedTools($context)],
+                'result' => ['tools' => $this->getPermittedTools($context, $config)],
             ],
             'tools/call' => $this->handleToolCall($id, $params, $context, $security, $config, $app),
             'resources/list' => $this->handleResourcesList($id, $context),
@@ -447,7 +471,7 @@ final class McpServer
         if ($toolName === 'papihost_whoami') {
             $permittedNames = array_map(
                 static fn(array $t): string => (string) $t['name'],
-                $this->getPermittedTools($context)
+                $this->getPermittedTools($context, $config)
             );
             return [
                 'jsonrpc' => '2.0',
@@ -541,6 +565,29 @@ final class McpServer
             $args['member_id'] = $scopedMember;
         }
 
+        // Dynamic plugin-registered MCP tools (`plugin_<slug>_*`, root_admin only)
+        if (str_starts_with($toolName, 'plugin_')) {
+            try {
+                $data = $app->dispatchAction('plugins.mcp.call', [
+                    'tool_name' => $toolName,
+                    'arguments' => $args,
+                ], $security, $config);
+                $security->writeAuditLog('mcp:' . $toolName, 'ok', ['actor' => $actor, 'tier' => $tier]);
+                return [
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'result' => $this->toolResult($data, false),
+                ];
+            } catch (\Throwable $e) {
+                $security->writeAuditLog('mcp:' . $toolName, 'error', ['actor' => $actor, 'tier' => $tier, 'message' => $e->getMessage()]);
+                return [
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'result' => $this->toolResult(['error' => $e->getMessage()], true),
+                ];
+            }
+        }
+
         $mapped = $this->mapToolToAction($toolName, $args, $actor);
         if ($mapped === null) {
             return [
@@ -591,24 +638,35 @@ final class McpServer
             return ['jsonrpc' => '2.0', 'id' => $id, 'result' => ['resources' => []]];
         }
 
+        $resources = [
+            [
+                'uri' => 'papihost://health',
+                'name' => 'Host Runtime Health',
+                'description' => 'Live PHP runtime version, extensions, disk quota, and site_root diagnostics.',
+                'mimeType' => 'application/json',
+            ],
+            [
+                'uri' => 'papihost://files',
+                'name' => 'Site Root File Listing',
+                'description' => 'Top-level files and directories inside the managed site_root.',
+                'mimeType' => 'application/json',
+            ],
+        ];
+
+        if (($context['tier'] ?? 'member') === 'root_admin') {
+            $resources[] = [
+                'uri' => 'papihost://plugins',
+                'name' => 'Installed Plugins Registry',
+                'description' => 'Installed ZIP plugins, versions, enabled state, capabilities, and active plugin MCP tools.',
+                'mimeType' => 'application/json',
+            ];
+        }
+
         return [
             'jsonrpc' => '2.0',
             'id' => $id,
             'result' => [
-                'resources' => [
-                    [
-                        'uri' => 'papihost://health',
-                        'name' => 'Host Runtime Health',
-                        'description' => 'Live PHP runtime version, extensions, disk quota, and site_root diagnostics.',
-                        'mimeType' => 'application/json',
-                    ],
-                    [
-                        'uri' => 'papihost://files',
-                        'name' => 'Site Root File Listing',
-                        'description' => 'Top-level files and directories inside the managed site_root.',
-                        'mimeType' => 'application/json',
-                    ],
-                ],
+                'resources' => $resources,
             ],
         ];
     }
@@ -658,6 +716,23 @@ final class McpServer
 
             if ($uri === 'papihost://files') {
                 $data = $app->dispatchAction('files.list', ['path' => '', 'recursive' => false], $security, $config);
+                return [
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'result' => [
+                        'contents' => [
+                            [
+                                'uri' => $uri,
+                                'mimeType' => 'application/json',
+                                'text' => (string) json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
+                            ],
+                        ],
+                    ],
+                ];
+            }
+
+            if ($uri === 'papihost://plugins' && ($context['tier'] ?? 'member') === 'root_admin') {
+                $data = $app->dispatchAction('plugins.list', ['status' => 'all'], $security, $config);
                 return [
                     'jsonrpc' => '2.0',
                     'id' => $id,
@@ -818,6 +893,29 @@ final class McpServer
             ];
         }
 
+        if ($name === 'manage-plugin-lifecycle' && $tier === 'root_admin') {
+            $source = is_string($args['source'] ?? null) && $args['source'] !== '' ? $args['source'] : '<git-or-zip-url>';
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => [
+                    'description' => 'Safely inspect, install disabled, test, configure, and enable a PapiHost ZIP plugin.',
+                    'messages' => [
+                        [
+                            'role' => 'user',
+                            'content' => [
+                                'type' => 'text',
+                                'text' => sprintf(
+                                    'Call papihost_plugins_capabilities and papihost_plugins_list first. Stage or fetch "%s" with papihost_plugins_zip_fetch_url (or papihost_plugins_zip_stage), inspect the manifest and static PHP security scan with papihost_plugins_zip_inspect, install disabled (activate: false) via papihost_plugins_install, run papihost_plugins_test, configure settings with papihost_plugins_set_settings, and activate with papihost_plugins_enable.',
+                                    $source
+                                ),
+                            ],
+                        ],
+                    ],
+                ],
+            ];
+        }
+
         return [
             'jsonrpc' => '2.0',
             'id' => $id,
@@ -835,6 +933,9 @@ final class McpServer
 
         if ($tier === 'root_admin') {
             return true;
+        }
+        if (str_starts_with($toolName, 'plugin_')) {
+            return false;
         }
         if ($tier === 'admin') {
             return !in_array($toolName, self::ROOT_ADMIN_ONLY_TOOLS, true);
@@ -1056,18 +1157,75 @@ final class McpServer
             'papihost_forms_delete' => ['action' => 'domains.forms.delete', 'payload' => $args],
             'papihost_forms_sync' => ['action' => 'domains.forms.sync', 'payload' => $args],
             'papihost_forms_submissions' => ['action' => 'domains.forms.submissions', 'payload' => $args],
+            'papihost_plugins_schema' => ['action' => 'plugins.schema', 'payload' => []],
+            'papihost_plugins_capabilities' => ['action' => 'plugins.capabilities', 'payload' => []],
+            'papihost_plugins_validate' => ['action' => 'plugins.validate', 'payload' => $args],
+            'papihost_plugins_list' => ['action' => 'plugins.list', 'payload' => $args],
+            'papihost_plugins_get' => ['action' => 'plugins.get', 'payload' => ['slug' => (string) ($args['slug'] ?? '')]],
+            'papihost_plugins_zip_stage' => ['action' => 'plugins.zip.stage', 'payload' => $args],
+            'papihost_plugins_zip_fetch_url' => ['action' => 'plugins.zip.fetch_url', 'payload' => $args],
+            'papihost_plugins_zip_inspect' => ['action' => 'plugins.zip.inspect', 'payload' => $args],
+            'papihost_plugins_install' => [
+                'action' => 'plugins.install',
+                'payload' => array_merge($args, ['actor' => $actor]),
+            ],
+            'papihost_plugins_enable' => [
+                'action' => 'plugins.enable',
+                'payload' => ['slug' => (string) ($args['slug'] ?? ''), 'actor' => $actor],
+            ],
+            'papihost_plugins_disable' => [
+                'action' => 'plugins.disable',
+                'payload' => ['slug' => (string) ($args['slug'] ?? ''), 'actor' => $actor],
+            ],
+            'papihost_plugins_set_settings' => [
+                'action' => 'plugins.settings.set',
+                'payload' => [
+                    'slug' => (string) ($args['slug'] ?? ''),
+                    'settings' => is_array($args['settings'] ?? null) ? $args['settings'] : [],
+                    'actor' => $actor,
+                ],
+            ],
+            'papihost_plugins_rollback' => [
+                'action' => 'plugins.rollback',
+                'payload' => ['slug' => (string) ($args['slug'] ?? ''), 'actor' => $actor],
+            ],
+            'papihost_plugins_uninstall' => [
+                'action' => 'plugins.uninstall',
+                'payload' => [
+                    'slug' => (string) ($args['slug'] ?? ''),
+                    'purge_data' => (bool) ($args['purge_data'] ?? false),
+                    'actor' => $actor,
+                ],
+            ],
+            'papihost_plugins_events' => ['action' => 'plugins.events', 'payload' => $args],
+            'papihost_plugins_test' => ['action' => 'plugins.test', 'payload' => ['slug' => (string) ($args['slug'] ?? '')]],
             default => null,
         };
     }
 
     /**
      * @param array<string, mixed> $context
+     * @param array<string, mixed>|null $config
      * @return array<int, array<string, mixed>>
      */
-    private function getPermittedTools(array $context): array
+    private function getPermittedTools(array $context, ?array $config = null): array
     {
         $all = $this->getAllTools();
         if (($context['tier'] ?? 'member') === 'root_admin') {
+            if ($config !== null && (($config['plugins']['enabled'] ?? true) !== false)) {
+                try {
+                    $runtime = (new Plugins\PluginManager($config))->runtime();
+                    foreach ($runtime->listActiveMcpTools() as $pt) {
+                        $all[] = [
+                            'name' => (string) $pt['name'],
+                            'description' => sprintf('[plugin:%s] %s', (string) $pt['slug'], (string) $pt['description']),
+                            'inputSchema' => is_array($pt['inputSchema'] ?? null) ? $pt['inputSchema'] : ['type' => 'object', 'properties' => new \stdClass()],
+                        ];
+                    }
+                } catch (\Throwable) {
+                    // Non-fatal: plugin runtime failures must never block core MCP tools/list
+                }
+            }
             return $all;
         }
         return array_values(array_filter(
@@ -1117,12 +1275,26 @@ final class McpServer
                     ['name' => 'purpose', 'description' => 'Form purpose (e.g. contact, waitlist, quote)', 'required' => false],
                 ],
             ],
+            [
+                'name' => 'manage-plugin-lifecycle',
+                'description' => 'Safely inspect, install disabled, test, configure, and enable a PapiHost ZIP plugin.',
+                'arguments' => [
+                    ['name' => 'source', 'description' => 'Git repository URL, direct HTTPS .zip URL, or staged upload_id', 'required' => false],
+                ],
+            ],
         ];
 
-        if (($context['tier'] ?? 'member') === 'member') {
+        $tier = (string) ($context['tier'] ?? 'member');
+        if ($tier === 'member') {
             return array_values(array_filter(
                 $prompts,
                 static fn(array $p): bool => in_array($p['name'], ['inspect-member-workspace', 'build-domain-form'], true)
+            ));
+        }
+        if ($tier !== 'root_admin') {
+            return array_values(array_filter(
+                $prompts,
+                static fn(array $p): bool => $p['name'] !== 'manage-plugin-lifecycle'
             ));
         }
 
@@ -1487,6 +1659,72 @@ final class McpServer
                 'limit' => ['type' => 'integer', 'description' => 'Maximum submissions to return (1-200, default 50).'],
                 'offset' => ['type' => 'integer', 'description' => 'Pagination offset (default 0).'],
             ], ['host']),
+            $this->toolDef('papihost_plugins_schema', 'Return the PapiHost Plugin Manifest v1.0 schema metadata, capabilities, supported hook names, and starter plugin.json template.'),
+            $this->toolDef('papihost_plugins_capabilities', '[root_admin only] Inspect plugin runtime limits, safe_mode status, allowed remote ZIP hosts, and static PHP scanner enforcement.'),
+            $this->toolDef('papihost_plugins_validate', 'Validate a candidate plugin.json v1.0 manifest and optionally run the static PHP security scanner on plugin.php source code.', [
+                'manifest' => ['type' => 'object', 'description' => 'plugin.json object to validate (provide manifest or manifest_json).'],
+                'manifest_json' => ['type' => 'string', 'description' => 'Raw plugin.json string to validate.'],
+                'php_code' => ['type' => 'string', 'description' => 'Optional plugin.php source code to scan for restricted PHP primitives.'],
+            ]),
+            $this->toolDef('papihost_plugins_list', '[root_admin only] List installed ZIP plugins, versions, enabled state, safe_mode flag, and active plugin-registered MCP tools.', [
+                'status' => ['type' => 'string', 'enum' => ['all', 'enabled', 'disabled']],
+                'search' => ['type' => 'string', 'description' => 'Optional slug, name, or description filter.'],
+            ]),
+            $this->toolDef('papihost_plugins_get', '[root_admin only] Fetch detailed manifest, settings, scan report, and recent lifecycle events for a single installed plugin.', [
+                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
+            ], ['slug']),
+            $this->toolDef('papihost_plugins_zip_stage', '[root_admin only] Stage a sequential base64 chunk of a plugin ZIP archive outside public/ (storage/plugins/_staging/) before inspecting or installing.', [
+                'upload_id' => ['type' => 'string', 'description' => 'Staged upload ID (pzip_...); omit on chunk_index 0 to allocate a new ID.'],
+                'chunk_index' => ['type' => 'integer', 'description' => 'Zero-based chunk index.'],
+                'total_chunks' => ['type' => 'integer', 'description' => 'Total chunk count.'],
+                'chunk_base64' => ['type' => 'string', 'description' => 'Base64-encoded chunk bytes.'],
+                'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 digest verified on the final chunk.'],
+            ], ['chunk_index', 'total_chunks', 'chunk_base64']),
+            $this->toolDef('papihost_plugins_zip_fetch_url', '[root_admin only] Safely download a plugin ZIP from a direct HTTPS .zip URL or Git repository (GitHub, GitLab, Bitbucket, Codeberg) into private staging and inspect it.', [
+                'url' => ['type' => 'string', 'description' => 'Direct HTTPS .zip URL or Git repository URL.'],
+                'ref' => ['type' => 'string', 'description' => 'Optional Git branch, tag, or commit ref override.'],
+                'subpath' => ['type' => 'string', 'description' => 'Optional monorepo subfolder containing plugin.json.'],
+                'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 checksum.'],
+            ], ['url']),
+            $this->toolDef('papihost_plugins_zip_inspect', '[root_admin only] Inspect a staged plugin ZIP archive (manifest validation, file list, SHA-256, Zip Slip checks, and static PHP security scan) without installing.', [
+                'upload_id' => ['type' => 'string', 'description' => 'Staged upload ID (pzip_...).'],
+                'subpath' => ['type' => 'string', 'description' => 'Optional monorepo subfolder inside the archive.'],
+            ], ['upload_id']),
+            $this->toolDef('papihost_plugins_install', '[root_admin only] Install or upgrade a plugin from upload_id, inline zip_base64, direct HTTPS .zip url, or git_url (supports dry_run and activate: false).', [
+                'upload_id' => ['type' => 'string', 'description' => 'Staged upload ID from papihost_plugins_zip_stage or fetch_url.'],
+                'zip_base64' => ['type' => 'string', 'description' => 'Inline base64-encoded plugin ZIP archive.'],
+                'url' => ['type' => 'string', 'description' => 'Direct HTTPS .zip URL.'],
+                'git_url' => ['type' => 'string', 'description' => 'Git repository URL (GitHub, GitLab, Bitbucket, Codeberg).'],
+                'ref' => ['type' => 'string', 'description' => 'Optional Git branch, tag, or commit ref.'],
+                'subpath' => ['type' => 'string', 'description' => 'Optional monorepo subfolder containing plugin.json.'],
+                'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 checksum.'],
+                'activate' => ['type' => 'boolean', 'description' => 'Enable immediately after install (default false — install disabled first).'],
+                'dry_run' => ['type' => 'boolean', 'description' => 'Validate and scan without extracting or modifying SQLite.'],
+            ]),
+            $this->toolDef('papihost_plugins_enable', '[root_admin only] Verify boot health and enable an installed plugin so its hooks, routes, and custom MCP tools become active.', [
+                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
+            ], ['slug']),
+            $this->toolDef('papihost_plugins_disable', '[root_admin only] Disable an installed plugin immediately without removing its files or stored KV data.', [
+                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
+            ], ['slug']),
+            $this->toolDef('papihost_plugins_set_settings', '[root_admin only] Validate and update JSON settings for an installed plugin against its settings_schema.', [
+                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
+                'settings' => ['type' => 'object', 'description' => 'Settings key-value object matching the plugin settings_schema.'],
+            ], ['slug', 'settings']),
+            $this->toolDef('papihost_plugins_rollback', '[root_admin only] Roll back an upgraded plugin to its previous installed version directory and invalidate OPcache.', [
+                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
+            ], ['slug']),
+            $this->toolDef('papihost_plugins_uninstall', '[root_admin only] Remove an installed plugin, its extracted files, and optionally purge its isolated KV store data.', [
+                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
+                'purge_data' => ['type' => 'boolean', 'description' => 'Also delete per-plugin KV store records (default false).'],
+            ], ['slug']),
+            $this->toolDef('papihost_plugins_events', '[root_admin only] Read recent plugin lifecycle, security, and runtime circuit-breaker audit events from plugins.sqlite.', [
+                'slug' => ['type' => 'string', 'description' => 'Optional plugin slug filter.'],
+                'limit' => ['type' => 'integer', 'description' => 'Maximum events to return (default 50).'],
+            ]),
+            $this->toolDef('papihost_plugins_test', '[root_admin only] Run a non-destructive boot diagnostic test on an installed plugin and list its registered hooks, /_plugins routes, and MCP tools.', [
+                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
+            ], ['slug']),
         ];
     }
 

@@ -13,6 +13,8 @@ use PapiHost\FileManager;
 use PapiHost\Forms\FormManager;
 use PapiHost\MailService;
 use PapiHost\MemberManager;
+use PapiHost\Plugins\PluginManager;
+use PapiHost\Plugins\PluginRuntime;
 use PapiHost\Security;
 use PapiHost\SystemInspector;
 use PapiHost\WorkspaceManager;
@@ -43,6 +45,7 @@ final class ServiceContainer
     private ?DomainManager $domains = null;
     private ?FormManager $forms = null;
     private ?ReverseProxyHandler $reverseProxy = null;
+    private ?PluginManager $plugins = null;
 
     /**
      * @param array<string, mixed> $config
@@ -138,5 +141,15 @@ final class ServiceContainer
     public function reverseProxy(): ReverseProxyHandler
     {
         return $this->reverseProxy ??= new ReverseProxyHandler($this->config, $this->cacheConfig());
+    }
+
+    public function plugins(): PluginManager
+    {
+        return $this->plugins ??= new PluginManager($this->config);
+    }
+
+    public function pluginRuntime(): PluginRuntime
+    {
+        return $this->plugins()->runtime();
     }
 }

@@ -1,0 +1,76 @@
+# PapiHost Plugin System Best Practices
+
+Running third-party or custom PHP code on shared hosting carries real security and availability risks. Follow these operational and plugin-authoring best practices to keep your PapiHost deployments fast, predictable, and secure.
+
+---
+
+## 1. Operational Security Best Practices (Admins)
+
+### Install Disabled First, Inspect, Boot-Test, Then Enable
+Never install and immediately activate an unverified archive on a live production host. Follow the four-step lifecycle (supported identically in the Admin Console and MCP `manage-plugin-lifecycle` prompt):
+1. **Stage / Fetch** (`plugins.zip.stage` or `plugins.zip.fetch_url`)
+2. **Inspect** (`plugins.zip.inspect`) — review the manifest capabilities, file tree, SHA-256 digest, and static PHP scanner findings.
+3. **Install Disabled & Boot-Test** (`plugins.install` with `enable: false`, followed by `plugins.test`).
+4. **Configure & Enable** (`plugins.settings.set`, then `plugins.enable`).
+
+### Pin Releases and Verify SHA-256 Checksums
+- When installing from GitHub, GitLab, Bitbucket, or Codeberg, **pin an immutable release tag** (e.g., `v1.2.0`) or commit SHA instead of a moving branch like `main`.
+- Supply the `sha256` parameter for automated CI/CD or MCP installs so tampered archives are rejected before extraction.
+
+### Restrict Remote Fetch Hosts in Production
+In `php-src/config/config.php`:
+- Set `'allowed_zip_hosts' => ['github.com', 'codeload.github.com', 'objects.githubusercontent.com']` (or your own release domain) if you only install from trusted providers.
+- Set `'allow_url_install' => false` on locked-down hosts where only signed direct ZIP uploads should be permitted.
+- Keep `'block_high_risk_php' => true` enabled in production.
+
+### Know Your Recovery Switches
+- **Version Rollback**: Because every version is extracted into its own immutable folder (`storage/plugins/installed/<slug>/<version>/`), `plugins.rollback` switches back to the previous version in milliseconds without re-uploading.
+- **Circuit Breaker**: Keep `max_runtime_errors` at `3`–`5` so a throwing plugin auto-disables itself instead of breaking every page load.
+- **Emergency `safe_mode`**: If a plugin causes a subtle issue or memory spike, set `'plugins' => ['safe_mode' => true]` in `config/config.php` (via FTP/SSH or file editor). All plugin execution halts immediately while admin APIs and `/mcp` remain operational.
+
+---
+
+## 2. Plugin Authoring Best Practices (Developers)
+
+### Request Least-Privilege Capabilities
+Only declare the capabilities your plugin genuinely uses in `plugin.json`:
+- Adding headers? Only `["http_headers", "hooks"]`.
+- Injecting HTML banners or analytics tags? Only `["front_site_inject", "hooks"]`.
+- Persisting small plugin state? Add `"storage"` and use `$ctx->kvGet()` / `$ctx->kvSet()` instead of writing directly to disk.
+- Exposing custom routes? Keep `"public": false` unless anonymous browser visitors genuinely need unauthenticated access (such as a health check or public webhook receiver).
+
+### Write Clean, Side-Effect-Free Entry Files
+Your `entry` file (default `plugin.php`) should:
+- Declare `declare(strict_types=1);`.
+- Return a single closure `return static function (\PapiHost\Plugins\PluginContext $ctx): void { ... };`.
+- **Never** call `echo`, `print`, `header()`, `http_response_code()`, `exit`, or `die` at top-level or inside hooks. Always return modified arrays/strings from hook callbacks and return structured response arrays from route handlers.
+- Avoid defining global functions or global classes without a unique namespace (e.g., `namespace MyOrg\MyPlugin;`) so two plugins never collide in PHP's shared symbol table.
+
+### Keep Request-Path Hooks Fast
+Shared hosting often has strict PHP worker and CPU limits:
+- Do **not** perform outbound HTTP calls (`curl_exec`, `file_get_contents('https://...')`) inside `front_site.before_render` or `front_site.html_filter`—that stalls every public visitor request.
+- Read configuration via `$ctx->getSetting('key', $default)` (already loaded in memory) and keep KV reads minimal on the hot path.
+- Escape all user- or setting-derived strings with `htmlspecialchars($str, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')` before injecting HTML in `front_site.html_filter`.
+
+### Design Well-Behaved Custom MCP Tools
+- Always prefix tool names with `plugin_<slug_underscored>_` (e.g. `plugin_seo_redirects_list`).
+- Mark read-only query tools with `'read_only' => true` in both `plugin.json` and `$ctx->registerMcpTool(...)` so they continue working even when a host is placed in `read_only` mode.
+- Validate all incoming `$args` explicitly, return deterministic JSON-serializable arrays, and keep payloads concise for LLM context windows.
+
+### Minimal Reference Entry File
+
+```php
+<?php
+declare(strict_types=1);
+
+use PapiHost\Plugins\PluginContext;
+
+return static function (PluginContext $ctx): void {
+    $ctx->on('http.response_headers', static function (array $headers) use ($ctx): array {
+        if ($ctx->getSetting('enabled', true)) {
+            $headers['X-Powered-By-Plugin'] = $ctx->slug() . '/' . $ctx->version();
+        }
+        return $headers;
+    });
+};
+```

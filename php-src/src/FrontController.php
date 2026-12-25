@@ -24,6 +24,7 @@ use PapiHost\Domains\StaticSiteHandler;
 use PapiHost\Domains\ZipSiteHandler;
 use PapiHost\Forms\FormBuilderPage;
 use PapiHost\Forms\FormRuntimeHandler;
+use PapiHost\Plugins\PluginManager;
 
 /**
  * Single front controller for all public HTTP requests routed through public/index.php.
@@ -42,6 +43,7 @@ final class FrontController
 {
     private const STREAM_CHUNK_BYTES = 65536; // 64 KB
     private const WORKSPACE_FILE_ROUTE_REGEX = '#^/workspace/([^/]+)/files/(.+)$#';
+    private const PLUGIN_ROUTE_REGEX = '#^/_plugins/([a-z0-9][a-z0-9_-]{1,63})(/.*)?$#';
 
     /** @var array<string, mixed>|null */
     private readonly ?array $configOverride;
@@ -116,6 +118,17 @@ final class FrontController
             if (($formsCfg['builder_enabled'] ?? true) !== false) {
                 (new FormBuilderPage($config ?? []))->render();
             }
+        }
+
+        // 2c. Plugin HTTP routes: /_plugins/<slug>/<subpath>
+        if ($route['type'] === 'plugin_route' && $config !== null) {
+            $this->tryHandlePluginRoute(
+                (string) $route['slug'],
+                (string) $route['subpath'],
+                $config,
+                $srv,
+                $query
+            );
         }
 
         // 3. Stage-1 multi-domain front-site handler (canonical 301, /_forms/*, single_html, proxy, zip_site, or static public_root)
@@ -240,6 +253,14 @@ final class FrontController
 
         if ($explicitRoute === 'forms-builder' || $path === '/forms-builder') {
             return ['type' => 'forms_builder'];
+        }
+
+        if (preg_match(self::PLUGIN_ROUTE_REGEX, $path, $pluginMatches) === 1) {
+            return [
+                'type' => 'plugin_route',
+                'slug' => $pluginMatches[1],
+                'subpath' => isset($pluginMatches[2]) && $pluginMatches[2] !== '' ? $pluginMatches[2] : '/',
+            ];
         }
 
         return [
@@ -479,12 +500,42 @@ final class FrontController
             ];
         }
 
+        $pluginRuntime = null;
+        $pluginRequestCtx = [
+            'host' => $requestHost,
+            'path' => $rawUriPath,
+            'method' => strtoupper(trim((string) ($srv['REQUEST_METHOD'] ?? 'GET'))),
+            'query' => $this->queryOverride ?? $_GET,
+            'domain' => $domainConfig,
+        ];
+
+        if (($config['plugins']['enabled'] ?? true) !== false) {
+            try {
+                $pluginRuntime = (new PluginManager($config))->runtime();
+                $shortCircuit = $pluginRuntime->runFrontSiteBeforeRender($pluginRequestCtx);
+                if ($shortCircuit !== null) {
+                    $scHeaders = $pluginRuntime->filterResponseHeaders($shortCircuit['headers'], $pluginRequestCtx);
+                    return [
+                        'status' => $shortCircuit['status'],
+                        'headers' => $scHeaders,
+                        'sendBody' => $pluginRequestCtx['method'] !== 'HEAD' && $shortCircuit['body'] !== '',
+                        'file_path' => '',
+                        'body' => $shortCircuit['body'],
+                        'cache_uri' => $rawUriPath,
+                        'cached_path' => null,
+                    ];
+                }
+            } catch (\Throwable) {
+                $pluginRuntime = null;
+            }
+        }
+
         $mode = strtolower(trim((string) ($domainConfig['mode'] ?? 'static')));
 
         if ($mode === 'single_html') {
             $handler = new SingleHtmlHandler($config, $cacheConfig);
             $plan = $handler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv);
-            return [
+            $prepared = [
                 'status' => $plan['status'],
                 'headers' => $plan['headers'],
                 'sendBody' => $plan['sendBody'],
@@ -493,13 +544,14 @@ final class FrontController
                 'cache_uri' => '/index.html',
                 'cached_path' => $plan['cached_path'],
             ];
+            return $this->applyFrontSitePluginFilters($prepared, $pluginRuntime, $pluginRequestCtx);
         }
 
         if ($mode === 'proxy') {
             $managedHosts = array_keys($registry->all());
             $handler = new ReverseProxyHandler($config, $cacheConfig, $proxyTransport, $proxyDnsResolver);
             $plan = $handler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv, $managedHosts);
-            return [
+            $prepared = [
                 'status' => $plan['status'],
                 'headers' => $plan['headers'],
                 'sendBody' => $plan['sendBody'],
@@ -508,12 +560,13 @@ final class FrontController
                 'cache_uri' => $rawUriPath,
                 'cached_path' => $plan['cached_path'],
             ];
+            return $this->applyFrontSitePluginFilters($prepared, $pluginRuntime, $pluginRequestCtx);
         }
 
         if ($mode === 'zip_site') {
             $handler = new ZipSiteHandler($config, $cacheConfig);
             $plan = $handler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv);
-            return [
+            $prepared = [
                 'status' => $plan['status'],
                 'headers' => $plan['headers'],
                 'sendBody' => $plan['sendBody'],
@@ -523,10 +576,155 @@ final class FrontController
                 'cached_path' => $plan['cached_path'],
                 'zip_stream' => $plan['zip_stream'],
             ];
+            return $this->applyFrontSitePluginFilters($prepared, $pluginRuntime, $pluginRequestCtx);
         }
 
         $staticHandler = new StaticSiteHandler($config, $cacheConfig);
-        return $staticHandler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv);
+        $prepared = $staticHandler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv);
+        if ($prepared === null) {
+            return null;
+        }
+        return $this->applyFrontSitePluginFilters($prepared, $pluginRuntime, $pluginRequestCtx);
+    }
+
+    /**
+     * Pipes prepared front-site response headers and HTML body through active plugin hooks.
+     *
+     * @param array<string, mixed> $plan
+     * @param array<string, mixed> $requestCtx
+     * @return array<string, mixed>
+     */
+    private function applyFrontSitePluginFilters(
+        array $plan,
+        ?Plugins\PluginRuntime $runtime,
+        array $requestCtx
+    ): array {
+        if ($runtime === null) {
+            return $plan;
+        }
+
+        try {
+            $headers = is_array($plan['headers'] ?? null) ? $plan['headers'] : [];
+            $headers = $runtime->filterResponseHeaders($headers, $requestCtx);
+
+            $contentType = '';
+            foreach ($headers as $k => $v) {
+                if (strcasecmp((string) $k, 'Content-Type') === 0) {
+                    $contentType = strtolower((string) $v);
+                    break;
+                }
+            }
+
+            if (
+                ($plan['sendBody'] ?? false) === true
+                && str_contains($contentType, 'text/html')
+                && ($plan['status'] ?? 200) >= 200
+                && ($plan['status'] ?? 200) < 300
+            ) {
+                $html = null;
+                if (isset($plan['body']) && is_string($plan['body'])) {
+                    $html = $plan['body'];
+                } elseif (
+                    is_string($plan['file_path'] ?? null)
+                    && $plan['file_path'] !== ''
+                    && is_file($plan['file_path'])
+                    && filesize($plan['file_path']) <= 2 * 1024 * 1024
+                ) {
+                    $raw = @file_get_contents($plan['file_path']);
+                    if (is_string($raw)) {
+                        $html = $raw;
+                    }
+                }
+
+                if ($html !== null) {
+                    $filtered = $runtime->filterFrontSiteHtml($html, $requestCtx);
+                    if ($filtered !== $html) {
+                        $plan['body'] = $filtered;
+                        $plan['file_path'] = '';
+                        $headers['Content-Length'] = (string) strlen($filtered);
+                        unset($headers['ETag']);
+                    }
+                }
+            }
+
+            $plan['headers'] = $headers;
+        } catch (\Throwable) {
+            // Fault isolation: plugin filter failures must never break front-site delivery
+        }
+
+        return $plan;
+    }
+
+    /**
+     * Dispatches `/_plugins/<slug>/<subpath>` to an active plugin route handler.
+     *
+     * @param array<string, mixed> $config
+     * @param array<string, mixed> $server
+     * @param array<string, mixed> $query
+     */
+    private function tryHandlePluginRoute(
+        string $slug,
+        string $subpath,
+        array $config,
+        array $server,
+        array $query
+    ): void {
+        if (($config['plugins']['enabled'] ?? true) === false) {
+            return;
+        }
+
+        $method = strtoupper(trim((string) ($server['REQUEST_METHOD'] ?? 'GET')));
+        $rawBody = (string) @file_get_contents('php://input');
+        $isAdmin = false;
+
+        try {
+            $security = new Security($config);
+            $mcpAuth = $security->authenticateMcpRequest();
+            if (($mcpAuth['ok'] ?? false) === true && (($mcpAuth['tier'] ?? '') === 'root_admin' || ($mcpAuth['tier'] ?? '') === 'admin')) {
+                $isAdmin = true;
+            }
+        } catch (\Throwable) {
+            $isAdmin = false;
+        }
+
+        $request = [
+            'method' => $method,
+            'path' => $subpath,
+            'host' => (string) ($server['HTTP_HOST'] ?? ''),
+            'query' => $query,
+            'body' => $rawBody,
+            'json' => $rawBody !== '' ? json_decode($rawBody, true) : null,
+            'is_admin' => $isAdmin,
+        ];
+
+        try {
+            $runtime = (new PluginManager($config))->runtime();
+            $response = $runtime->dispatchRoute($slug, $method, $subpath, $request);
+        } catch (\Throwable) {
+            return;
+        }
+
+        if ($response === null) {
+            return;
+        }
+
+        while (ob_get_level() > 0) {
+            if (!@ob_end_clean()) {
+                break;
+            }
+        }
+
+        http_response_code($response['status']);
+        header('X-Content-Type-Options: nosniff', true);
+        foreach ($response['headers'] as $name => $value) {
+            if (preg_match('/[\r\n]/', (string) $name . (string) $value) !== 1) {
+                header($name . ': ' . $value, true);
+            }
+        }
+        if ($method !== 'HEAD') {
+            echo $response['body'];
+        }
+        exit;
     }
 
     /**

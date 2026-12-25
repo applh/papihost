@@ -546,10 +546,12 @@ final class Security
      */
     private function getProtectedInternalPaths(): array
     {
+        $pluginsCfg = is_array($this->config['plugins'] ?? null) ? $this->config['plugins'] : [];
         $candidates = [
             (string) ($this->config['data_dir'] ?? ''),
             (string) ($this->config['backup_dir'] ?? ''),
             (string) ($this->config['workspaces_dir'] ?? ''),
+            (string) ($pluginsCfg['storage_dir'] ?? ''),
         ];
 
         if (defined('PAPIHOST_ROOT')) {
