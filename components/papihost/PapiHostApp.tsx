@@ -10,6 +10,7 @@ import {
   FolderArchive,
   FolderCode,
   Globe,
+  Layers,
   LayoutDashboard,
   LogOut,
   Mail,
@@ -24,6 +25,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import DomainFormsPanel from '@/components/forms/DomainFormsPanel';
 import PublishedMediaPlayer from '@/components/media/PublishedMediaPlayer';
 import PluginsPanel from '@/components/plugins/PluginsPanel';
+import ScalingDocsView from '@/components/scaling/ScalingDocsView';
 import AuthGate from './AuthGate';
 import DatabaseLogsPanel from './DatabaseLogsPanel';
 import DomainsPanel from './DomainsPanel';
@@ -61,6 +63,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentTyp
   { id: 'php-src', label: 'PHP Agent (php-src)', icon: Code2 },
   { id: 'mcp', label: 'MCP & AI Agents', icon: Plug },
   { id: 'mcp-docs', label: 'MCP Docs', icon: BookOpen },
+  { id: 'scaling-docs', label: 'Scale & Plugins', icon: Layers },
 ];
 
 const SECTION_TITLES: Record<NavSection, string> = {
@@ -78,6 +81,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   'php-src': 'PHP Agent (php-src)',
   mcp: 'MCP & AI Agents',
   'mcp-docs': 'PHP MCP Documentation',
+  'scaling-docs': 'Scaling Use Cases & Missing Plugins',
 };
 
 export default function PapiHostApp() {
@@ -616,6 +620,10 @@ export default function PapiHostApp() {
                   handleNavigate('mcp');
                 }}
               />
+            )}
+
+            {activeSection === 'scaling-docs' && (
+              <ScalingDocsView embedded onNavigate={handleNavigate} />
             )}
           </motion.div>
         </main>

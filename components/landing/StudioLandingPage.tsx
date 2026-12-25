@@ -475,6 +475,12 @@ export default function StudioLandingPage({ currentYear }: StudioLandingPageProp
               Media Player
             </Link>
             <Link
+              href="/scaling-docs"
+              className="text-xs text-slate-700 hover:text-slate-950 hover:underline underline-offset-4"
+            >
+              Scaling Docs
+            </Link>
+            <Link
               href="/console"
               className="text-xs text-slate-500 hover:text-slate-900 hover:underline underline-offset-4"
             >

@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, FileCode2, KeyRound, Lock, Server, ShieldCheck, Terminal } from 'lucide-react';
+import { ArrowRight, FileCode2, KeyRound, Layers, Lock, Server, ShieldCheck, Terminal } from 'lucide-react';
 import { motion } from 'motion/react';
 import type { AuthStatusResponse } from './types';
 
@@ -70,13 +70,20 @@ export default function AuthGate({ authStatus, onAuthenticated }: AuthGateProps)
         </div>
         <div className="flex items-center gap-4 shrink-0">
           <Link
+            href="/scaling-docs"
+            className="text-xs font-medium text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Scaling Docs</span>
+          </Link>
+          <Link
             href="/config-tool"
             className="text-xs font-medium text-blue-600 hover:text-blue-700 inline-flex items-center gap-1.5 whitespace-nowrap"
           >
             <FileCode2 className="w-3.5 h-3.5" />
             <span>Config Tool</span>
           </Link>
-          <span className="text-xs font-medium text-slate-600 whitespace-nowrap">
+          <span className="text-xs font-medium text-slate-600 whitespace-nowrap hidden sm:inline">
             {isBootstrap ? 'Initial Setup' : 'Admin Access'}
           </span>
         </div>

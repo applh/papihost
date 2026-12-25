@@ -168,3 +168,5 @@ php php-src/tests/plugins_test.php
 - [`ARCHITECTURE.md`](./ARCHITECTURE.md) — Storage layout, SQLite schema, hook/route/MCP execution flow, and security architecture.
 - [`PLUGIN_MANIFEST_V1.json`](./PLUGIN_MANIFEST_V1.json) — Formal JSON Schema for `plugin.json`.
 - [`BEST_PRACTICES.md`](./BEST_PRACTICES.md) — Security hardening, rollout strategy, and PHP 8.1+ plugin authoring guide.
+- [`../scaling-use-cases/README.md`](../scaling-use-cases/README.md) — Website & WebApp scaling use cases (1 -> 10 -> 100 -> 1,000+ pages) and current project gap review.
+- [`../scaling-use-cases/PLUGIN_BLUEPRINTS.md`](../scaling-use-cases/PLUGIN_BLUEPRINTS.md) — Validated Manifest v1.0 specifications for the 11 missing plugins and 6 core runtime upgrades.

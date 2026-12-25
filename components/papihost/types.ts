@@ -12,7 +12,8 @@ export type NavSection =
   | 'media-player'
   | 'php-src'
   | 'mcp'
-  | 'mcp-docs';
+  | 'mcp-docs'
+  | 'scaling-docs';
 
 export interface McpInspectorDraft {
   mode: 'direct-php' | 'control-plane';
