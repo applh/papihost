@@ -1,11 +1,15 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import {
+  jsonError,
+  parseValidatedJson,
+  withAdminRoute,
+} from '@/lib/server/apiMiddleware';
 import { recordActivity } from '@/lib/server/hosts';
 import {
   createMcpToken,
   getAuthStatus,
   listMcpTokens,
-  requireAdminSession,
   revokeMcpToken,
 } from '@/lib/server/security';
 
@@ -28,66 +32,47 @@ const CreateTokenSchema = z.object({
   scope: TokenScopeSchema.optional(),
 });
 
-export async function GET(req: NextRequest) {
-  if (!requireAdminSession(req)) {
-    return NextResponse.json({ ok: false, error: 'Authentication required.' }, { status: 401 });
-  }
-
+export const GET = withAdminRoute(() => {
   const status = getAuthStatus();
   return NextResponse.json({
     ok: true,
     envTokenActive: status.envMcpTokenConfigured,
     tokens: listMcpTokens(),
   });
-}
+});
 
-export async function POST(req: NextRequest) {
-  if (!requireAdminSession(req)) {
-    return NextResponse.json({ ok: false, error: 'Authentication required.' }, { status: 401 });
-  }
+export const POST = withAdminRoute(async (req) => {
+  const parsed = await parseValidatedJson(req, CreateTokenSchema, {
+    invalidJsonMessage: 'Invalid request body.',
+    fallbackValidationMessage: 'Provide a label (2-64 chars) and valid scope.',
+  });
+  if (!parsed.ok) return parsed.response;
 
-  try {
-    const body = await req.json();
-    const parsed = CreateTokenSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json(
-        { ok: false, error: parsed.error.issues[0]?.message || 'Provide a label (2-64 chars) and valid scope.' },
-        { status: 400 }
-      );
-    }
+  const created = createMcpToken(parsed.data.label, parsed.data.scope);
+  const scopeNote =
+    created.scope.kind === 'member'
+      ? ` [member:${created.scope.memberId}@${created.scope.hostId}${created.scope.allowEmail ? '+email' : ''}]`
+      : ' [admin]';
 
-    const created = createMcpToken(parsed.data.label, parsed.data.scope);
-    const scopeNote =
-      created.scope.kind === 'member'
-        ? ` [member:${created.scope.memberId}@${created.scope.hostId}${created.scope.allowEmail ? '+email' : ''}]`
-        : ' [admin]';
+  recordActivity({
+    actor: 'console-admin',
+    action: 'mcp.token.create',
+    status: 'ok',
+    detail: `Issued MCP token "${created.label}" (${created.prefix})${scopeNote}`,
+  });
 
-    recordActivity({
-      actor: 'console-admin',
-      action: 'mcp.token.create',
-      status: 'ok',
-      detail: `Issued MCP token "${created.label}" (${created.prefix})${scopeNote}`,
-    });
+  return NextResponse.json({ ok: true, token: created }, { status: 201 });
+});
 
-    return NextResponse.json({ ok: true, token: created }, { status: 201 });
-  } catch {
-    return NextResponse.json({ ok: false, error: 'Invalid request body.' }, { status: 400 });
-  }
-}
-
-export async function DELETE(req: NextRequest) {
-  if (!requireAdminSession(req)) {
-    return NextResponse.json({ ok: false, error: 'Authentication required.' }, { status: 401 });
-  }
-
+export const DELETE = withAdminRoute((req) => {
   const id = req.nextUrl.searchParams.get('id') || '';
   if (!/^tok_[a-f0-9]{12}$/.test(id)) {
-    return NextResponse.json({ ok: false, error: 'Invalid token ID.' }, { status: 400 });
+    return jsonError('Invalid token ID.', 400);
   }
 
   const revoked = revokeMcpToken(id);
   if (!revoked) {
-    return NextResponse.json({ ok: false, error: 'Token not found.' }, { status: 404 });
+    return jsonError('Token not found.', 404);
   }
 
   recordActivity({
@@ -98,4 +83,4 @@ export async function DELETE(req: NextRequest) {
   });
 
   return NextResponse.json({ ok: true });
-}
+});

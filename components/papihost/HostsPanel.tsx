@@ -13,6 +13,7 @@ import {
   Trash2,
   Unlock,
 } from 'lucide-react';
+import { callHostProxy } from '@/lib/client/hostProxy';
 import { deriveDirectMcpUrl } from '@/lib/papihostUrls';
 import type { HostHealthData, HostItem, NavSection } from './types';
 import { formatBytes, formatShortTime, generateRandomHex } from './types';
@@ -139,15 +140,12 @@ export default function HostsPanel({
     setTestingHostId(host.id);
     setHealthResult(null);
     try {
-      const res = await fetch(`/api/hosts/${encodeURIComponent(host.id)}/proxy`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ action: 'health', payload: {} }),
+      const data = await callHostProxy<HostHealthData>({
+        hostId: host.id,
+        token,
+        action: 'health',
+        payload: {},
       });
-      const data = await res.json();
       setHealthResult({
         hostId: host.id,
         hostName: host.name,
@@ -155,7 +153,7 @@ export default function HostsPanel({
         latencyMs: data.latencyMs,
         transport: data.transport === 'mcp' || data.transport === 'api' ? data.transport : undefined,
         error: data.error,
-        data: data.data as HostHealthData | undefined,
+        data: data.data,
       });
       await onRefresh();
     } catch {

@@ -5,6 +5,8 @@ namespace PapiHost\Forms;
 
 use PapiHost\Cache\CacheSecurityException;
 use PapiHost\Cache\SafePath;
+use PapiHost\Core\AtomicFileStore;
+use PapiHost\Core\SqliteConnectionFactory;
 
 /**
  * Per-domain private storage for Form JSON specs and SQLite submissions.
@@ -38,29 +40,12 @@ final class FormStore
         $safeId = $this->sanitizeFormId($formId);
 
         $dir = $this->ensureFormsDir($safeHost, $syncedCache);
-        $target = $dir . DIRECTORY_SEPARATOR . $safeId . '.json';
-        if (is_link($target)) {
-            throw new \RuntimeException('Form spec path must not be a symbolic link.');
-        }
-
         $json = json_encode($normalizedSpec, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         if (!is_string($json)) {
             throw new \RuntimeException('Failed to encode form JSON.');
         }
 
-        $tmp = $dir . DIRECTORY_SEPARATOR . '.' . $safeId . '.' . bin2hex(random_bytes(8)) . '.tmp';
-        $written = @file_put_contents($tmp, $json . "\n", LOCK_EX);
-        if ($written === false) {
-            @unlink($tmp);
-            throw new \RuntimeException('Failed to write temporary form JSON file.');
-        }
-        @chmod($tmp, 0640);
-        if (!@rename($tmp, $target)) {
-            @unlink($tmp);
-            throw new \RuntimeException('Failed to atomically store form JSON file.');
-        }
-
-        clearstatcache(true, $target);
+        $target = AtomicFileStore::writeAtomic($dir, $safeId . '.json', $json . "\n", 0640);
 
         return [
             'path' => $target,
@@ -393,19 +378,18 @@ final class FormStore
 
     private function openSqlite(string $host): \PDO
     {
-        if (!extension_loaded('pdo_sqlite')) {
-            throw new \RuntimeException('PHP extension pdo_sqlite is required for domain form submissions.');
-        }
-
         $safeHost = $this->sanitizeHost($host);
         $hostDir = $this->ensureHostDir($safeHost);
         $sqlitePath = $hostDir . DIRECTORY_SEPARATOR . 'forms.sqlite';
 
-        $pdo = new \PDO('sqlite:' . $sqlitePath);
-        $pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
-        $pdo->exec('PRAGMA busy_timeout = 5000');
-        $pdo->exec('PRAGMA journal_mode = ' . $this->sqliteJournalMode);
-        $pdo->exec('PRAGMA synchronous = NORMAL');
+        $pdo = SqliteConnectionFactory::open(
+            $sqlitePath,
+            $this->sqliteJournalMode,
+            5000,
+            'NORMAL',
+            0640,
+            'PHP extension pdo_sqlite is required for domain form submissions.'
+        );
 
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS form_submissions (
@@ -429,67 +413,18 @@ final class FormStore
             )'
         );
 
-        @chmod($sqlitePath, 0640);
         return $pdo;
     }
 
     private function ensureHostDir(string $safeHost): string
     {
-        if (!is_dir($this->domainsStorageDir)) {
-            if (!@mkdir($this->domainsStorageDir, 0750, true) && !is_dir($this->domainsStorageDir)) {
-                throw new \RuntimeException('Failed to create private domains storage directory.');
-            }
-        }
-        $realBase = realpath($this->domainsStorageDir);
-        if ($realBase === false || is_link($this->domainsStorageDir)) {
-            throw new \RuntimeException('Invalid private domains storage directory.');
-        }
-
-        $hostDir = $realBase . DIRECTORY_SEPARATOR . $safeHost;
-        if (!is_dir($hostDir)) {
-            if (is_link($hostDir)) {
-                throw new \RuntimeException('Domain storage path must not be a symlink.');
-            }
-            if (!@mkdir($hostDir, 0750, true) && !is_dir($hostDir)) {
-                throw new \RuntimeException('Failed to create domain storage directory.');
-            }
-        }
-
-        $realHostDir = realpath($hostDir);
-        if ($realHostDir === false || !str_starts_with($realHostDir, $realBase . DIRECTORY_SEPARATOR)) {
-            throw new \RuntimeException('Domain storage directory failed confinement verification.');
-        }
-
-        return $realHostDir;
+        return AtomicFileStore::ensureConfinedDir($this->domainsStorageDir, [$safeHost]);
     }
 
     private function ensureFormsDir(string $safeHost, bool $syncedCache): string
     {
-        $hostDir = $this->ensureHostDir($safeHost);
-        $formsDir = $hostDir . DIRECTORY_SEPARATOR . 'forms';
-        if (!is_dir($formsDir)) {
-            if (is_link($formsDir)) {
-                throw new \RuntimeException('Domain forms directory must not be a symlink.');
-            }
-            if (!@mkdir($formsDir, 0750, true) && !is_dir($formsDir)) {
-                throw new \RuntimeException('Failed to create domain forms directory.');
-            }
-        }
-
-        if ($syncedCache) {
-            $syncedDir = $formsDir . DIRECTORY_SEPARATOR . '_synced';
-            if (!is_dir($syncedDir)) {
-                if (is_link($syncedDir)) {
-                    throw new \RuntimeException('Domain synced forms directory must not be a symlink.');
-                }
-                if (!@mkdir($syncedDir, 0750, true) && !is_dir($syncedDir)) {
-                    throw new \RuntimeException('Failed to create domain synced forms directory.');
-                }
-            }
-            return $syncedDir;
-        }
-
-        return $formsDir;
+        $segments = $syncedCache ? [$safeHost, 'forms', '_synced'] : [$safeHost, 'forms'];
+        return AtomicFileStore::ensureConfinedDir($this->domainsStorageDir, $segments);
     }
 
     private function resolveFormsDirPath(string $safeHost, bool $syncedCache): string

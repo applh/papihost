@@ -1,7 +1,13 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import {
+  isValidHostId,
+  jsonError,
+  parseValidatedJson,
+  withAdminRoute,
+  type RouteContext,
+} from '@/lib/server/apiMiddleware';
 import { deleteHost, recordActivity, updateHostStatus } from '@/lib/server/hosts';
-import { requireAdminSession } from '@/lib/server/security';
 
 export const runtime = 'nodejs';
 
@@ -9,62 +15,42 @@ const PatchHostSchema = z.object({
   readOnly: z.boolean(),
 });
 
-export async function PATCH(
-  req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
-  if (!requireAdminSession(req)) {
-    return NextResponse.json({ ok: false, error: 'Authentication required.' }, { status: 401 });
-  }
-
+export const PATCH = withAdminRoute<RouteContext<{ id: string }>>(async (req, context) => {
   const { id } = await context.params;
-  if (!/^[a-zA-Z0-9_-]{3,64}$/.test(id)) {
-    return NextResponse.json({ ok: false, error: 'Invalid host ID.' }, { status: 400 });
+  if (!isValidHostId(id)) {
+    return jsonError('Invalid host ID.', 400);
   }
 
-  try {
-    const body = await req.json();
-    const parsed = PatchHostSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json({ ok: false, error: 'Invalid update payload.' }, { status: 400 });
-    }
+  const parsed = await parseValidatedJson(req, PatchHostSchema, {
+    invalidJsonMessage: 'Invalid request body.',
+    fallbackValidationMessage: 'Invalid update payload.',
+  });
+  if (!parsed.ok) return parsed.response;
 
-    updateHostStatus(id, {
-      lastStatus: 'unverified',
-      readOnly: parsed.data.readOnly,
-    });
-    recordActivity({
-      actor: 'console-admin',
-      hostId: id,
-      action: 'host.update',
-      status: 'ok',
-      detail: `Set readOnly=${parsed.data.readOnly}`,
-    });
-    return NextResponse.json({ ok: true });
-  } catch {
-    return NextResponse.json({ ok: false, error: 'Invalid request body.' }, { status: 400 });
-  }
-}
+  updateHostStatus(id, {
+    lastStatus: 'unverified',
+    readOnly: parsed.data.readOnly,
+  });
+  recordActivity({
+    actor: 'console-admin',
+    hostId: id,
+    action: 'host.update',
+    status: 'ok',
+    detail: `Set readOnly=${parsed.data.readOnly}`,
+  });
 
-export async function DELETE(
-  req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
-  if (!requireAdminSession(req)) {
-    return NextResponse.json({ ok: false, error: 'Authentication required.' }, { status: 401 });
-  }
+  return NextResponse.json({ ok: true });
+});
 
+export const DELETE = withAdminRoute<RouteContext<{ id: string }>>(async (_req, context) => {
   const { id } = await context.params;
-  if (!/^[a-zA-Z0-9_-]{3,64}$/.test(id)) {
-    return NextResponse.json({ ok: false, error: 'Invalid host ID.' }, { status: 400 });
+  if (!isValidHostId(id)) {
+    return jsonError('Invalid host ID.', 400);
   }
 
   const removed = deleteHost(id);
   if (!removed) {
-    return NextResponse.json(
-      { ok: false, error: 'Host not found or managed via environment variables.' },
-      { status: 404 }
-    );
+    return jsonError('Host not found or managed via environment variables.', 404);
   }
 
   recordActivity({
@@ -76,4 +62,4 @@ export async function DELETE(
   });
 
   return NextResponse.json({ ok: true });
-}
+});

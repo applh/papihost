@@ -13,12 +13,14 @@ use PapiHost\Cache\CacheStore;
 use PapiHost\Cache\DomainRegistry;
 use PapiHost\Cache\HttpFileResponder;
 use PapiHost\Cache\MemberWorkspaceAccess;
-use PapiHost\Cache\PublicPageCache;
 use PapiHost\Cache\SafePath;
 use PapiHost\Cache\WorkspaceAccessInterface;
 use PapiHost\Cache\ZipCacheExtractor;
+use PapiHost\Core\AgentConfig;
+use PapiHost\Core\HttpHeaders;
 use PapiHost\Domains\ReverseProxyHandler;
 use PapiHost\Domains\SingleHtmlHandler;
+use PapiHost\Domains\StaticSiteHandler;
 use PapiHost\Domains\ZipSiteHandler;
 use PapiHost\Forms\FormBuilderPage;
 use PapiHost\Forms\FormRuntimeHandler;
@@ -137,39 +139,7 @@ final class FrontController
      */
     public static function isManagementHost(array $config, array $server): bool
     {
-        $rawAllowed = $config['management_hosts'] ?? [];
-        if (!is_array($rawAllowed) || $rawAllowed === []) {
-            return true;
-        }
-
-        $allowed = [];
-        foreach ($rawAllowed as $entry) {
-            if (!is_string($entry) || trim($entry) === '') {
-                continue;
-            }
-            try {
-                $allowed[] = SafePath::sanitizeHost($entry);
-            } catch (CacheSecurityException) {
-                // Ignore invalid entries
-            }
-        }
-
-        if ($allowed === []) {
-            return true;
-        }
-
-        $rawHost = trim((string) ($server['HTTP_HOST'] ?? ''));
-        if ($rawHost === '') {
-            return false;
-        }
-
-        try {
-            $host = SafePath::sanitizeHost($rawHost);
-        } catch (CacheSecurityException) {
-            return false;
-        }
-
-        return in_array($host, $allowed, true);
+        return AgentConfig::isManagementHost($config, $server);
     }
 
     /**
@@ -295,75 +265,7 @@ final class FrontController
      */
     public function resolveFrontSiteFile(array $domainConfig, string $rawUriPath): ?array
     {
-        $publicRoot = $domainConfig['public_root'] ?? null;
-        if (!is_string($publicRoot) || trim($publicRoot) === '') {
-            return null;
-        }
-
-        $realRoot = realpath(trim($publicRoot));
-        if ($realRoot === false || !is_dir($realRoot) || is_link(trim($publicRoot))) {
-            return null;
-        }
-        $realRoot = rtrim($realRoot, DIRECTORY_SEPARATOR);
-
-        try {
-            $cacheUri = SafePath::normalizePublicUri($rawUriPath);
-        } catch (CacheSecurityException) {
-            return null;
-        }
-
-        $candidate = $realRoot . str_replace('/', DIRECTORY_SEPARATOR, $cacheUri);
-        clearstatcache(true, $candidate);
-
-        if (is_link($candidate)) {
-            return null;
-        }
-
-        // Support clean directory URLs (e.g. /about -> {public_root}/about/index.html)
-        if (is_dir($candidate)) {
-            $dirIndexUri = rtrim($cacheUri, '/') . '/index.html';
-            try {
-                $cacheUri = SafePath::normalizePublicUri($dirIndexUri);
-            } catch (CacheSecurityException) {
-                return null;
-            }
-            $candidate = $realRoot . str_replace('/', DIRECTORY_SEPARATOR, $cacheUri);
-            clearstatcache(true, $candidate);
-            if (is_link($candidate)) {
-                return null;
-            }
-        }
-
-        if (!is_file($candidate) || !is_readable($candidate)) {
-            return null;
-        }
-
-        $realFile = realpath($candidate);
-        if ($realFile === false || !str_starts_with($realFile, $realRoot . DIRECTORY_SEPARATOR)) {
-            return null;
-        }
-
-        // Defense-in-depth: re-verify the resolved relative path inside public_root
-        $relativeResolved = str_replace(DIRECTORY_SEPARATOR, '/', substr($realFile, strlen($realRoot)));
-        try {
-            $cacheUri = SafePath::normalizePublicUri($relativeResolved);
-        } catch (CacheSecurityException) {
-            return null;
-        }
-
-        $sizeBytes = @filesize($realFile);
-        $mtime = @filemtime($realFile);
-        if ($sizeBytes === false || $mtime === false) {
-            return null;
-        }
-
-        return [
-            'file_path' => $realFile,
-            'cache_uri' => $cacheUri,
-            'mime_type' => ZipCacheExtractor::detectMimeType($cacheUri, null, $realFile),
-            'size_bytes' => (int) $sizeBytes,
-            'mtime' => (int) $mtime,
-        ];
+        return StaticSiteHandler::resolveFile($domainConfig, $rawUriPath);
     }
 
     /**
@@ -391,12 +293,7 @@ final class FrontController
         if ($method !== 'GET' && $method !== 'HEAD') {
             return [
                 'status' => 405,
-                'headers' => [
-                    'Allow' => 'GET, HEAD',
-                    'Content-Type' => 'text/plain; charset=utf-8',
-                    'X-Content-Type-Options' => 'nosniff',
-                    'Cache-Control' => 'no-store, max-age=0',
-                ],
+                'headers' => HttpHeaders::plainTextErrorHeaders(['Allow' => 'GET, HEAD']),
                 'message' => '405 Method Not Allowed',
                 'entry' => null,
                 'store' => null,
@@ -408,11 +305,7 @@ final class FrontController
         if ($config === null) {
             return [
                 'status' => 503,
-                'headers' => [
-                    'Content-Type' => 'text/plain; charset=utf-8',
-                    'X-Content-Type-Options' => 'nosniff',
-                    'Cache-Control' => 'no-store, max-age=0',
-                ],
+                'headers' => HttpHeaders::plainTextErrorHeaders(),
                 'message' => '503 Service Unavailable',
                 'entry' => null,
                 'store' => null,
@@ -451,12 +344,7 @@ final class FrontController
         } catch (CacheNotFoundException) {
             return [
                 'status' => 404,
-                'headers' => [
-                    'Content-Type' => 'text/plain; charset=utf-8',
-                    'X-Content-Type-Options' => 'nosniff',
-                    'Cache-Control' => 'no-store, max-age=0',
-                    'Vary' => 'Cookie, Authorization',
-                ],
+                'headers' => HttpHeaders::plainTextErrorHeaders(['Vary' => 'Cookie, Authorization']),
                 'message' => '404 Not Found',
                 'entry' => null,
                 'store' => $store,
@@ -465,12 +353,7 @@ final class FrontController
         } catch (CacheSecurityException) {
             return [
                 'status' => 400,
-                'headers' => [
-                    'Content-Type' => 'text/plain; charset=utf-8',
-                    'X-Content-Type-Options' => 'nosniff',
-                    'Cache-Control' => 'no-store, max-age=0',
-                    'Vary' => 'Cookie, Authorization',
-                ],
+                'headers' => HttpHeaders::plainTextErrorHeaders(['Vary' => 'Cookie, Authorization']),
                 'message' => '400 Bad Request',
                 'entry' => null,
                 'store' => $store,
@@ -479,11 +362,7 @@ final class FrontController
         } catch (CacheException) {
             return [
                 'status' => 500,
-                'headers' => [
-                    'Content-Type' => 'text/plain; charset=utf-8',
-                    'X-Content-Type-Options' => 'nosniff',
-                    'Cache-Control' => 'no-store, max-age=0',
-                ],
+                'headers' => HttpHeaders::plainTextErrorHeaders(),
                 'message' => '500 Internal Server Error',
                 'entry' => null,
                 'store' => $store,
@@ -523,7 +402,6 @@ final class FrontController
         ?callable $proxyDnsResolver = null
     ): ?array {
         $srv = $server ?? $this->serverOverride ?? $_SERVER;
-        $method = strtoupper(trim((string) ($srv['REQUEST_METHOD'] ?? 'GET')));
 
         $rawHost = trim((string) ($srv['HTTP_HOST'] ?? ''));
         if ($rawHost === '') {
@@ -560,9 +438,7 @@ final class FrontController
             && $primaryHost !== ''
             && $primaryHost !== $requestHost
         ) {
-            $https = strtolower((string) ($srv['HTTPS'] ?? ''));
-            $forwardedProto = strtolower((string) ($srv['HTTP_X_FORWARDED_PROTO'] ?? ''));
-            $scheme = ($https === 'on' || $https === '1' || $forwardedProto === 'https') ? 'https' : 'http';
+            $scheme = HttpHeaders::isHttps($srv) ? 'https' : 'http';
             $qs = trim((string) ($srv['QUERY_STRING'] ?? ''));
             $location = $scheme . '://' . $primaryHost . $rawUriPath . ($qs !== '' ? '?' . $qs : '');
 
@@ -649,91 +525,8 @@ final class FrontController
             ];
         }
 
-        if ($method !== 'GET' && $method !== 'HEAD') {
-            return null;
-        }
-
-        $file = $this->resolveFrontSiteFile($domainConfig, $rawUriPath);
-        if ($file === null) {
-            return null;
-        }
-
-        $cachedPath = null;
-        $queryString = trim((string) ($srv['QUERY_STRING'] ?? ''));
-        $shouldPopulatePublicCache = $cacheConfig->enabled
-            && $cacheConfig->publicBypassEnabled
-            && (($domainConfig['cache_public'] ?? true) === true)
-            && $queryString === '';
-
-        if ($shouldPopulatePublicCache) {
-            $publicCache = new PublicPageCache($cacheConfig);
-            try {
-                $existing = $publicCache->getFilePath($requestHost, $file['cache_uri']);
-                $isStale = $existing === null
-                    || ((int) (@filemtime($existing) ?: 0) < $file['mtime'])
-                    || ((int) (@filesize($existing) ?: -1) !== $file['size_bytes']);
-
-                if ($isStale) {
-                    $cachedPath = $publicCache->putFromFile($requestHost, $file['cache_uri'], $file['file_path']);
-                } else {
-                    $cachedPath = $existing;
-                }
-            } catch (CacheException) {
-                // Non-fatal: still serve the static front-site file even if cache dir is unwritable
-                $cachedPath = null;
-            }
-        }
-
-        $hash = @hash_file('sha256', $file['file_path']);
-        $etag = is_string($hash) && $hash !== ''
-            ? '"' . $hash . '"'
-            : '"' . hash('sha256', $file['file_path'] . '|' . $file['mtime'] . '|' . $file['size_bytes']) . '"';
-
-        $lastModifiedTs = $file['mtime'];
-        $lastModified = gmdate('D, d M Y H:i:s', $lastModifiedTs) . ' GMT';
-        $ttl = $cacheConfig->publicDefaultTtlSec;
-
-        $baseHeaders = [
-            'ETag' => $etag,
-            'Last-Modified' => $lastModified,
-            'Cache-Control' => 'public, max-age=' . $ttl,
-            'X-Content-Type-Options' => 'nosniff',
-            'X-PapiHost-Cache' => 'MISS',
-        ];
-
-        $ifNoneMatch = self::readServerHeader($srv, 'HTTP_IF_NONE_MATCH');
-        $ifModifiedSince = self::readServerHeader($srv, 'HTTP_IF_MODIFIED_SINCE');
-
-        $isNotModified = false;
-        if ($ifNoneMatch !== null) {
-            $isNotModified = HttpFileResponder::matchesIfNoneMatch($ifNoneMatch, $etag);
-        } elseif ($ifModifiedSince !== null) {
-            $isNotModified = HttpFileResponder::matchesIfModifiedSince($ifModifiedSince, $lastModifiedTs);
-        }
-
-        if ($isNotModified) {
-            return [
-                'status' => 304,
-                'headers' => $baseHeaders,
-                'sendBody' => false,
-                'file_path' => $file['file_path'],
-                'cache_uri' => $file['cache_uri'],
-                'cached_path' => $cachedPath,
-            ];
-        }
-
-        $headers = $baseHeaders;
-        $headers['Content-Type'] = $file['mime_type'];
-        $headers['Content-Length'] = (string) $file['size_bytes'];
-
-        return [
-            'status' => 200,
-            'headers' => $headers,
-            'sendBody' => ($method !== 'HEAD' && $file['size_bytes'] > 0),
-            'file_path' => $file['file_path'],
-            'cache_uri' => $file['cache_uri'],
-            'cached_path' => $cachedPath,
-        ];
+        $staticHandler = new StaticSiteHandler($config, $cacheConfig);
+        return $staticHandler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv);
     }
 
     /**
@@ -981,13 +774,7 @@ final class FrontController
 
         http_response_code($status);
 
-        $defaults = [
-            'Content-Type' => 'text/plain; charset=utf-8',
-            'X-Content-Type-Options' => 'nosniff',
-            'Cache-Control' => 'no-store, max-age=0',
-        ];
-
-        foreach (array_merge($defaults, $headers) as $name => $value) {
+        foreach (HttpHeaders::plainTextErrorHeaders($headers) as $name => $value) {
             header($name . ': ' . $value, true);
         }
 
@@ -997,23 +784,6 @@ final class FrontController
         }
 
         exit;
-    }
-
-    /**
-     * @param array<string, mixed> $server
-     */
-    private static function readServerHeader(array $server, string $key): ?string
-    {
-        if (!isset($server[$key]) || !is_string($server[$key])) {
-            return null;
-        }
-
-        $trimmed = trim($server[$key]);
-        if ($trimmed === '' || preg_match('/[\x00-\x1F\x7F]/', $trimmed) === 1) {
-            return null;
-        }
-
-        return $trimmed;
     }
 }
 

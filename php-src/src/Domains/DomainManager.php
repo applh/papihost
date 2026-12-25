@@ -8,6 +8,8 @@ use PapiHost\Cache\CacheSecurityException;
 use PapiHost\Cache\DomainRegistry;
 use PapiHost\Cache\PublicPageCache;
 use PapiHost\Cache\SafePath;
+use PapiHost\Core\AgentConfig;
+use PapiHost\Core\AtomicFileStore;
 use PapiHost\Forms\FormManager;
 use PapiHost\Forms\FormStore;
 use PapiHost\Security;
@@ -50,7 +52,7 @@ final class DomainManager
         $this->config = $config;
         $this->cacheConfig = CacheConfig::fromArray($config);
 
-        $dataDir = rtrim((string) ($config['data_dir'] ?? (PAPIHOST_STORAGE_DIR . '/data')), '/\\');
+        $dataDir = AgentConfig::dataDir($config);
         $dmCfg = is_array($config['domains_manager'] ?? null) ? $config['domains_manager'] : [];
 
         $sqlitePath = is_string($dmCfg['sqlite_path'] ?? null) && trim($dmCfg['sqlite_path']) !== ''
@@ -61,15 +63,7 @@ final class DomainManager
         $this->registry = $registry ?? new DomainRegistry($this->cacheConfig);
         $this->publicCache = $publicCache ?? new PublicPageCache($this->cacheConfig);
 
-        $defaultDomainsDir = defined('PAPIHOST_STORAGE_DIR')
-            ? rtrim((string) PAPIHOST_STORAGE_DIR, '/\\') . DIRECTORY_SEPARATOR . 'domains'
-            : dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'domains';
-
-        $configuredDir = is_string($dmCfg['storage_dir'] ?? null) && trim($dmCfg['storage_dir']) !== ''
-            ? rtrim(trim($dmCfg['storage_dir']), '/\\')
-            : $defaultDomainsDir;
-
-        $this->domainsStorageDir = $configuredDir;
+        $this->domainsStorageDir = AgentConfig::domainsStorageDir($config);
         $this->maxHtmlBytes = max(
             1024,
             min(10 * 1024 * 1024, (int) ($dmCfg['max_html_bytes'] ?? self::DEFAULT_MAX_HTML_BYTES))
@@ -849,24 +843,7 @@ final class DomainManager
      */
     public function configuredManagementHosts(): array
     {
-        $raw = $this->config['management_hosts'] ?? [];
-        if (!is_array($raw)) {
-            return [];
-        }
-
-        $result = [];
-        foreach ($raw as $item) {
-            if (!is_string($item) || trim($item) === '') {
-                continue;
-            }
-            try {
-                $result[] = SafePath::sanitizeHost($item);
-            } catch (CacheSecurityException) {
-                // Skip malformed static entries
-            }
-        }
-
-        return array_values(array_unique($result));
+        return AgentConfig::managementHosts($this->config);
     }
 
     /**
@@ -887,51 +864,8 @@ final class DomainManager
             throw new \InvalidArgumentException('HTML content must not contain null bytes.');
         }
 
-        if (!is_dir($this->domainsStorageDir)) {
-            if (!@mkdir($this->domainsStorageDir, 0750, true) && !is_dir($this->domainsStorageDir)) {
-                throw new \RuntimeException('Failed to create private domains storage directory.');
-            }
-        }
-
-        $realBase = realpath($this->domainsStorageDir);
-        if ($realBase === false || !is_dir($realBase) || is_link($this->domainsStorageDir)) {
-            throw new \RuntimeException('Invalid private domains storage directory.');
-        }
-
-        $hostDir = $realBase . DIRECTORY_SEPARATOR . $host;
-        if (!is_dir($hostDir)) {
-            if (is_link($hostDir)) {
-                throw new \RuntimeException('Domain storage path must not be a symbolic link.');
-            }
-            if (!@mkdir($hostDir, 0750, true) && !is_dir($hostDir)) {
-                throw new \RuntimeException(sprintf("Failed to create domain HTML directory for '%s'.", $host));
-            }
-        }
-
-        $realHostDir = realpath($hostDir);
-        if ($realHostDir === false || !str_starts_with($realHostDir, $realBase . DIRECTORY_SEPARATOR)) {
-            throw new \RuntimeException('Domain HTML directory failed confinement verification.');
-        }
-
-        $targetPath = $realHostDir . DIRECTORY_SEPARATOR . 'index.html';
-        if (is_link($targetPath)) {
-            throw new \RuntimeException('Target HTML file must not be a symbolic link.');
-        }
-
-        $tmpPath = $realHostDir . DIRECTORY_SEPARATOR . '.index.' . bin2hex(random_bytes(8)) . '.tmp';
-        $written = @file_put_contents($tmpPath, $html, LOCK_EX);
-        if ($written === false || $written !== $size) {
-            @unlink($tmpPath);
-            throw new \RuntimeException('Failed to write temporary HTML file.');
-        }
-
-        @chmod($tmpPath, 0640);
-        if (!@rename($tmpPath, $targetPath)) {
-            @unlink($tmpPath);
-            throw new \RuntimeException('Failed to atomically publish domain HTML file.');
-        }
-
-        clearstatcache(true, $targetPath);
+        $realHostDir = AtomicFileStore::ensureConfinedDir($this->domainsStorageDir, [$host]);
+        $targetPath = AtomicFileStore::writeAtomic($realHostDir, 'index.html', $html, 0640);
 
         return [
             'sha256' => hash('sha256', $html),

@@ -447,6 +447,54 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 67-tool parity with php-src
   );
 });
 
+test('PHP Core framework primitives and front-site strategies are strict-typed, packaged in upgrades, and wired cleanly', () => {
+  const coreFiles = [
+    'src/Core/AgentConfig.php',
+    'src/Core/AtomicFileStore.php',
+    'src/Core/HardenedHttpClient.php',
+    'src/Core/HttpHeaders.php',
+    'src/Core/ServiceContainer.php',
+    'src/Core/SqliteConnectionFactory.php',
+  ];
+
+  const upgradePaths = new Set(buildAgentUpgradeFiles().map((f) => f.path));
+
+  for (const rel of coreFiles) {
+    const file = readPhpSrcFile(rel);
+    assert.ok(file, `Expected Core framework file missing: ${rel}`);
+    assert.ok(file.content.includes('declare(strict_types=1);'), `${rel} must declare strict_types=1`);
+    assert.ok(file.content.includes('namespace PapiHost\\Core;'), `${rel} must use PapiHost\\Core namespace`);
+    assert.equal(file.content.includes('readonly class'), false, `${rel} must stay PHP 8.1 compatible (no PHP 8.2 readonly class)`);
+    assert.equal(isAllowedAgentRuntimePath(rel), true, `${rel} must be allowed in agent runtime path filter`);
+    assert.ok(upgradePaths.has(rel), `${rel} must be included in agent upgrade payload`);
+  }
+
+  const handlerInterface = readPhpSrcFile('src/Domains/FrontSiteHandlerInterface.php');
+  const staticHandler = readPhpSrcFile('src/Domains/StaticSiteHandler.php');
+  const singleHtml = readPhpSrcFile('src/Domains/SingleHtmlHandler.php');
+  const zipSite = readPhpSrcFile('src/Domains/ZipSiteHandler.php');
+  const reverseProxy = readPhpSrcFile('src/Domains/ReverseProxyHandler.php');
+  const app = readPhpSrcFile('src/Application.php');
+  const fc = readPhpSrcFile('src/FrontController.php');
+
+  assert.ok(handlerInterface && handlerInterface.content.includes('interface FrontSiteHandlerInterface'));
+  assert.ok(staticHandler && staticHandler.content.includes('implements FrontSiteHandlerInterface'));
+  assert.ok(singleHtml && singleHtml.content.includes('implements FrontSiteHandlerInterface'));
+  assert.ok(zipSite && zipSite.content.includes('implements FrontSiteHandlerInterface'));
+  assert.ok(reverseProxy && reverseProxy.content.includes('implements FrontSiteHandlerInterface'));
+  assert.ok(upgradePaths.has('src/Domains/FrontSiteHandlerInterface.php'));
+  assert.ok(upgradePaths.has('src/Domains/StaticSiteHandler.php'));
+
+  // Application kernel uses lazy ServiceContainer + withActiveMember helper
+  assert.ok(app && app.content.includes('new Core\\ServiceContainer($security, $config)'));
+  assert.ok(app.content.includes('private function withActiveMember('));
+
+  // FrontController delegates static sites to StaticSiteHandler & management check to AgentConfig
+  assert.ok(fc && fc.content.includes('StaticSiteHandler::resolveFile('));
+  assert.ok(fc.content.includes('new StaticSiteHandler($config, $cacheConfig)'));
+  assert.ok(fc.content.includes('AgentConfig::isManagementHost($config, $server)'));
+});
+
 
 
 

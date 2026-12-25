@@ -5,6 +5,7 @@ namespace PapiHost\Forms;
 
 use PapiHost\Cache\CacheConfig;
 use PapiHost\Cache\SafePath;
+use PapiHost\Core\HardenedHttpClient;
 use PapiHost\Domains\ProxySecurityGuard;
 use PapiHost\MailService;
 use PapiHost\Security;
@@ -586,37 +587,37 @@ final class FormRuntimeHandler
             $curlHeaders[] = $k . ': ' . $v;
         }
 
-        $ch = curl_init($resolved['normalized_url']);
-        if ($ch === false) {
-            return ['type' => 'webhook', 'webhook_alias' => $alias, 'status' => 'failed', 'error' => 'Failed to initialize cURL.'];
+        try {
+            $resp = HardenedHttpClient::send([
+                'method' => 'POST',
+                'url' => $resolved['normalized_url'],
+                'host' => $resolved['host'],
+                'port' => $resolved['port'],
+                'pinned_ip' => $resolved['pinned_ip'],
+                'headers' => $curlHeaders,
+                'body' => $jsonBody,
+                'connect_timeout_sec' => 4,
+                'timeout_sec' => 6,
+                'max_bytes' => 65536,
+            ]);
+            $httpStatus = $resp['status'];
+            $ok = $httpStatus >= 200 && $httpStatus < 300;
+            return [
+                'type' => 'webhook',
+                'webhook_alias' => $alias,
+                'status' => $ok ? 'ok' : 'failed',
+                'http_status' => $httpStatus,
+                'error' => $ok ? null : ('HTTP ' . $httpStatus),
+            ];
+        } catch (\RuntimeException $e) {
+            return [
+                'type' => 'webhook',
+                'webhook_alias' => $alias,
+                'status' => 'failed',
+                'http_status' => 0,
+                'error' => $e->getMessage(),
+            ];
         }
-
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => $jsonBody,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_CONNECTTIMEOUT => 4,
-            CURLOPT_TIMEOUT => 6,
-            CURLOPT_SSL_VERIFYPEER => true,
-            CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_RESOLVE => [sprintf('%s:%d:%s', $resolved['host'], $resolved['port'], $resolved['pinned_ip'])],
-            CURLOPT_HTTPHEADER => $curlHeaders,
-        ]);
-
-        curl_exec($ch);
-        $err = curl_error($ch);
-        $httpStatus = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        unset($ch);
-
-        $ok = $err === '' && $httpStatus >= 200 && $httpStatus < 300;
-        return [
-            'type' => 'webhook',
-            'webhook_alias' => $alias,
-            'status' => $ok ? 'ok' : 'failed',
-            'http_status' => $httpStatus,
-            'error' => $ok ? null : ($err !== '' ? $err : ('HTTP ' . $httpStatus)),
-        ];
     }
 
     /**

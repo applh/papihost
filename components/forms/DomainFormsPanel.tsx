@@ -36,6 +36,7 @@ import {
   type FormCapabilities,
   type SubmissionActionResult,
 } from '@/lib/formSchema';
+import { useHostProxy } from '@/hooks/use-host-proxy';
 import type { HostItem, ManagedDomainRecord, NavSection } from '@/components/papihost/types';
 import { formatShortTime } from '@/components/papihost/types';
 import FormBuilderStudio from './FormBuilderStudio';
@@ -138,21 +139,9 @@ export default function DomainFormsPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const proxyCall = useCallback(
-    async (action: string, payload: Record<string, unknown> = {}) => {
-      if (!activeHost) return { ok: false, error: 'No active PHP host selected.' };
-      const res = await fetch(`/api/hosts/${encodeURIComponent(activeHost.id)}/proxy`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ action, payload }),
-      });
-      return res.json();
-    },
-    [activeHost, token]
-  );
+  const proxyCall = useHostProxy(activeHost?.id, token, {
+    missingHostMessage: 'No active PHP host selected.',
+  });
 
   const fetchSubmissionsPage = useCallback(
     async (
@@ -267,7 +256,7 @@ export default function DomainFormsPanel({
 
     Promise.all([
       proxyCall('domains.list'),
-      proxyCall('domains.forms.capabilities'),
+      proxyCall<FormCapabilities>('domains.forms.capabilities'),
     ])
       .then(([domRes, capRes]) => {
         if (cancelled) return;
@@ -284,7 +273,7 @@ export default function DomainFormsPanel({
         }
 
         if (capRes?.ok && capRes.data) {
-          setCapabilities(capRes.data as FormCapabilities);
+          setCapabilities(capRes.data);
         }
       })
       .catch((err) => {
@@ -385,7 +374,12 @@ export default function DomainFormsPanel({
     setError(null);
     setNotice(null);
     try {
-      const res = await proxyCall('domains.forms.sync', { host: selectedDomain });
+      const res = await proxyCall<{
+        synced_count?: number;
+        discovered?: unknown[];
+        synced?: unknown[];
+        forms?: unknown[];
+      }>('domains.forms.sync', { host: selectedDomain });
       if (res?.ok) {
         const count = Number(
           res.data?.synced_count ??

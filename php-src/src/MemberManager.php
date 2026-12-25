@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace PapiHost;
 
+use PapiHost\Core\AgentConfig;
+use PapiHost\Core\SqliteConnectionFactory;
 use PDO;
 
 /**
@@ -35,21 +37,18 @@ final class MemberManager
             return $this->pdo;
         }
 
-        if (!extension_loaded('pdo_sqlite')) {
-            throw new \RuntimeException('PHP extension pdo_sqlite is required for member management.');
-        }
-
-        $dataDir = rtrim((string) $this->config['data_dir'], DIRECTORY_SEPARATOR);
+        $dataDir = AgentConfig::dataDir($this->config);
         $this->security->ensureDirectory($dataDir);
         $dbPath = $dataDir . DIRECTORY_SEPARATOR . 'members.sqlite';
 
-        $pdo = new PDO('sqlite:' . $dbPath, null, null, [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_EMULATE_PREPARES => false,
-        ]);
-
-        $pdo->exec('PRAGMA busy_timeout = 5000');
+        $pdo = SqliteConnectionFactory::open(
+            $dbPath,
+            'DELETE',
+            5000,
+            'NORMAL',
+            null,
+            'PHP extension pdo_sqlite is required for member management.'
+        );
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS members (
                 id TEXT PRIMARY KEY,
@@ -93,19 +92,9 @@ final class MemberManager
 
     private function ensureMemberSchemaMigrations(PDO $pdo): void
     {
-        $cols = $pdo->query('PRAGMA table_info(members)');
-        if ($cols === false) {
-            return;
-        }
-        $names = [];
-        foreach ($cols->fetchAll() as $col) {
-            if (isset($col['name'])) {
-                $names[] = strtolower((string) $col['name']);
-            }
-        }
-        if (!in_array('role_expires_at', $names, true)) {
-            $pdo->exec('ALTER TABLE members ADD COLUMN role_expires_at TEXT NULL');
-        }
+        SqliteConnectionFactory::ensureColumns($pdo, 'members', [
+            'role_expires_at' => 'TEXT NULL',
+        ]);
     }
 
     /**
@@ -649,8 +638,7 @@ final class MemberManager
      */
     public function hasActiveTokens(): bool
     {
-        $dataDir = rtrim((string) $this->config['data_dir'], DIRECTORY_SEPARATOR);
-        $dbPath = $dataDir . DIRECTORY_SEPARATOR . 'members.sqlite';
+        $dbPath = AgentConfig::dataDir($this->config) . DIRECTORY_SEPARATOR . 'members.sqlite';
         if (!file_exists($dbPath) || !extension_loaded('pdo_sqlite')) {
             return false;
         }
@@ -683,8 +671,7 @@ final class MemberManager
      */
     public function authenticateMcpToken(string $rawToken): array
     {
-        $dataDir = rtrim((string) $this->config['data_dir'], DIRECTORY_SEPARATOR);
-        $dbPath = $dataDir . DIRECTORY_SEPARATOR . 'members.sqlite';
+        $dbPath = AgentConfig::dataDir($this->config) . DIRECTORY_SEPARATOR . 'members.sqlite';
         if (!file_exists($dbPath) || !extension_loaded('pdo_sqlite')) {
             return ['found' => false, 'ok' => false, 'status' => 401];
         }

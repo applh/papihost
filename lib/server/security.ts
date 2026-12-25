@@ -1,19 +1,15 @@
 import crypto from 'crypto';
 import dns from 'dns/promises';
-import fs from 'fs';
 import net from 'net';
 import os from 'os';
 import path from 'path';
 import type { NextRequest } from 'next/server';
 import { resolvePapiHostEnv } from './envConfig';
+import { readJsonFile, writeJsonFileAtomic } from './jsonFileStore';
 
 export const DATA_DIR = path.join(os.tmpdir(), 'papihost-data');
-
-function ensureDataDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-  }
-}
+const AUTH_FILE = 'auth.json';
+const MCP_TOKEN_TOUCH_THROTTLE_MS = 60_000;
 
 const globalStore = globalThis as typeof globalThis & {
   __papihostSessionKey?: Buffer;
@@ -104,34 +100,25 @@ export interface StoredMcpToken {
   scope?: McpTokenScope;
 }
 
-function getAuthFilePath(): string {
-  ensureDataDir();
-  return path.join(DATA_DIR, 'auth.json');
-}
-
 function readAuthFile(): StoredAuthFile {
-  const filePath = getAuthFilePath();
-  if (!fs.existsSync(filePath)) {
-    return { mcpTokens: [] };
-  }
-  try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<StoredAuthFile>;
-    return {
-      adminHash: typeof parsed.adminHash === 'string' ? parsed.adminHash : undefined,
-      adminSalt: typeof parsed.adminSalt === 'string' ? parsed.adminSalt : undefined,
-      claimedAt: typeof parsed.claimedAt === 'string' ? parsed.claimedAt : undefined,
-      mcpTokens: Array.isArray(parsed.mcpTokens) ? parsed.mcpTokens : [],
-    };
-  } catch {
-    return { mcpTokens: [] };
-  }
+  return readJsonFile<StoredAuthFile>(
+    DATA_DIR,
+    AUTH_FILE,
+    () => ({ mcpTokens: [] }),
+    (raw) => {
+      const parsed = (raw && typeof raw === 'object' ? raw : {}) as Partial<StoredAuthFile>;
+      return {
+        adminHash: typeof parsed.adminHash === 'string' ? parsed.adminHash : undefined,
+        adminSalt: typeof parsed.adminSalt === 'string' ? parsed.adminSalt : undefined,
+        claimedAt: typeof parsed.claimedAt === 'string' ? parsed.claimedAt : undefined,
+        mcpTokens: Array.isArray(parsed.mcpTokens) ? parsed.mcpTokens : [],
+      };
+    }
+  );
 }
 
 function writeAuthFile(data: StoredAuthFile): void {
-  ensureDataDir();
-  const filePath = getAuthFilePath();
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), { mode: 0o600 });
+  writeJsonFileAtomic(DATA_DIR, AUTH_FILE, data);
 }
 
 function hashPasscode(passcode: string, saltHex: string): string {
@@ -388,8 +375,12 @@ export function verifyMcpAccess(req: NextRequest): {
   for (const item of stored.mcpTokens) {
     const itemBuf = Buffer.from(item.hash, 'hex');
     if (itemBuf.length === incomingHash.length && crypto.timingSafeEqual(incomingHash, itemBuf)) {
-      item.lastUsedAt = new Date().toISOString();
-      writeAuthFile(stored);
+      const nowMs = Date.now();
+      const prevMs = item.lastUsedAt ? Date.parse(item.lastUsedAt) : 0;
+      if (!Number.isFinite(prevMs) || nowMs - prevMs >= MCP_TOKEN_TOUCH_THROTTLE_MS) {
+        item.lastUsedAt = new Date(nowMs).toISOString();
+        writeAuthFile(stored);
+      }
       const scope: McpTokenScope = item.scope ?? { kind: 'admin' };
       const actorPrefix =
         scope.kind === 'member' ? `mcp-member:${scope.memberId}` : `mcp:${item.label}`;

@@ -16,6 +16,7 @@ import {
   UserMinus,
   Users,
 } from 'lucide-react';
+import { useHostProxy } from '@/hooks/use-host-proxy';
 import { deriveDirectMcpUrl } from '@/lib/papihostUrls';
 import type { HostItem, MemberRecord, NavSection, PhpMcpTokenRecord } from './types';
 import { formatBytes, formatShortTime } from './types';
@@ -94,21 +95,9 @@ export default function MembersPanel({
     ? deriveDirectMcpUrl(activeHost.endpointUrl)
     : 'https://applh.com/mcp';
 
-  const proxyCall = useCallback(
-    async (action: string, payload: Record<string, unknown> = {}) => {
-      if (!activeHost) return { ok: false, error: 'No active host selected.' };
-      const res = await fetch(`/api/hosts/${encodeURIComponent(activeHost.id)}/proxy`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ action, payload }),
-      });
-      return res.json();
-    },
-    [activeHost, token]
-  );
+  const proxyCall = useHostProxy(activeHost?.id, token, {
+    missingHostMessage: 'No active host selected.',
+  });
 
   const loadData = useCallback(async () => {
     if (!activeHost) return;

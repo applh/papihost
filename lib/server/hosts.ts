@@ -1,7 +1,6 @@
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
 import { resolvePapiHostEnv } from './envConfig';
+import { readJsonFile, writeJsonFileAtomic } from './jsonFileStore';
 import { DATA_DIR, decryptSecret, encryptSecret, maskSecret } from './security';
 
 interface EnvHostHealthCache {
@@ -76,34 +75,20 @@ export interface ActivityEntry {
   detail: string;
 }
 
-function getHostsFilePath(): string {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-  }
-  return path.join(DATA_DIR, 'hosts.json');
-}
-
-function getActivityFilePath(): string {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-  }
-  return path.join(DATA_DIR, 'activity.json');
-}
+const HOSTS_FILE = 'hosts.json';
+const ACTIVITY_FILE = 'activity.json';
 
 function readStoredHosts(): StoredHostRecord[] {
-  const filePath = getHostsFilePath();
-  if (!fs.existsSync(filePath)) return [];
-  try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as StoredHostRecord[]) : [];
-  } catch {
-    return [];
-  }
+  return readJsonFile<StoredHostRecord[]>(
+    DATA_DIR,
+    HOSTS_FILE,
+    () => [],
+    (parsed) => (Array.isArray(parsed) ? (parsed as StoredHostRecord[]) : [])
+  );
 }
 
 function writeStoredHosts(hosts: StoredHostRecord[]): void {
-  fs.writeFileSync(getHostsFilePath(), JSON.stringify(hosts, null, 2), { mode: 0o600 });
+  writeJsonFileAtomic(DATA_DIR, HOSTS_FILE, hosts);
 }
 
 function getEnvConfiguredHosts(): StoredHostRecord[] {
@@ -265,31 +250,20 @@ export function deleteHost(id: string): boolean {
 }
 
 export function recordActivity(entry: Omit<ActivityEntry, 'id' | 'timestamp'>): void {
-  const filePath = getActivityFilePath();
-  let items: ActivityEntry[] = [];
-  if (fs.existsSync(filePath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      if (Array.isArray(parsed)) items = parsed as ActivityEntry[];
-    } catch {
-      items = [];
-    }
-  }
+  const items = listActivity();
   items.unshift({
     id: `act_${crypto.randomBytes(5).toString('hex')}`,
     timestamp: new Date().toISOString(),
     ...entry,
   });
-  fs.writeFileSync(filePath, JSON.stringify(items.slice(0, 100), null, 2), { mode: 0o600 });
+  writeJsonFileAtomic(DATA_DIR, ACTIVITY_FILE, items.slice(0, 100));
 }
 
 export function listActivity(): ActivityEntry[] {
-  const filePath = getActivityFilePath();
-  if (!fs.existsSync(filePath)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return Array.isArray(parsed) ? (parsed as ActivityEntry[]) : [];
-  } catch {
-    return [];
-  }
+  return readJsonFile<ActivityEntry[]>(
+    DATA_DIR,
+    ACTIVITY_FILE,
+    () => [],
+    (parsed) => (Array.isArray(parsed) ? (parsed as ActivityEntry[]) : [])
+  );
 }

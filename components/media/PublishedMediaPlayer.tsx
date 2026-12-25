@@ -19,6 +19,7 @@ import {
   Upload,
 } from 'lucide-react';
 import WorkspaceMediaPlayer, { type PlayableMediaItem } from './WorkspaceMediaPlayer';
+import { useHostProxy } from '@/hooks/use-host-proxy';
 import type { HostItem, MemberRecord, WorkspaceQuotaMetrics } from '@/components/papihost/types';
 import { formatBytes } from '@/components/papihost/types';
 import {
@@ -179,30 +180,15 @@ export default function PublishedMediaPlayer({
     [hosts, selectedHostId]
   );
 
-  const proxyCall = useCallback(
-    async (action: string, payload: Record<string, unknown> = {}) => {
-      if (!token || !activeHost) {
-        return { ok: false, error: 'Connect and select a PHP host first.' };
+  const proxyCall = useHostProxy(activeHost?.id, token, {
+    missingHostMessage: 'Connect and select a PHP host first.',
+    onUnauthorized: () => {
+      if (consoleToken) {
+        setExpiredConsoleToken(consoleToken);
       }
-      const res = await fetch(`/api/hosts/${encodeURIComponent(activeHost.id)}/proxy`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ action, payload }),
-      });
-      if (res.status === 401) {
-        if (consoleToken) {
-          setExpiredConsoleToken(consoleToken);
-        }
-        setStandaloneToken(null);
-        return { ok: false, error: 'Session expired. Please sign in again.' };
-      }
-      return res.json();
+      setStandaloneToken(null);
     },
-    [token, activeHost, consoleToken]
-  );
+  });
 
   // Fetch hosts when standalone user signs in
   useEffect(() => {

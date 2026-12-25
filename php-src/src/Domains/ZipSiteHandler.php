@@ -6,10 +6,12 @@ namespace PapiHost\Domains;
 use PapiHost\Cache\CacheConfig;
 use PapiHost\Cache\CacheException;
 use PapiHost\Cache\CacheSecurityException;
-use PapiHost\Cache\HttpFileResponder;
 use PapiHost\Cache\PublicPageCache;
 use PapiHost\Cache\SafePath;
 use PapiHost\Cache\ZipCacheExtractor;
+use PapiHost\Core\AgentConfig;
+use PapiHost\Core\AtomicFileStore;
+use PapiHost\Core\HttpHeaders;
 use ZipArchive;
 
 /**
@@ -29,7 +31,7 @@ use ZipArchive;
  *    while deliberately skipping cache materialization on SPA fallback routes to prevent
  *    file-vs-directory collisions in `public/cache/public/`.
  */
-final class ZipSiteHandler
+final class ZipSiteHandler implements FrontSiteHandlerInterface
 {
     private const CONTROL_CHAR_REGEX = '/[\x00-\x1F\x7F]/';
     private const POSIX_TYPE_MASK = 0170000;
@@ -73,17 +75,8 @@ final class ZipSiteHandler
     public function __construct(array $config, ?CacheConfig $cacheConfig = null)
     {
         $this->cacheConfig = $cacheConfig ?? CacheConfig::fromArray($config);
-
-        $defaultDomainsDir = defined('PAPIHOST_STORAGE_DIR')
-            ? rtrim((string) PAPIHOST_STORAGE_DIR, '/\\') . DIRECTORY_SEPARATOR . 'domains'
-            : dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'domains';
-
+        $this->domainsStorageDir = AgentConfig::domainsStorageDir($config);
         $dmCfg = is_array($config['domains_manager'] ?? null) ? $config['domains_manager'] : [];
-        $configuredDir = is_string($dmCfg['storage_dir'] ?? null) && trim($dmCfg['storage_dir']) !== ''
-            ? rtrim(trim($dmCfg['storage_dir']), '/\\')
-            : $defaultDomainsDir;
-
-        $this->domainsStorageDir = $configuredDir;
         $this->maxSingleFileBytes = max(
             16 * 1024,
             min(
@@ -219,17 +212,7 @@ final class ZipSiteHandler
             }
 
             // Fast conditional 304 Not Modified without decompressing a single byte
-            $ifNoneMatch = self::readHeader($server, 'HTTP_IF_NONE_MATCH');
-            $ifModifiedSince = self::readHeader($server, 'HTTP_IF_MODIFIED_SINCE');
-
-            $isNotModified = false;
-            if ($ifNoneMatch !== null) {
-                $isNotModified = HttpFileResponder::matchesIfNoneMatch($ifNoneMatch, $etag);
-            } elseif ($ifModifiedSince !== null) {
-                $isNotModified = HttpFileResponder::matchesIfModifiedSince($ifModifiedSince, $lastModifiedTs);
-            }
-
-            if ($isNotModified) {
+            if (HttpHeaders::isNotModified($server, $etag, $lastModifiedTs)) {
                 return [
                     'status' => 304,
                     'headers' => $headers,
@@ -598,28 +581,8 @@ final class ZipSiteHandler
      */
     private function resolveConfinedZipFile(array $domainConfig, string $primaryHost): ?string
     {
-        $realBase = realpath($this->domainsStorageDir);
-        if ($realBase === false || !is_dir($realBase) || is_link($this->domainsStorageDir)) {
-            return null;
-        }
-        $realBase = rtrim($realBase, DIRECTORY_SEPARATOR);
-
-        $candidate = is_string($domainConfig['zip_file'] ?? null) && trim($domainConfig['zip_file']) !== ''
-            ? trim((string) $domainConfig['zip_file'])
-            : ($realBase . DIRECTORY_SEPARATOR . $primaryHost . DIRECTORY_SEPARATOR . 'site.zip');
-
-        clearstatcache(true, $candidate);
-        if (is_link($candidate) || !is_file($candidate) || !is_readable($candidate)) {
-            return null;
-        }
-
-        $realFile = realpath($candidate);
-        $expectedHostPrefix = $realBase . DIRECTORY_SEPARATOR . $primaryHost . DIRECTORY_SEPARATOR;
-        if ($realFile === false || !str_starts_with($realFile, $expectedHostPrefix)) {
-            return null;
-        }
-
-        return $realFile;
+        $explicit = is_string($domainConfig['zip_file'] ?? null) ? $domainConfig['zip_file'] : null;
+        return AtomicFileStore::resolveConfinedFile($this->domainsStorageDir, $primaryHost, $explicit, 'site.zip');
     }
 
     /**
@@ -686,12 +649,9 @@ final class ZipSiteHandler
      */
     private function plainResponse(int $status, string $body, string $method, array $extraHeaders = []): array
     {
-        $headers = array_merge([
-            'Content-Type' => 'text/plain; charset=utf-8',
-            'X-Content-Type-Options' => 'nosniff',
-            'Cache-Control' => 'no-store, max-age=0',
+        $headers = HttpHeaders::plainTextErrorHeaders(array_merge([
             'X-PapiHost-Mode' => 'zip_site',
-        ], $extraHeaders);
+        ], $extraHeaders));
 
         return [
             'status' => $status,
@@ -723,20 +683,5 @@ final class ZipSiteHandler
         }
 
         return $mimeType;
-    }
-
-    /**
-     * @param array<string, mixed> $server
-     */
-    private static function readHeader(array $server, string $key): ?string
-    {
-        if (!isset($server[$key]) || !is_string($server[$key])) {
-            return null;
-        }
-        $trimmed = trim($server[$key]);
-        if ($trimmed === '' || preg_match(self::CONTROL_CHAR_REGEX, $trimmed) === 1) {
-            return null;
-        }
-        return $trimmed;
     }
 }

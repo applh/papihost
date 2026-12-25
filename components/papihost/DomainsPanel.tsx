@@ -39,6 +39,8 @@ import {
   type ManagedDomainMode,
   type ProxyPathMode,
 } from '@/lib/domainValidation';
+import { callHostProxy } from '@/lib/client/hostProxy';
+import { useHostProxy } from '@/hooks/use-host-proxy';
 import type {
   HostItem,
   ManagedDomainRecord,
@@ -177,21 +179,9 @@ export default function DomainsPanel({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const proxyCall = useCallback(
-    async (action: string, payload: Record<string, unknown> = {}) => {
-      if (!activeHost) return { ok: false, error: 'No active PHP host selected.' };
-      const res = await fetch(`/api/hosts/${encodeURIComponent(activeHost.id)}/proxy`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ action, payload }),
-      });
-      return res.json();
-    },
-    [activeHost, token]
-  );
+  const proxyCall = useHostProxy(activeHost?.id, token, {
+    missingHostMessage: 'No active PHP host selected.',
+  });
 
   const applyDomainsListData = useCallback((data: Record<string, unknown>) => {
     const items = Array.isArray(data.domains) ? (data.domains as ManagedDomainRecord[]) : [];
@@ -257,19 +247,19 @@ export default function DomainsPanel({
     }
   }, [activeHost, applyDomainsListData, proxyCall]);
 
+  const activeHostId = activeHost?.id || '';
   useEffect(() => {
-    if (!activeHost) return;
+    if (!activeHostId) return;
     let cancelled = false;
+    const controller = new AbortController();
 
-    fetch(`/api/hosts/${encodeURIComponent(activeHost.id)}/proxy`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ action: 'domains.list', payload: {} }),
+    callHostProxy({
+      hostId: activeHostId,
+      token,
+      action: 'domains.list',
+      payload: {},
+      signal: controller.signal,
     })
-      .then((res) => res.json())
       .then((res) => {
         if (cancelled) return;
         if (!res?.ok) {
@@ -286,8 +276,9 @@ export default function DomainsPanel({
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [activeHost, applyDomainsListData, token]);
+  }, [activeHostId, applyDomainsListData, token]);
 
   const filteredDomains = useMemo(
     () => filterDomainsList(domains, searchQuery, modeFilter),
@@ -349,9 +340,10 @@ export default function DomainsPanel({
     if (record.mode === 'single_html' && activeHost) {
       setLoadingHtml(true);
       try {
-        const res = await proxyCall('domains.html.get', { host: record.host });
-        if (res?.ok && typeof res.data?.html === 'string') {
-          setForm((prev) => ({ ...prev, html: res.data.html }));
+        const res = await proxyCall<{ html?: string }>('domains.html.get', { host: record.host });
+        const html = res.data?.html;
+        if (res?.ok && typeof html === 'string') {
+          setForm((prev) => ({ ...prev, html }));
         }
       } finally {
         setLoadingHtml(false);
@@ -586,12 +578,12 @@ export default function DomainsPanel({
     setProbing(true);
     setProbeResult(null);
     try {
-      const res = await proxyCall('domains.test_proxy', {
+      const res = await proxyCall<ProxyProbeResult>('domains.test_proxy', {
         url: check.normalizedUrl,
         timeout_sec: Math.min(25, Math.max(1, Math.round(form.proxyTimeoutSec))),
       });
       if (res?.ok && res.data) {
-        setProbeResult(res.data as ProxyProbeResult);
+        setProbeResult(res.data);
       } else {
         setProbeResult({
           ok: false,

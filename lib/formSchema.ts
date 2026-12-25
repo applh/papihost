@@ -112,7 +112,7 @@ export interface PublicFormProjection {
   schema_version: '1.0';
   id: string;
   public: FormPublicSpec;
-  anti_spam: {
+  runtime: {
     honeypot: boolean;
     require_token: boolean;
   };
@@ -860,7 +860,7 @@ export function extractPublicProjection(spec: DomainFormSpec): PublicFormProject
       },
       fields: spec.public.fields.map((f) => ({ ...f })),
     },
-    anti_spam: {
+    runtime: {
       honeypot: spec.private.anti_spam?.honeypot !== false,
       require_token: spec.private.anti_spam?.require_token !== false,
     },

@@ -39,6 +39,7 @@ test('extractPublicProjection strips all private backend actions and aliases', (
   assert.equal(pub.id, 'contact');
   assert.equal(pub.schema_version, '1.0');
   assert.equal('private' in pub, false);
+  assert.deepEqual(pub.runtime, { honeypot: true, require_token: true });
   const serialized = JSON.stringify(pub);
   assert.equal(serialized.includes('to_alias'), false);
   assert.equal(serialized.includes('sales'), false);

@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace PapiHost\Domains;
 
+use PapiHost\Core\SqliteConnectionFactory;
+
 /**
  * IONOS-safe SQLite store for dynamic Root Admin domain records.
  *
@@ -309,26 +311,14 @@ final class DomainStore
             return $this->pdo;
         }
 
-        if (!extension_loaded('pdo_sqlite')) {
-            throw new \RuntimeException('PHP extension pdo_sqlite is required for multi-domain management.');
-        }
-
-        $dir = dirname($this->sqlitePath);
-        if (!is_dir($dir)) {
-            if (!@mkdir($dir, 0750, true) && !is_dir($dir)) {
-                throw new \RuntimeException(sprintf("Failed to create domains database directory '%s'.", $dir));
-            }
-        }
-
-        $pdo = new \PDO('sqlite:' . $this->sqlitePath, null, null, [
-            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-            \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
-            \PDO::ATTR_EMULATE_PREPARES => false,
-        ]);
-
-        $pdo->exec('PRAGMA busy_timeout = 5000');
-        $pdo->exec('PRAGMA journal_mode = ' . $this->journalMode);
-        $pdo->exec('PRAGMA synchronous = NORMAL');
+        $pdo = SqliteConnectionFactory::open(
+            $this->sqlitePath,
+            $this->journalMode,
+            5000,
+            'NORMAL',
+            null,
+            'PHP extension pdo_sqlite is required for multi-domain management.'
+        );
 
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS domains (
@@ -376,19 +366,7 @@ final class DomainStore
      */
     private function migrateSchema(\PDO $pdo): void
     {
-        $stmt = $pdo->query('PRAGMA table_info(domains)');
-        $rows = $stmt !== false ? $stmt->fetchAll(\PDO::FETCH_ASSOC) : [];
-
-        $existingColumns = [];
-        if (is_array($rows)) {
-            foreach ($rows as $row) {
-                if (is_array($row) && isset($row['name']) && is_string($row['name'])) {
-                    $existingColumns[strtolower($row['name'])] = true;
-                }
-            }
-        }
-
-        $additiveColumns = [
+        SqliteConnectionFactory::ensureColumns($pdo, 'domains', [
             'zip_docroot' => 'TEXT NOT NULL DEFAULT ""',
             'zip_sha256' => 'TEXT NULL',
             'zip_size_bytes' => 'INTEGER NOT NULL DEFAULT 0',
@@ -397,12 +375,6 @@ final class DomainStore
             'zip_spa_fallback' => 'INTEGER NOT NULL DEFAULT 0',
             'zip_source_type' => 'TEXT NOT NULL DEFAULT "upload"',
             'zip_source_url' => 'TEXT NULL',
-        ];
-
-        foreach ($additiveColumns as $column => $definition) {
-            if (!isset($existingColumns[$column])) {
-                $pdo->exec(sprintf('ALTER TABLE domains ADD COLUMN %s %s', $column, $definition));
-            }
-        }
+        ]);
     }
 }

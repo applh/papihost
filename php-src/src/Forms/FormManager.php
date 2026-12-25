@@ -6,6 +6,7 @@ namespace PapiHost\Forms;
 use PapiHost\Cache\CacheConfig;
 use PapiHost\Cache\PublicPageCache;
 use PapiHost\Cache\SafePath;
+use PapiHost\Core\HardenedHttpClient;
 use PapiHost\Domains\DomainManager;
 use PapiHost\Domains\DomainRecord;
 use PapiHost\Domains\ProxySecurityGuard;
@@ -646,49 +647,30 @@ final class FormManager
             return strlen($body) <= FormSchemaValidator::MAX_JSON_BYTES ? $body : null;
         }
 
-        if (!function_exists('curl_init')) {
-            throw new \RuntimeException('PHP cURL extension is required to sync remote proxy forms.');
-        }
-
-        $ch = curl_init($resolved['normalized_url']);
-        if ($ch === false) {
+        try {
+            $resp = HardenedHttpClient::send([
+                'method' => 'GET',
+                'url' => $resolved['normalized_url'],
+                'host' => $resolved['host'],
+                'port' => $resolved['port'],
+                'pinned_ip' => $resolved['pinned_ip'],
+                'connect_timeout_sec' => 5,
+                'timeout_sec' => 10,
+                'max_bytes' => FormSchemaValidator::MAX_JSON_BYTES,
+                'headers' => [
+                    'Accept: application/json',
+                    'User-Agent: PapiHost-FormSync/1.0',
+                    'Via: ' . ProxySecurityGuard::PROXY_VIA_MARKER,
+                ],
+            ]);
+        } catch (\RuntimeException $e) {
+            if (!function_exists('curl_init')) {
+                throw new \RuntimeException('PHP cURL extension is required to sync remote proxy forms.', 0, $e);
+            }
             return null;
         }
 
-        $body = '';
-        $overflow = false;
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => false,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_CONNECTTIMEOUT => 5,
-            CURLOPT_TIMEOUT => 10,
-            CURLOPT_SSL_VERIFYPEER => true,
-            CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_RESOLVE => [sprintf('%s:%d:%s', $resolved['host'], $resolved['port'], $resolved['pinned_ip'])],
-            CURLOPT_HTTPHEADER => [
-                'Accept: application/json',
-                'User-Agent: PapiHost-FormSync/1.0',
-                'Via: ' . ProxySecurityGuard::PROXY_VIA_MARKER,
-            ],
-            CURLOPT_WRITEFUNCTION => static function ($chHandle, string $chunk) use (&$body, &$overflow): int {
-                if (strlen($body) + strlen($chunk) > FormSchemaValidator::MAX_JSON_BYTES) {
-                    $overflow = true;
-                    return 0;
-                }
-                $body .= $chunk;
-                return strlen($chunk);
-            },
-        ]);
-
-        curl_exec($ch);
-        $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        unset($ch);
-
-        if ($overflow || $status !== 200) {
-            return null;
-        }
-
-        return $body;
+        return $resp['status'] === 200 ? $resp['body'] : null;
     }
 
     private function requireDomain(string $rawHost): DomainRecord

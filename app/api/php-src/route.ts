@@ -1,14 +1,10 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
+import { withAdminRoute } from '@/lib/server/apiMiddleware';
 import { listPhpSrcFiles } from '@/lib/server/phpSrc';
-import { requireAdminSession } from '@/lib/server/security';
 
 export const runtime = 'nodejs';
 
-export async function GET(req: NextRequest) {
-  if (!requireAdminSession(req)) {
-    return NextResponse.json({ ok: false, error: 'Authentication required.' }, { status: 401 });
-  }
-
+export const GET = withAdminRoute(() => {
   const files = listPhpSrcFiles();
   return NextResponse.json({
     ok: true,
@@ -16,4 +12,4 @@ export async function GET(req: NextRequest) {
     totalBytes: files.reduce((sum, f) => sum + f.size, 0),
     files,
   });
-}
+});

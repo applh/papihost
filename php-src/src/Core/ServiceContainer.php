@@ -1,0 +1,142 @@
+<?php
+declare(strict_types=1);
+
+namespace PapiHost\Core;
+
+use PapiHost\Cache\CacheConfig;
+use PapiHost\Cache\CacheStore;
+use PapiHost\DatabaseManager;
+use PapiHost\Deployer;
+use PapiHost\Domains\DomainManager;
+use PapiHost\Domains\ReverseProxyHandler;
+use PapiHost\FileManager;
+use PapiHost\Forms\FormManager;
+use PapiHost\MailService;
+use PapiHost\MemberManager;
+use PapiHost\Security;
+use PapiHost\SystemInspector;
+use PapiHost\WorkspaceManager;
+
+/**
+ * Lazy per-request service container for the PapiHost PHP agent kernel.
+ *
+ * Instantiates only the services required by the dispatched action, avoiding
+ * unnecessary SQLite connections (e.g., CacheStore) and object construction
+ * on lightweight actions like `health` or `domains.forms.schema`.
+ */
+final class ServiceContainer
+{
+    private readonly Security $security;
+    /** @var array<string, mixed> */
+    private readonly array $config;
+
+    private ?FileManager $files = null;
+    private ?Deployer $deployer = null;
+    private ?DatabaseManager $database = null;
+    private ?SystemInspector $system = null;
+    private ?MailService $mail = null;
+    private ?CacheConfig $cacheConfig = null;
+    private ?CacheStore $cacheStore = null;
+    private bool $cacheStoreResolved = false;
+    private ?WorkspaceManager $workspaces = null;
+    private ?MemberManager $members = null;
+    private ?DomainManager $domains = null;
+    private ?FormManager $forms = null;
+    private ?ReverseProxyHandler $reverseProxy = null;
+
+    /**
+     * @param array<string, mixed> $config
+     */
+    public function __construct(Security $security, array $config)
+    {
+        $this->security = $security;
+        $this->config = $config;
+    }
+
+    public function security(): Security
+    {
+        return $this->security;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function config(): array
+    {
+        return $this->config;
+    }
+
+    public function files(): FileManager
+    {
+        return $this->files ??= new FileManager($this->security, $this->config);
+    }
+
+    public function deployer(): Deployer
+    {
+        return $this->deployer ??= new Deployer($this->security, $this->files(), $this->config);
+    }
+
+    public function database(): DatabaseManager
+    {
+        return $this->database ??= new DatabaseManager($this->config);
+    }
+
+    public function system(): SystemInspector
+    {
+        return $this->system ??= new SystemInspector($this->security, $this->config);
+    }
+
+    public function mail(): MailService
+    {
+        return $this->mail ??= new MailService($this->config);
+    }
+
+    public function cacheConfig(): CacheConfig
+    {
+        return $this->cacheConfig ??= CacheConfig::fromArray($this->config);
+    }
+
+    public function cacheStore(): ?CacheStore
+    {
+        if ($this->cacheStoreResolved) {
+            return $this->cacheStore;
+        }
+        $this->cacheStoreResolved = true;
+
+        if (extension_loaded('pdo_sqlite') && (($this->config['cache']['enabled'] ?? true) !== false)) {
+            try {
+                $this->cacheStore = new CacheStore($this->cacheConfig());
+            } catch (\Throwable) {
+                // Non-fatal: versioned sourceHash keys prevent stale reads if cache store is unavailable
+                $this->cacheStore = null;
+            }
+        }
+
+        return $this->cacheStore;
+    }
+
+    public function workspaces(): WorkspaceManager
+    {
+        return $this->workspaces ??= new WorkspaceManager($this->security, $this->config, $this->cacheStore());
+    }
+
+    public function members(): MemberManager
+    {
+        return $this->members ??= new MemberManager($this->security, $this->config);
+    }
+
+    public function domains(): DomainManager
+    {
+        return $this->domains ??= new DomainManager($this->security, $this->config);
+    }
+
+    public function forms(): FormManager
+    {
+        return $this->forms ??= new FormManager($this->security, $this->config, $this->domains());
+    }
+
+    public function reverseProxy(): ReverseProxyHandler
+    {
+        return $this->reverseProxy ??= new ReverseProxyHandler($this->config, $this->cacheConfig());
+    }
+}

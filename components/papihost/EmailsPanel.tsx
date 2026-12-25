@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { Mail, RefreshCw, Send } from 'lucide-react';
+import { useHostProxy } from '@/hooks/use-host-proxy';
 import type { HostItem, MailLogEntry, MailPolicy, NavSection } from './types';
 import { formatShortTime } from './types';
 
@@ -29,21 +30,9 @@ export default function EmailsPanel({ token, activeHost, onNavigate }: EmailsPan
   const [sending, setSending] = useState(false);
   const [sendSuccess, setSendSuccess] = useState<string | null>(null);
 
-  const proxyCall = useCallback(
-    async (action: string, payload: Record<string, unknown> = {}) => {
-      if (!activeHost) return { ok: false, error: 'No active host selected.' };
-      const res = await fetch(`/api/hosts/${encodeURIComponent(activeHost.id)}/proxy`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ action, payload }),
-      });
-      return res.json();
-    },
-    [activeHost, token]
-  );
+  const proxyCall = useHostProxy(activeHost?.id, token, {
+    missingHostMessage: 'No active host selected.',
+  });
 
   const loadLogs = useCallback(async () => {
     if (!activeHost) return;

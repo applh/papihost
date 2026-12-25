@@ -7,6 +7,8 @@ use PapiHost\Cache\CacheConfig;
 use PapiHost\Cache\CacheException;
 use PapiHost\Cache\PublicPageCache;
 use PapiHost\Cache\SafePath;
+use PapiHost\Core\HardenedHttpClient;
+use PapiHost\Core\HttpHeaders;
 
 /**
  * Hardened PHP cURL reverse proxy handler for IONOS shared hosting.
@@ -18,7 +20,7 @@ use PapiHost\Cache\SafePath;
  *  - Hop-by-hop header stripping, Set-Cookie suppression, and optional Location redirect rewriting.
  *  - Optional PublicPageCache population for cacheable 200 OK GET responses.
  */
-final class ReverseProxyHandler
+final class ReverseProxyHandler implements FrontSiteHandlerInterface
 {
     private const CONNECT_TIMEOUT_SEC = 5;
     private const DEFAULT_TIMEOUT_SEC = 12;
@@ -167,7 +169,7 @@ final class ReverseProxyHandler
             $requestHost,
             $resolved['host'],
             $resolved['scheme'],
-            self::isHttpsRequest($server) ? 'https' : 'http',
+            HttpHeaders::isHttps($server) ? 'https' : 'http',
             $rewriteRedirects
         );
 
@@ -313,89 +315,18 @@ final class ReverseProxyHandler
             return ($this->transportOverride)($request);
         }
 
-        if (!function_exists('curl_init')) {
-            throw new \RuntimeException('PHP cURL extension is required for proxy mode.');
-        }
-
-        $ch = curl_init((string) $request['url']);
-        if ($ch === false) {
-            throw new \RuntimeException('Failed to initialize cURL session.');
-        }
-
-        $responseHeaders = [];
-        $bodyBuffer = '';
-        $receivedBytes = 0;
-        $maxBytes = (int) $request['max_bytes'];
-        $exceededLimit = false;
-
-        $resolveEntry = sprintf('%s:%d:%s', (string) $request['host'], (int) $request['port'], (string) $request['pinned_ip']);
-
-        $options = [
-            CURLOPT_RETURNTRANSFER => false,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_CONNECTTIMEOUT => min(self::CONNECT_TIMEOUT_SEC, (int) $request['timeout_sec']),
-            CURLOPT_TIMEOUT => (int) $request['timeout_sec'],
-            CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
-            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
-            CURLOPT_RESOLVE => [$resolveEntry],
-            CURLOPT_HTTPHEADER => is_array($request['headers']) ? $request['headers'] : [],
-            CURLOPT_ENCODING => '', // Auto-decompress gzip/deflate cleanly
-            CURLOPT_SSL_VERIFYPEER => true,
-            CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_HEADERFUNCTION => static function ($curl, string $headerLine) use (&$responseHeaders): int {
-                $len = strlen($headerLine);
-                $colon = strpos($headerLine, ':');
-                if ($colon !== false) {
-                    $name = trim(substr($headerLine, 0, $colon));
-                    $value = trim(substr($headerLine, $colon + 1));
-                    if ($name !== '' && preg_match('/[\x00-\x1F\x7F]/', $value) !== 1) {
-                        $responseHeaders[$name] = $value;
-                    }
-                }
-                return $len;
-            },
-            CURLOPT_WRITEFUNCTION => static function ($curl, string $chunk) use (&$bodyBuffer, &$receivedBytes, $maxBytes, &$exceededLimit): int {
-                $len = strlen($chunk);
-                $receivedBytes += $len;
-                if ($receivedBytes > $maxBytes) {
-                    $exceededLimit = true;
-                    return 0; // Abort transfer immediately
-                }
-                $bodyBuffer .= $chunk;
-                return $len;
-            },
-        ];
-
-        if (($request['method'] ?? 'GET') === 'HEAD') {
-            $options[CURLOPT_NOBODY] = true;
-        }
-
-        curl_setopt_array($ch, $options);
-        $ok = curl_exec($ch);
-        $errno = curl_errno($ch);
-        $errMsg = curl_error($ch);
-        $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        unset($ch);
-
-        if ($exceededLimit) {
-            throw new \RuntimeException(
-                sprintf('Upstream response exceeded maximum allowed size (%d bytes).', $maxBytes),
-                502
-            );
-        }
-
-        if ($ok === false) {
-            if ($errno === CURLE_OPERATION_TIMEDOUT) {
-                throw new \RuntimeException('Upstream request timed out.', 504);
-            }
-            throw new \RuntimeException($errMsg !== '' ? $errMsg : 'Upstream connection failed.', 502);
-        }
-
-        return [
-            'status' => $status,
-            'headers' => $responseHeaders,
-            'body' => $bodyBuffer,
-        ];
+        return HardenedHttpClient::send([
+            'method' => (string) ($request['method'] ?? 'GET'),
+            'url' => (string) $request['url'],
+            'host' => (string) $request['host'],
+            'port' => (int) $request['port'],
+            'pinned_ip' => (string) $request['pinned_ip'],
+            'headers' => is_array($request['headers'] ?? null) ? $request['headers'] : [],
+            'connect_timeout_sec' => self::CONNECT_TIMEOUT_SEC,
+            'timeout_sec' => (int) $request['timeout_sec'],
+            'max_bytes' => (int) $request['max_bytes'],
+            'auto_decompress' => true,
+        ]);
     }
 
     /**
@@ -406,7 +337,7 @@ final class ReverseProxyHandler
     {
         $headers = [
             'X-Forwarded-Host: ' . $requestHost,
-            'X-Forwarded-Proto: ' . (self::isHttpsRequest($server) ? 'https' : 'http'),
+            'X-Forwarded-Proto: ' . (HttpHeaders::isHttps($server) ? 'https' : 'http'),
             'Via: 1.1 ' . ProxySecurityGuard::PROXY_VIA_MARKER,
             'X-PapiHost-Proxy-Hop: 1',
         ];
@@ -461,7 +392,7 @@ final class ReverseProxyHandler
                 $value = self::rewriteLocationHeader($value, $upstreamScheme, $upstreamHost, $requestScheme, $requestHost);
             }
 
-            $canonicalName = self::canonicalHeaderName($lower);
+            $canonicalName = HttpHeaders::canonicalName($lower);
             $clean[$canonicalName] = $value;
         }
 
@@ -535,32 +466,10 @@ final class ReverseProxyHandler
     {
         return [
             'status' => $status,
-            'headers' => array_merge([
-                'Content-Type' => 'text/plain; charset=utf-8',
-                'X-Content-Type-Options' => 'nosniff',
-                'Cache-Control' => 'no-store, max-age=0',
-            ], $extraHeaders),
+            'headers' => HttpHeaders::plainTextErrorHeaders($extraHeaders),
             'sendBody' => true,
             'body' => $message . "\n",
             'cached_path' => null,
         ];
-    }
-
-    /**
-     * @param array<string, mixed> $server
-     */
-    private static function isHttpsRequest(array $server): bool
-    {
-        $https = strtolower((string) ($server['HTTPS'] ?? ''));
-        if ($https === 'on' || $https === '1') {
-            return true;
-        }
-        $proto = strtolower((string) ($server['HTTP_X_FORWARDED_PROTO'] ?? ''));
-        return $proto === 'https';
-    }
-
-    private static function canonicalHeaderName(string $lower): string
-    {
-        return implode('-', array_map('ucfirst', explode('-', $lower)));
     }
 }

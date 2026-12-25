@@ -2,6 +2,8 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { Database, FileText, Play, RefreshCw } from 'lucide-react';
+import { callHostProxy } from '@/lib/client/hostProxy';
+import { useHostProxy } from '@/hooks/use-host-proxy';
 import type { HostItem, NavSection } from './types';
 
 interface DatabaseLogsPanelProps {
@@ -30,21 +32,9 @@ export default function DatabaseLogsPanel({
   const [logMessage, setLogMessage] = useState<string | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
 
-  const proxyCall = useCallback(
-    async (action: string, payload: Record<string, unknown> = {}) => {
-      if (!activeHost) return { ok: false, error: 'No active host selected.' };
-      const res = await fetch(`/api/hosts/${encodeURIComponent(activeHost.id)}/proxy`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ action, payload }),
-      });
-      return res.json();
-    },
-    [activeHost, token]
-  );
+  const proxyCall = useHostProxy(activeHost?.id, token, {
+    missingHostMessage: 'No active host selected.',
+  });
 
   const loadTables = useCallback(async () => {
     if (!activeHost) return;
@@ -84,18 +74,17 @@ export default function DatabaseLogsPanel({
   useEffect(() => {
     if (!activeHostId) return;
     let cancelled = false;
+    const controller = new AbortController();
     const action = subTab === 'database' ? 'db.tables' : 'logs.tail';
     const payload = subTab === 'database' ? {} : { source: logSource, lines: 120 };
 
-    fetch(`/api/hosts/${encodeURIComponent(activeHostId)}/proxy`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ action, payload }),
+    callHostProxy({
+      hostId: activeHostId,
+      token,
+      action,
+      payload,
+      signal: controller.signal,
     })
-      .then((res) => res.json())
       .then((res) => {
         if (cancelled) return;
         if (subTab === 'database') {
@@ -126,6 +115,7 @@ export default function DatabaseLogsPanel({
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [activeHostId, subTab, logSource, token]);
 

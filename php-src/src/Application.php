@@ -82,187 +82,158 @@ final class Application
         Security $security,
         array $config
     ): array {
-        $files = new FileManager($security, $config);
-        $deployer = new Deployer($security, $files, $config);
-        $database = new DatabaseManager($config);
-        $system = new SystemInspector($security, $config);
-        $mail = new MailService($config);
-        $cacheStore = null;
-        if (
-            $action !== 'cache.stats'
-            && extension_loaded('pdo_sqlite')
-            && (($config['cache']['enabled'] ?? true) !== false)
-        ) {
-            try {
-                $cacheStore = new Cache\CacheStore(Cache\CacheConfig::fromArray($config));
-            } catch (\Throwable) {
-                // Non-fatal: versioned sourceHash keys still prevent stale reads if cache store is unavailable
-                $cacheStore = null;
-            }
-        }
-        $workspaces = new WorkspaceManager($security, $config, $cacheStore);
-        $members = new MemberManager($security, $config);
-
-        return $this->dispatch($action, $body, $files, $deployer, $database, $system, $mail, $members, $workspaces, $security, $config);
+        $services = new Core\ServiceContainer($security, $config);
+        return $this->dispatch($action, $body, $services);
     }
 
     /**
      * @param array<string, mixed> $body
-     * @param array<string, mixed> $config
      * @return array<string, mixed>
      */
     private function dispatch(
         string $action,
         array $body,
-        FileManager $files,
-        Deployer $deployer,
-        DatabaseManager $database,
-        SystemInspector $system,
-        MailService $mail,
-        MemberManager $members,
-        WorkspaceManager $workspaces,
-        Security $security,
-        array $config
+        Core\ServiceContainer $services
     ): array {
         return match ($action) {
-            'health' => $system->getHealth(),
+            'health' => $services->system()->getHealth(),
 
             'cache.stats' => (static function (array $cfg): array {
                 $papihostCacheStatsConfig = $cfg;
                 /** @var mixed $stats */
                 $stats = include PAPIHOST_BIN_DIR . '/jobs/cache_stats.php';
                 return is_array($stats) ? $stats : ['ok' => false, 'error' => 'Unable to collect cache stats.'];
-            })($config),
+            })($services->config()),
 
             'files.list' => [
                 'path' => (string) ($body['path'] ?? $_GET['path'] ?? ''),
-                'entries' => $files->listDirectory(
+                'entries' => $services->files()->listDirectory(
                     (string) ($body['path'] ?? $_GET['path'] ?? ''),
                     (bool) ($body['recursive'] ?? false),
                     max(0, min(5, (int) ($body['max_depth'] ?? 2)))
                 ),
             ],
 
-            'files.read' => $files->readFile((string) ($body['path'] ?? $_GET['path'] ?? '')),
+            'files.read' => $services->files()->readFile((string) ($body['path'] ?? $_GET['path'] ?? '')),
 
-            'files.write' => $files->writeFile(
+            'files.write' => $services->files()->writeFile(
                 (string) ($body['path'] ?? ''),
                 (string) ($body['content'] ?? ''),
                 (($body['encoding'] ?? 'utf-8') === 'base64'),
                 (bool) ($body['backup'] ?? true)
             ),
 
-            'files.delete' => $files->deletePath(
+            'files.delete' => $services->files()->deletePath(
                 (string) ($body['path'] ?? ''),
                 (bool) ($body['recursive'] ?? false)
             ),
 
-            'files.mkdir' => $files->makeDirectory((string) ($body['path'] ?? '')),
+            'files.mkdir' => $services->files()->makeDirectory((string) ($body['path'] ?? '')),
 
             'files.search' => [
                 'query' => (string) ($body['query'] ?? ''),
-                'matches' => $files->searchFiles(
+                'matches' => $services->files()->searchFiles(
                     (string) ($body['query'] ?? ''),
                     (string) ($body['path'] ?? ''),
                     max(1, min(100, (int) ($body['max_results'] ?? 40)))
                 ),
             ],
 
-            'deploy.bundle' => $deployer->deployBundle(
+            'deploy.bundle' => $services->deployer()->deployBundle(
                 is_array($body['files'] ?? null) ? $body['files'] : [],
                 (string) ($body['label'] ?? ''),
                 (bool) ($body['clear_opcache'] ?? true)
             ),
 
-            'deploy.zip.stage' => $deployer->stageZipChunk($body),
+            'deploy.zip.stage' => $services->deployer()->stageZipChunk($body),
 
-            'deploy.zip' => $deployer->deployZip($body),
+            'deploy.zip' => $services->deployer()->deployZip($body),
 
-            'deploy.zip.url' => $deployer->deployZipFromUrl($body),
+            'deploy.zip.url' => $services->deployer()->deployZipFromUrl($body),
 
-            'deploy.releases' => $deployer->listReleases((int) ($body['limit'] ?? $_GET['limit'] ?? 30)),
+            'deploy.releases' => $services->deployer()->listReleases((int) ($body['limit'] ?? $_GET['limit'] ?? 30)),
 
-            'agent.upgrade' => $deployer->upgradeAgent($body),
+            'agent.upgrade' => $services->deployer()->upgradeAgent($body),
 
-            'backups.list' => ['backups' => $deployer->listBackups()],
+            'backups.list' => ['backups' => $services->deployer()->listBackups()],
 
-            'backups.rollback' => $deployer->rollback((string) ($body['snapshot_id'] ?? '')),
+            'backups.rollback' => $services->deployer()->rollback((string) ($body['snapshot_id'] ?? '')),
 
-            'db.tables' => $database->listTables(),
+            'db.tables' => $services->database()->listTables(),
 
-            'db.describe' => $database->describeTable((string) ($body['table'] ?? $_GET['table'] ?? '')),
+            'db.describe' => $services->database()->describeTable((string) ($body['table'] ?? $_GET['table'] ?? '')),
 
-            'db.query' => $database->executeQuery(
+            'db.query' => $services->database()->executeQuery(
                 (string) ($body['sql'] ?? ''),
                 is_array($body['params'] ?? null) ? $body['params'] : [],
                 (int) ($body['max_rows'] ?? 100)
             ),
 
-            'logs.tail' => $system->tailLogs(
+            'logs.tail' => $services->system()->tailLogs(
                 (int) ($body['lines'] ?? $_GET['lines'] ?? 80),
                 (string) ($body['source'] ?? $_GET['source'] ?? 'php')
             ),
 
-            'cron.list' => ['jobs' => $system->listCronJobs()],
+            'cron.list' => ['jobs' => $services->system()->listCronJobs()],
 
-            'cron.run' => $system->runCronJob((string) ($body['job_id'] ?? '')),
+            'cron.run' => $services->system()->runCronJob((string) ($body['job_id'] ?? '')),
 
             // --- Outbound Email ---
-            'email.policy' => $mail->getPolicy(),
+            'email.policy' => $services->mail()->getPolicy(),
 
-            'email.logs' => $mail->listLogs((int) ($body['limit'] ?? $_GET['limit'] ?? 50)),
+            'email.logs' => $services->mail()->listLogs((int) ($body['limit'] ?? $_GET['limit'] ?? 50)),
 
-            'email.send' => $mail->sendEmail($body, (string) ($body['actor'] ?? 'mcp')),
+            'email.send' => $services->mail()->sendEmail($body, (string) ($body['actor'] ?? 'mcp')),
 
             // --- Members Management ---
-            'members.list' => $members->listMembers(
+            'members.list' => $services->members()->listMembers(
                 (string) ($body['search'] ?? $_GET['search'] ?? ''),
                 (string) ($body['status'] ?? $_GET['status'] ?? ''),
-                $workspaces
+                $services->workspaces()
             ),
 
-            'members.get' => $members->getMember(
+            'members.get' => $services->members()->getMember(
                 (string) ($body['member_id'] ?? $body['id'] ?? ''),
-                $workspaces
+                $services->workspaces()
             ),
 
-            'members.create' => $members->createMember($body, $workspaces),
+            'members.create' => $services->members()->createMember($body, $services->workspaces()),
 
-            'members.update' => $members->updateMember(
+            'members.update' => $services->members()->updateMember(
                 (string) ($body['member_id'] ?? $body['id'] ?? ''),
                 $body,
-                $workspaces
+                $services->workspaces()
             ),
 
-            'members.delete' => $members->deleteMember(
+            'members.delete' => $services->members()->deleteMember(
                 (string) ($body['member_id'] ?? $body['id'] ?? ''),
                 (bool) ($body['purge_workspace'] ?? true),
-                $workspaces
+                $services->workspaces()
             ),
 
-            'members.grant_admin' => $members->grantAdminRole(
+            'members.grant_admin' => $services->members()->grantAdminRole(
                 (string) ($body['member_id'] ?? $body['id'] ?? ''),
                 $body,
-                $workspaces
+                $services->workspaces()
             ),
 
-            'members.revoke_admin' => $members->revokeAdminRole(
+            'members.revoke_admin' => $services->members()->revokeAdminRole(
                 (string) ($body['member_id'] ?? $body['id'] ?? ''),
-                $workspaces
+                $services->workspaces()
             ),
 
             // --- Direct PHP MCP Token Registry ---
-            'tokens.list' => $members->listTokens(
+            'tokens.list' => $services->members()->listTokens(
                 (string) ($body['member_id'] ?? $_GET['member_id'] ?? ''),
                 (bool) ($body['include_revoked'] ?? false)
             ),
 
-            'tokens.create' => $members->createToken(
+            'tokens.create' => $services->members()->createToken(
                 $body,
                 (string) ($body['actor'] ?? 'root_admin')
             ),
 
-            'tokens.revoke' => $members->revokeToken(
+            'tokens.revoke' => $services->members()->revokeToken(
                 (string) ($body['token_id'] ?? $body['id'] ?? ''),
                 is_string($body['required_scope'] ?? null) && $body['required_scope'] !== ''
                     ? (string) $body['required_scope']
@@ -270,160 +241,151 @@ final class Application
             ),
 
             // --- Virtual Workspaces (SQLite Databases + ZIP VFS) ---
-            'workspace.status' => (function () use ($body, $members, $workspaces): array {
-                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
-                return $workspaces->getWorkspaceStatus((string) $member['id'], (int) $member['quota_bytes']);
-            })(),
+            'workspace.status' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->getWorkspaceStatus($memberId, $quota)
+            ),
 
-            'workspace.db.list' => (function () use ($body, $members, $workspaces): array {
-                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
-                return $workspaces->listDatabases((string) $member['id'], (int) $member['quota_bytes']);
-            })(),
+            'workspace.db.list' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->listDatabases($memberId, $quota)
+            ),
 
-            'workspace.db.create' => (function () use ($body, $members, $workspaces): array {
-                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
-                return $workspaces->createDatabase(
-                    (string) $member['id'],
+            'workspace.db.create' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->createDatabase(
+                    $memberId,
                     (string) ($body['db_name'] ?? ''),
-                    (int) $member['quota_bytes']
-                );
-            })(),
+                    $quota
+                )
+            ),
 
-            'workspace.db.drop' => (function () use ($body, $members, $workspaces): array {
-                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
-                return $workspaces->dropDatabase(
-                    (string) $member['id'],
+            'workspace.db.drop' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->dropDatabase(
+                    $memberId,
                     (string) ($body['db_name'] ?? ''),
-                    (int) $member['quota_bytes']
-                );
-            })(),
+                    $quota
+                )
+            ),
 
-            'workspace.db.query' => (function () use ($body, $members, $workspaces): array {
-                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
-                return $workspaces->queryDatabase(
-                    (string) $member['id'],
+            'workspace.db.query' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->queryDatabase(
+                    $memberId,
                     (string) ($body['db_name'] ?? 'main'),
                     (string) ($body['mode'] ?? 'tables'),
                     $body,
-                    (int) $member['quota_bytes']
-                );
-            })(),
+                    $quota
+                )
+            ),
 
-            'workspace.vfs.list' => (function () use ($body, $members, $workspaces): array {
-                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
-                return $workspaces->listVfs(
-                    (string) $member['id'],
+            'workspace.vfs.list' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->listVfs(
+                    $memberId,
                     (string) ($body['prefix'] ?? ''),
                     (string) ($body['search'] ?? ''),
-                    (int) $member['quota_bytes']
-                );
-            })(),
+                    $quota
+                )
+            ),
 
-            'workspace.vfs.read' => (function () use ($body, $members, $workspaces): array {
-                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
-                return $workspaces->readVfsFile(
-                    (string) $member['id'],
+            'workspace.vfs.read' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->readVfsFile(
+                    $memberId,
                     (string) ($body['path'] ?? '')
-                );
-            })(),
+                )
+            ),
 
-            'workspace.vfs.write' => (function () use ($body, $members, $workspaces): array {
-                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
-                return $workspaces->writeVfsFile(
-                    (string) $member['id'],
+            'workspace.vfs.write' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->writeVfsFile(
+                    $memberId,
                     (string) ($body['path'] ?? ''),
                     (string) ($body['content'] ?? ''),
                     (($body['encoding'] ?? 'utf-8') === 'base64'),
-                    (int) $member['quota_bytes']
-                );
-            })(),
+                    $quota
+                )
+            ),
 
-            'workspace.vfs.delete' => (function () use ($body, $members, $workspaces): array {
-                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
-                return $workspaces->deleteVfsPath(
-                    (string) $member['id'],
+            'workspace.vfs.delete' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->deleteVfsPath(
+                    $memberId,
                     (string) ($body['path'] ?? ''),
                     (bool) ($body['recursive'] ?? false),
-                    (int) $member['quota_bytes']
-                );
-            })(),
+                    $quota
+                )
+            ),
 
-            'workspace.vfs.export' => (function () use ($body, $members, $workspaces): array {
-                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
-                return $workspaces->exportVfsZip(
-                    (string) $member['id'],
-                    (int) $member['quota_bytes']
-                );
-            })(),
+            'workspace.vfs.export' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->exportVfsZip($memberId, $quota)
+            ),
 
-            'workspace.vfs.import' => (function () use ($body, $members, $workspaces): array {
-                $member = $members->assertActiveMember((string) ($body['member_id'] ?? ''));
-                return $workspaces->importVfsZip(
-                    (string) $member['id'],
+            'workspace.vfs.import' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->importVfsZip(
+                    $memberId,
                     (string) ($body['zip_base64'] ?? ''),
                     (string) ($body['mode'] ?? 'replace'),
-                    (int) $member['quota_bytes']
-                );
-            })(),
+                    $quota
+                )
+            ),
 
             // --- Multi-Domain Management (Root Admin) ---
-            'domains.list' => (new Domains\DomainManager($security, $config))->listDomains(
+            'domains.list' => $services->domains()->listDomains(
                 (string) ($body['search'] ?? $_GET['search'] ?? ''),
                 (string) ($body['mode'] ?? $_GET['mode'] ?? '')
             ),
 
-            'domains.get' => (new Domains\DomainManager($security, $config))->getDomain(
+            'domains.get' => $services->domains()->getDomain(
                 (string) ($body['host'] ?? $_GET['host'] ?? ''),
                 (bool) ($body['include_html'] ?? false)
             ),
 
-            'domains.upsert' => (new Domains\DomainManager($security, $config))->upsertDomain($body),
+            'domains.upsert' => $services->domains()->upsertDomain($body),
 
-            'domains.delete' => (new Domains\DomainManager($security, $config))->deleteDomain(
+            'domains.delete' => $services->domains()->deleteDomain(
                 (string) ($body['host'] ?? '')
             ),
 
-            'domains.html.get' => (new Domains\DomainManager($security, $config))->getHtml(
+            'domains.html.get' => $services->domains()->getHtml(
                 (string) ($body['host'] ?? $_GET['host'] ?? '')
             ),
 
-            'domains.html.set' => (new Domains\DomainManager($security, $config))->setHtml(
+            'domains.html.set' => $services->domains()->setHtml(
                 (string) ($body['host'] ?? ''),
                 (string) ($body['html'] ?? '')
             ),
 
-            'domains.cache.purge' => (new Domains\DomainManager($security, $config))->purgeCache(
+            'domains.cache.purge' => $services->domains()->purgeCache(
                 (string) ($body['host'] ?? '')
             ),
 
-            'domains.test_proxy' => (function () use ($body, $security, $config): array {
-                $dm = new Domains\DomainManager($security, $config);
-                $targetUrl = trim((string) ($body['proxy_target_url'] ?? $body['url'] ?? ''));
-                $host = trim((string) ($body['host'] ?? ''));
-                if ($targetUrl === '' && $host !== '') {
-                    $existing = $dm->getDomain($host, false);
-                    $targetUrl = trim((string) ($existing['domain']['proxy_target_url'] ?? ''));
-                }
-                if ($targetUrl === '') {
-                    throw new \InvalidArgumentException('proxy_target_url (or a registered proxy host) is required.');
-                }
-                $blocked = array_keys($dm->registry()->all());
-                if ($host !== '') {
-                    $blocked[] = strtolower($host);
-                }
-                $timeout = max(1, min(15, (int) ($body['timeout_sec'] ?? 8)));
-                return (new Domains\ReverseProxyHandler($config))->probeUpstream($targetUrl, $blocked, $timeout);
-            })(),
+            'domains.test_proxy' => $this->handleTestProxy($body, $services),
 
-            'domains.zip.stage' => (new Domains\DomainManager($security, $config))->stageZip($body),
+            'domains.zip.stage' => $services->domains()->stageZip($body),
 
-            'domains.zip.fetch_url' => (new Domains\DomainManager($security, $config))->fetchZipFromUrl(
+            'domains.zip.fetch_url' => $services->domains()->fetchZipFromUrl(
                 (string) ($body['url'] ?? ''),
                 isset($body['branch']) && is_string($body['branch']) ? (string) $body['branch'] : null,
                 isset($body['sha256']) && is_string($body['sha256']) ? (string) $body['sha256'] : null
             ),
 
-            'domains.zip.inspect' => (new Domains\DomainManager($security, $config))->inspectZip(
+            'domains.zip.inspect' => $services->domains()->inspectZip(
                 isset($body['upload_id']) && is_string($body['upload_id'])
                     ? (string) $body['upload_id']
                     : (isset($_GET['upload_id']) && is_string($_GET['upload_id']) ? (string) $_GET['upload_id'] : null),
@@ -435,9 +397,9 @@ final class Application
                     : null
             ),
 
-            'domains.zip.publish' => (new Domains\DomainManager($security, $config))->publishZip($body),
+            'domains.zip.publish' => $services->domains()->publishZip($body),
 
-            'domains.zip.docroot' => (new Domains\DomainManager($security, $config))->setZipDocroot(
+            'domains.zip.docroot' => $services->domains()->setZipDocroot(
                 (string) ($body['host'] ?? ''),
                 (string) ($body['zip_docroot'] ?? ''),
                 array_key_exists('zip_spa_fallback', $body) ? (bool) $body['zip_spa_fallback'] : null
@@ -446,7 +408,7 @@ final class Application
             // --- Domain Forms (JSON Schema v1, ZIP/Proxy Sync, Overrides & Submissions) ---
             'domains.forms.schema' => Forms\FormSchemaValidator::getSchemaMetadata(),
 
-            'domains.forms.capabilities' => (new Forms\FormManager($security, $config))->getCapabilities(),
+            'domains.forms.capabilities' => $services->forms()->getCapabilities(),
 
             'domains.forms.validate' => Forms\FormSchemaValidator::validate(
                 is_array($body['spec'] ?? null)
@@ -454,34 +416,34 @@ final class Application
                     : (string) ($body['spec_json'] ?? $body['json'] ?? '')
             ),
 
-            'domains.forms.list' => (new Forms\FormManager($security, $config))->listDomainForms(
+            'domains.forms.list' => $services->forms()->listDomainForms(
                 (string) ($body['host'] ?? $_GET['host'] ?? '')
             ),
 
-            'domains.forms.get' => (new Forms\FormManager($security, $config))->getDomainForm(
+            'domains.forms.get' => $services->forms()->getDomainForm(
                 (string) ($body['host'] ?? $_GET['host'] ?? ''),
                 (string) ($body['form_id'] ?? $_GET['form_id'] ?? '')
             ),
 
-            'domains.forms.upsert' => (new Forms\FormManager($security, $config))->upsertDomainForm(
+            'domains.forms.upsert' => $services->forms()->upsertDomainForm(
                 (string) ($body['host'] ?? ''),
                 is_array($body['spec'] ?? null)
                     ? $body['spec']
                     : (string) ($body['spec_json'] ?? $body['json'] ?? '')
             ),
 
-            'domains.forms.delete' => (new Forms\FormManager($security, $config))->deleteDomainForm(
+            'domains.forms.delete' => $services->forms()->deleteDomainForm(
                 (string) ($body['host'] ?? ''),
                 (string) ($body['form_id'] ?? ''),
                 (bool) ($body['include_synced'] ?? false)
             ),
 
-            'domains.forms.sync' => (new Forms\FormManager($security, $config))->syncDomainForms(
+            'domains.forms.sync' => $services->forms()->syncDomainForms(
                 (string) ($body['host'] ?? ''),
                 is_array($body['form_ids'] ?? null) ? array_values(array_map('strval', $body['form_ids'])) : []
             ),
 
-            'domains.forms.submissions' => (new Forms\FormManager($security, $config))->listSubmissions(
+            'domains.forms.submissions' => $services->forms()->listSubmissions(
                 (string) ($body['host'] ?? $_GET['host'] ?? ''),
                 (string) ($body['form_id'] ?? $_GET['form_id'] ?? ''),
                 (int) ($body['limit'] ?? $_GET['limit'] ?? 50),
@@ -490,6 +452,44 @@ final class Application
 
             default => throw new \InvalidArgumentException('Unknown API action: ' . $action),
         };
+    }
+
+    /**
+     * Verifies an active member and invokes a workspace operation with resolved member ID and quota.
+     *
+     * @param array<string, mixed> $body
+     * @param callable(string, int, WorkspaceManager): array<string, mixed> $handler
+     * @return array<string, mixed>
+     */
+    private function withActiveMember(array $body, Core\ServiceContainer $services, callable $handler): array
+    {
+        $member = $services->members()->assertActiveMember((string) ($body['member_id'] ?? ''));
+        return $handler((string) $member['id'], (int) $member['quota_bytes'], $services->workspaces());
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array<string, mixed>
+     */
+    private function handleTestProxy(array $body, Core\ServiceContainer $services): array
+    {
+        $dm = $services->domains();
+        $targetUrl = trim((string) ($body['proxy_target_url'] ?? $body['url'] ?? ''));
+        $host = trim((string) ($body['host'] ?? ''));
+        if ($targetUrl === '' && $host !== '') {
+            $existing = $dm->getDomain($host, false);
+            $targetUrl = trim((string) ($existing['domain']['proxy_target_url'] ?? ''));
+        }
+        if ($targetUrl === '') {
+            throw new \InvalidArgumentException('proxy_target_url (or a registered proxy host) is required.');
+        }
+
+        $blocked = array_keys($dm->registry()->all());
+        if ($host !== '') {
+            $blocked[] = strtolower($host);
+        }
+        $timeout = max(1, min(15, (int) ($body['timeout_sec'] ?? 8)));
+        return $services->reverseProxy()->probeUpstream($targetUrl, $blocked, $timeout);
     }
 
     /**

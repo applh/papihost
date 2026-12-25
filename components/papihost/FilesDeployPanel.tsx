@@ -18,6 +18,8 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { callHostProxy } from '@/lib/client/hostProxy';
+import { useHostProxy } from '@/hooks/use-host-proxy';
 import type { HostItem, NavSection } from './types';
 import { formatBytes, formatShortTime } from './types';
 
@@ -156,23 +158,9 @@ export default function FilesDeployPanel({
   const [backups, setBackups] = useState<BackupSnapshot[]>([]);
   const [loadingBackups, setLoadingBackups] = useState(false);
 
-  const proxyCall = useCallback(
-    async (action: string, payload: Record<string, unknown> = {}) => {
-      if (!activeHost) {
-        return { ok: false, error: 'No active host selected.' };
-      }
-      const res = await fetch(`/api/hosts/${encodeURIComponent(activeHost.id)}/proxy`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ action, payload }),
-      });
-      return res.json();
-    },
-    [activeHost, token]
-  );
+  const proxyCall = useHostProxy(activeHost?.id, token, {
+    missingHostMessage: 'No active host selected.',
+  });
 
   const loadDirectory = useCallback(
     async (dirPath: string) => {
@@ -233,16 +221,15 @@ export default function FilesDeployPanel({
   useEffect(() => {
     if (!activeHostId) return;
     let cancelled = false;
+    const controller = new AbortController();
 
-    fetch(`/api/hosts/${encodeURIComponent(activeHostId)}/proxy`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ action: 'files.list', payload: { path: '', recursive: false } }),
+    callHostProxy({
+      hostId: activeHostId,
+      token,
+      action: 'files.list',
+      payload: { path: '', recursive: false },
+      signal: controller.signal,
     })
-      .then((res) => res.json())
       .then((res) => {
         if (cancelled) return;
         if (!res.ok) {
@@ -262,6 +249,7 @@ export default function FilesDeployPanel({
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [activeHostId, token]);
 

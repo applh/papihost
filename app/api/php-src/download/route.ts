@@ -1,7 +1,11 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import {
+  jsonError,
+  parseValidatedJson,
+  withAdminRoute,
+} from '@/lib/server/apiMiddleware';
 import { buildPhpSrcZip } from '@/lib/server/phpSrc';
-import { requireAdminSession } from '@/lib/server/security';
 
 export const runtime = 'nodejs';
 
@@ -54,19 +58,15 @@ const DownloadConfigSchema = z
   })
   .optional();
 
-export async function POST(req: NextRequest) {
-  if (!requireAdminSession(req)) {
-    return NextResponse.json({ ok: false, error: 'Authentication required.' }, { status: 401 });
-  }
+export const POST = withAdminRoute(async (req) => {
+  const parsed = await parseValidatedJson(req, DownloadConfigSchema, {
+    allowEmpty: true,
+    invalidJsonMessage: 'Invalid archive configuration.',
+    fallbackValidationMessage: 'Invalid archive configuration.',
+  });
+  if (!parsed.ok) return parsed.response;
 
   try {
-    const raw = await req.text();
-    const json = raw ? JSON.parse(raw) : undefined;
-    const parsed = DownloadConfigSchema.safeParse(json);
-    if (!parsed.success) {
-      return NextResponse.json({ ok: false, error: 'Invalid archive configuration.' }, { status: 400 });
-    }
-
     const zipBuffer = await buildPhpSrcZip(parsed.data);
     return new NextResponse(new Uint8Array(zipBuffer), {
       status: 200,
@@ -77,6 +77,6 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch {
-    return NextResponse.json({ ok: false, error: 'Failed to generate php-src zip archive.' }, { status: 500 });
+    return jsonError('Failed to generate php-src zip archive.', 500);
   }
-}
+});
