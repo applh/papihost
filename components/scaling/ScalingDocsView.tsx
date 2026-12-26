@@ -35,9 +35,14 @@ import {
   type ScaleTierId,
   type UseCaseCategory,
 } from '@/lib/scalingUseCases';
+import {
+  ALL_AGILE_STEPS,
+  getAgileStepForPlugin,
+} from '@/lib/agileImplementationPlan';
+import AgilePlanSection from './AgilePlanSection';
 import type { NavSection } from '@/components/papihost/types';
 
-type ActiveViewTab = 'tiers' | 'audit' | 'plugins' | 'runtime';
+type ActiveViewTab = 'tiers' | 'audit' | 'plugins' | 'runtime' | 'plan';
 
 interface ScalingDocsViewProps {
   embedded?: boolean;
@@ -81,6 +86,7 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
   // Missing plugin inspector state
   const [selectedPluginSlug, setSelectedPluginSlug] = useState<string>(MISSING_PLUGINS[0].slug);
   const [pluginTierFilter, setPluginTierFilter] = useState<ScaleTierId | 'all'>('all');
+  const [highlightedStepId, setHighlightedStepId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const tierReadinessList = useMemo(() => computeAllTierReadiness(), []);
@@ -161,6 +167,11 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
     setAuditCategory('all');
     setAuditQuery('');
     setActiveTab('audit');
+  }
+
+  function handleJumpToAgileStep(stepId: string) {
+    setHighlightedStepId(stepId);
+    setActiveTab('plan');
   }
 
   async function handleCopyText(key: string, value: string) {
@@ -278,6 +289,7 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
               { id: 'audit', label: `Codebase Audit (${SCALING_USE_CASES.length})` },
               { id: 'plugins', label: `Missing Plugins (${MISSING_PLUGINS.length})` },
               { id: 'runtime', label: `Core PHP Gaps (${CORE_RUNTIME_GAPS.length})` },
+              { id: 'plan', label: `Agile Plan (${ALL_AGILE_STEPS.length})` },
             ] as const
           ).map((tab) => {
             const active = activeTab === tab.id;
@@ -301,7 +313,7 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
         </div>
 
         <div className="text-xs text-slate-500 font-mono tabular-nums">
-          Docs: docs/scaling-use-cases/README.md · PLUGIN_BLUEPRINTS.md
+          Docs: docs/scaling-use-cases/README.md · PLUGIN_BLUEPRINTS.md · AGILE_IMPLEMENTATION_PLAN.md
         </div>
       </div>
 
@@ -955,6 +967,24 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
                     {activePlugin.name}
                   </h2>
                   <p className="text-sm text-slate-600 leading-relaxed">{activePlugin.summary}</p>
+                  {(() => {
+                    const scheduledStep = getAgileStepForPlugin(activePlugin.slug);
+                    if (!scheduledStep) return null;
+                    return (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleJumpToAgileStep(scheduledStep.id)}
+                          className="text-xs font-mono font-medium text-blue-700 hover:text-blue-800 hover:underline underline-offset-4 inline-flex items-center gap-1"
+                        >
+                          <span>
+                            Scheduled in Agile Step {scheduledStep.id} ({scheduledStep.turnBudget}) — View AI Studio Prompt
+                          </span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -1280,6 +1310,15 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
           </section>
         </div>
       )}
+
+      {/* TAB 5: AGILE IMPLEMENTATION PLAN (OPTIMIZED FOR GOOGLE AI STUDIO) */}
+      {activeTab === 'plan' && (
+        <AgilePlanSection
+          key={highlightedStepId ?? 'default'}
+          onInspectPlugin={handleInspectPlugin}
+          highlightedStepId={highlightedStepId}
+        />
+      )}
     </div>
   );
 
@@ -1338,6 +1377,15 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
               }`}
             >
               Core PHP Gaps
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('plan')}
+              className={`hover:text-slate-950 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'plan' ? 'text-slate-950 underline underline-offset-4' : ''
+              }`}
+            >
+              Agile Plan
             </button>
           </nav>
 

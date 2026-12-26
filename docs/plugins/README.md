@@ -170,3 +170,5 @@ php php-src/tests/plugins_test.php
 - [`BEST_PRACTICES.md`](./BEST_PRACTICES.md) — Security hardening, rollout strategy, and PHP 8.1+ plugin authoring guide.
 - [`../scaling-use-cases/README.md`](../scaling-use-cases/README.md) — Website & WebApp scaling use cases (1 -> 10 -> 100 -> 1,000+ pages) and current project gap review.
 - [`../scaling-use-cases/PLUGIN_BLUEPRINTS.md`](../scaling-use-cases/PLUGIN_BLUEPRINTS.md) — Validated Manifest v1.0 specifications for the 11 missing plugins and 6 core runtime upgrades.
+- [`../scaling-use-cases/AGILE_IMPLEMENTATION_PLAN.md`](../scaling-use-cases/AGILE_IMPLEMENTATION_PLAN.md) — 5-sprint, 15-step agile roadmap and copy-ready Google AI Studio prompts.
+

@@ -112,3 +112,6 @@ At **100 pages** and **1,000+ pages**, architectural inflection points emerge ar
 | **P2** | `forms-attachments-captcha` | 10, 100, 1,000+ | `form.before_submit` veto hook |
 
 See [`PLUGIN_BLUEPRINTS.md`](./PLUGIN_BLUEPRINTS.md) for full Manifest v1.0 JSON schemas, routes, MCP tool contracts, storage layouts, security controls, and core `php-src` runtime hook specifications for every missing plugin.
+
+See [`AGILE_IMPLEMENTATION_PLAN.md`](./AGILE_IMPLEMENTATION_PLAN.md) for the **5-sprint, 15-step agile execution plan optimized for Google AI Studio** (with copy-paste single-turn prompts, dependencies, and Definition of Done checklists).
+
