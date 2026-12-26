@@ -12,6 +12,7 @@ use PapiHost\Domains\ReverseProxyHandler;
 use PapiHost\FileManager;
 use PapiHost\Forms\FormManager;
 use PapiHost\MailService;
+use PapiHost\MariaDbManager;
 use PapiHost\MemberManager;
 use PapiHost\Plugins\PluginManager;
 use PapiHost\Plugins\PluginRuntime;
@@ -35,6 +36,7 @@ final class ServiceContainer
     private ?FileManager $files = null;
     private ?Deployer $deployer = null;
     private ?DatabaseManager $database = null;
+    private ?MariaDbManager $mariadb = null;
     private ?SystemInspector $system = null;
     private ?MailService $mail = null;
     private ?CacheConfig $cacheConfig = null;
@@ -82,6 +84,11 @@ final class ServiceContainer
     public function database(): DatabaseManager
     {
         return $this->database ??= new DatabaseManager($this->config);
+    }
+
+    public function mariadb(): MariaDbManager
+    {
+        return $this->mariadb ??= new MariaDbManager($this->security, $this->config);
     }
 
     public function system(): SystemInspector

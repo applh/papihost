@@ -169,6 +169,47 @@ final class Application
                 (int) ($body['max_rows'] ?? 100)
             ),
 
+            // --- MariaDB Multi-Database Registry & Site/Workspace Access Governance ---
+            'db.mariadb.capabilities' => $services->mariadb()->getCapabilities(),
+
+            'db.mariadb.list' => $services->mariadb()->listDatabases(),
+
+            'db.mariadb.upsert' => $services->mariadb()->upsertDatabase($body),
+
+            'db.mariadb.delete' => $services->mariadb()->deleteDatabase(
+                (string) ($body['alias'] ?? '')
+            ),
+
+            'db.mariadb.test' => $services->mariadb()->testConnection(
+                (string) ($body['alias'] ?? $_GET['alias'] ?? '')
+            ),
+
+            'db.mariadb.grants.list' => $services->mariadb()->listGrants(
+                isset($body['database_alias']) ? (string) $body['database_alias'] : (isset($_GET['database_alias']) ? (string) $_GET['database_alias'] : null),
+                isset($body['target_type']) ? (string) $body['target_type'] : (isset($_GET['target_type']) ? (string) $_GET['target_type'] : null),
+                isset($body['target_id']) ? (string) $body['target_id'] : (isset($_GET['target_id']) ? (string) $_GET['target_id'] : null)
+            ),
+
+            'db.mariadb.grants.set' => $services->mariadb()->setGrant($body),
+
+            'db.mariadb.grants.revoke' => $services->mariadb()->revokeGrant($body),
+
+            'db.mariadb.tables' => $services->mariadb()->listTables(
+                (string) ($body['alias'] ?? $_GET['alias'] ?? '')
+            ),
+
+            'db.mariadb.describe' => $services->mariadb()->describeTable(
+                (string) ($body['alias'] ?? $_GET['alias'] ?? ''),
+                (string) ($body['table'] ?? $_GET['table'] ?? '')
+            ),
+
+            'db.mariadb.query' => $services->mariadb()->executeQuery(
+                (string) ($body['alias'] ?? ''),
+                (string) ($body['sql'] ?? ''),
+                is_array($body['params'] ?? null) ? $body['params'] : [],
+                (int) ($body['max_rows'] ?? 100)
+            ),
+
             'logs.tail' => $services->system()->tailLogs(
                 (int) ($body['lines'] ?? $_GET['lines'] ?? 80),
                 (string) ($body['source'] ?? $_GET['source'] ?? 'php')
@@ -282,6 +323,23 @@ final class Application
                     (string) ($body['mode'] ?? 'tables'),
                     $body,
                     $quota
+                )
+            ),
+
+            'workspace.mariadb.list' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->mariadb()->listWorkspaceDatabases($memberId)
+            ),
+
+            'workspace.mariadb.query' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->mariadb()->executeWorkspaceQuery(
+                    $memberId,
+                    (string) ($body['alias'] ?? ''),
+                    (string) ($body['mode'] ?? 'tables'),
+                    $body
                 )
             ),
 

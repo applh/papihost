@@ -22,6 +22,7 @@ php-src/
 │   ├── FrontController.php    # Single HTTP router dispatching /, /mcp, /api/*, /_plugins/*, /robots.txt, /sitemap.xml
 │   ├── LandingPage.php        # Public landing page renderer & contact form handler
 │   ├── MailService.php        # Outbound PHP mail() & optional SMTP relay with guardrails
+│   ├── MariaDbManager.php     # Encrypted multi-database MariaDB registry + site/workspace grants
 │   ├── McpServer.php          # Native PHP Streamable HTTP MCP server (2025-03-26 / 2025-06-18)
 │   ├── MemberManager.php      # SQLite-backed member registry & quota management
 │   ├── Plugins/               # ZIP plugin engine (manifest validator, token scanner, SSRF fetch, SQLite store, runtime)
@@ -33,7 +34,7 @@ php-src/
 │   └── cron.php               # Scheduled CLI crontab runner
 ├── storage/                   # Confidential runtime state (outside public/)
 │   ├── .htaccess              # Defense-in-depth HTTP deny
-│   ├── data/                  # Nonces, rate limits, audit log, mail logs, members.sqlite & plugins.sqlite
+│   ├── data/                  # Nonces, rate limits, audit log, mail logs, members.sqlite, plugins.sqlite & mariadb.sqlite
 │   ├── backups/               # Pre-write and pre-deploy rollback snapshots
 │   ├── plugins/               # Versioned ZIP plugin installations & private staging (outside public/)
 │   └── workspaces/            # Per-member isolated SQLite databases & workspace.zip VFS
@@ -109,8 +110,13 @@ PapiHost includes a native ZIP-based PHP plugin engine extracted strictly outsid
 
 See [`../docs/plugins/README.md`](../docs/plugins/README.md), [`../docs/plugins/ARCHITECTURE.md`](../docs/plugins/ARCHITECTURE.md), [`../docs/plugins/PLUGIN_MANIFEST_V1.json`](../docs/plugins/PLUGIN_MANIFEST_V1.json), and [`../docs/plugins/BEST_PRACTICES.md`](../docs/plugins/BEST_PRACTICES.md) for full specifications and authoring guidance.
 
+## Multi-Database MariaDB Registry & Access Grants (`src/MariaDbManager.php`)
+
+PapiHost includes an encrypted multi-database MariaDB registry (`storage/data/mariadb.sqlite`, AES-256-GCM at rest) so shared-hosting operators can register multiple MariaDB databases once and grant scoped `read_only` or `read_write` access per domain (`PluginContext::getMariaDb()` with the `storage_mariadb` capability) and per member workspace (`papihost_workspace_mariadb_list` / `papihost_workspace_mariadb_query`).
+
+- **PHP Test Suite**: Run `php php-src/tests/mariadb_test.php` on PHP 8.1+ (`pdo_sqlite` + `openssl`).
+- **Full Documentation**: See [`../docs/mariadb/README.md`](../docs/mariadb/README.md) for provider setup (IONOS, cPanel, OVH, Hostinger, o2switch, Plesk), SQLite vs MariaDB guidance, security best practices, and 8 project blueprints.
+
 ## Cache Subsystem Documentation (IONOS Shared Hosting)
 
 For the planned two-tier caching layer (multi-domain public front-site cache + private workspace ZIP extraction cache), see [`../docs/php-cache/README.md`](../docs/php-cache/README.md).
-
-

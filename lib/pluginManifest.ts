@@ -18,6 +18,7 @@ export const ALLOWED_PLUGIN_CAPABILITIES = [
   'mcp_tools',
   'storage',
   'storage_sqlite',
+  'storage_mariadb',
   'domain_zip_manifest',
   'cache_purge_path',
   'mail_send',

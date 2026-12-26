@@ -62,6 +62,41 @@ return [
         'password' => '',
     ],
 
+    // Multi-database MariaDB registry & Site/Workspace access governance (outside public/)
+    // Passwords saved via the Admin UI are AES-256-GCM encrypted in storage/data/mariadb.sqlite.
+    // Static env-backed profiles & grants can also be declared here:
+    'mariadb' => [
+        'enabled' => true,
+        'sqlite_path' => $baseDir . '/storage/data/mariadb.sqlite',
+        'default_connect_timeout_sec' => 5,
+        'databases' => [
+            // 'shop_prod' => [
+            //     'label' => 'Production Storefront',
+            //     'host' => 'db5000000000.hosting-data.io',
+            //     'port' => 3306,
+            //     'socket' => '',
+            //     'database' => 'dbs12345678',
+            //     'username' => 'dbu1234567',
+            //     'password' => getenv('MARIADB_PASS_SHOP_PROD') ?: '',
+            //     'charset' => 'utf8mb4',
+            //     'tls_mode' => 'preferred',
+            //     'allow_writes' => true,
+            // ],
+        ],
+        'grants' => [
+            // [
+            //     'database_alias' => 'shop_prod',
+            //     'target_type' => 'site', // 'site' or 'workspace'
+            //     'target_id' => 'shop.applh.com',
+            //     'permission' => 'read_write', // 'read_only' or 'read_write'
+            //     'allow_ddl' => false,
+            //     'table_prefix' => 'shop_',
+            //     'max_rows' => 200,
+            //     'enabled' => true,
+            // ],
+        ],
+    ],
+
     // Optional explicit PHP error log path (defaults to php.ini error_log if empty)
     'error_log_path' => '',
 

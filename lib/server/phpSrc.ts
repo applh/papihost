@@ -307,6 +307,13 @@ return [
         'username' => '',
         'password' => '',
     ],
+    'mariadb' => [
+        'enabled' => true,
+        'sqlite_path' => $baseDir . '/storage/data/mariadb.sqlite',
+        'default_connect_timeout_sec' => 5,
+        'databases' => [],
+        'grants' => [],
+    ],
     'error_log_path' => '',
     'cron_jobs' => [],
     'contact' => [

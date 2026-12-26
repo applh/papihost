@@ -118,3 +118,14 @@ See [`PLUGIN_BLUEPRINTS.md`](./PLUGIN_BLUEPRINTS.md) for full Manifest v1.0 JSON
 
 See [`AGILE_IMPLEMENTATION_PLAN.md`](./AGILE_IMPLEMENTATION_PLAN.md) for the **5-sprint, 15-step agile execution plan optimized for Google AI Studio** (with copy-paste single-turn prompts, dependencies, and Definition of Done checklists).
 
+---
+
+## 5. Scaling Concurrent Writes & Cross-Site Data with Shared-Hosting MariaDB
+
+While isolated per-domain **SQLite** handles 1–100 page sites and read-heavy 1,000+ page catalogs cleanly, three production patterns benefit from **shared-hosting MariaDB (InnoDB)** managed via PapiHost's encrypted MariaDB Registry:
+
+1. **High-Concurrency Transactional Writes**: E-commerce checkouts (`SELECT ... FOR UPDATE`), live event/seat booking, LMS cohort quizzes, and community voting where simultaneous writers would contend on SQLite's single-writer file lock.
+2. **Cross-Site Shared Catalogs & Lead Warehouses**: One central MariaDB database written by a studio/admin site (`read_write`) and read by multiple regional brand sites or analyst workspaces (`read_only`), without duplicating SQLite files across domains.
+3. **1,000+ Page Dynamic Directories with Zero Inode Cost**: Back dynamic PHP routes with indexed MariaDB tables + InnoDB `FULLTEXT` search while keeping Apache Tier-1 `PublicPageCache` enabled for hot pages.
+
+Manage credentials and site/workspace grants in **Console -> Database & Logs -> MariaDB Databases** and see [`../mariadb/README.md`](../mariadb/README.md) for provider presets, security guardrails, `storage_mariadb` plugin integration, and 8 ready-to-use project blueprints.

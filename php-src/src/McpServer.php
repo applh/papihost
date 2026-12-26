@@ -72,6 +72,10 @@ final class McpServer
         'plugins.rollback',
         'plugins.uninstall',
         'plugins.scope.set',
+        'db.mariadb.upsert',
+        'db.mariadb.delete',
+        'db.mariadb.grants.set',
+        'db.mariadb.grants.revoke',
     ];
 
     /** @var string[] */
@@ -118,6 +122,17 @@ final class McpServer
         'papihost_plugins_set_domain_scope',
         'papihost_plugins_registry_list',
         'papihost_plugins_check_updates',
+        'papihost_mariadb_capabilities',
+        'papihost_mariadb_list',
+        'papihost_mariadb_upsert',
+        'papihost_mariadb_delete',
+        'papihost_mariadb_test',
+        'papihost_mariadb_grants_list',
+        'papihost_mariadb_grants_set',
+        'papihost_mariadb_grants_revoke',
+        'papihost_mariadb_tables',
+        'papihost_mariadb_describe',
+        'papihost_mariadb_query',
     ];
 
     /** @var string[] */
@@ -129,6 +144,8 @@ final class McpServer
         'papihost_workspace_db_create',
         'papihost_workspace_db_drop',
         'papihost_workspace_db_query',
+        'papihost_workspace_mariadb_list',
+        'papihost_workspace_mariadb_query',
         'papihost_workspace_vfs_list',
         'papihost_workspace_vfs_read',
         'papihost_workspace_vfs_write',
@@ -1049,6 +1066,40 @@ final class McpServer
                     'max_rows' => (int) ($args['max_rows'] ?? 100),
                 ],
             ],
+            'papihost_mariadb_capabilities' => ['action' => 'db.mariadb.capabilities', 'payload' => []],
+            'papihost_mariadb_list' => ['action' => 'db.mariadb.list', 'payload' => []],
+            'papihost_mariadb_upsert' => ['action' => 'db.mariadb.upsert', 'payload' => $args],
+            'papihost_mariadb_delete' => [
+                'action' => 'db.mariadb.delete',
+                'payload' => ['alias' => (string) ($args['alias'] ?? '')],
+            ],
+            'papihost_mariadb_test' => [
+                'action' => 'db.mariadb.test',
+                'payload' => ['alias' => (string) ($args['alias'] ?? '')],
+            ],
+            'papihost_mariadb_grants_list' => ['action' => 'db.mariadb.grants.list', 'payload' => $args],
+            'papihost_mariadb_grants_set' => ['action' => 'db.mariadb.grants.set', 'payload' => $args],
+            'papihost_mariadb_grants_revoke' => ['action' => 'db.mariadb.grants.revoke', 'payload' => $args],
+            'papihost_mariadb_tables' => [
+                'action' => 'db.mariadb.tables',
+                'payload' => ['alias' => (string) ($args['alias'] ?? '')],
+            ],
+            'papihost_mariadb_describe' => [
+                'action' => 'db.mariadb.describe',
+                'payload' => [
+                    'alias' => (string) ($args['alias'] ?? ''),
+                    'table' => (string) ($args['table'] ?? ''),
+                ],
+            ],
+            'papihost_mariadb_query' => [
+                'action' => 'db.mariadb.query',
+                'payload' => [
+                    'alias' => (string) ($args['alias'] ?? ''),
+                    'sql' => (string) ($args['sql'] ?? ''),
+                    'params' => is_array($args['params'] ?? null) ? $args['params'] : [],
+                    'max_rows' => (int) ($args['max_rows'] ?? 100),
+                ],
+            ],
             'papihost_tail_logs' => [
                 'action' => 'logs.tail',
                 'payload' => [
@@ -1106,6 +1157,8 @@ final class McpServer
             'papihost_workspace_db_create' => ['action' => 'workspace.db.create', 'payload' => $args],
             'papihost_workspace_db_drop' => ['action' => 'workspace.db.drop', 'payload' => $args],
             'papihost_workspace_db_query' => ['action' => 'workspace.db.query', 'payload' => $args],
+            'papihost_workspace_mariadb_list' => ['action' => 'workspace.mariadb.list', 'payload' => $args],
+            'papihost_workspace_mariadb_query' => ['action' => 'workspace.mariadb.query', 'payload' => $args],
             'papihost_workspace_vfs_list' => ['action' => 'workspace.vfs.list', 'payload' => $args],
             'papihost_workspace_vfs_read' => ['action' => 'workspace.vfs.read', 'payload' => $args],
             'papihost_workspace_vfs_write' => ['action' => 'workspace.vfs.write', 'payload' => $args],
@@ -1446,6 +1499,60 @@ final class McpServer
                 'params' => ['type' => 'array', 'description' => 'Bound parameter values.'],
                 'max_rows' => ['type' => 'integer', 'description' => 'Maximum rows returned (default 100).'],
             ], ['sql']),
+            $this->toolDef('papihost_mariadb_capabilities', '[root_admin only] Inspect pdo_mysql, OpenSSL encryption readiness, and MariaDB registry paths on this PHP host.'),
+            $this->toolDef('papihost_mariadb_list', '[root_admin only] List registered shared-hosting MariaDB database profiles (passwords masked).'),
+            $this->toolDef('papihost_mariadb_upsert', '[root_admin only] Register or update an encrypted MariaDB database credential profile.', [
+                'alias' => ['type' => 'string'],
+                'label' => ['type' => 'string'],
+                'host' => ['type' => 'string'],
+                'port' => ['type' => 'integer'],
+                'database' => ['type' => 'string'],
+                'username' => ['type' => 'string'],
+                'password' => ['type' => 'string'],
+                'charset' => ['type' => 'string', 'enum' => ['utf8mb4', 'utf8mb3', 'latin1']],
+                'tls_mode' => ['type' => 'string', 'enum' => ['disabled', 'preferred', 'required']],
+                'allow_writes' => ['type' => 'boolean'],
+            ], ['alias', 'database', 'username']),
+            $this->toolDef('papihost_mariadb_delete', '[root_admin only] Delete a stored MariaDB database profile and its grants.', [
+                'alias' => ['type' => 'string'],
+            ], ['alias']),
+            $this->toolDef('papihost_mariadb_test', '[root_admin only] Test live PDO connectivity and report server version for a MariaDB alias.', [
+                'alias' => ['type' => 'string'],
+            ], ['alias']),
+            $this->toolDef('papihost_mariadb_grants_list', '[root_admin only] List MariaDB access grants assigned to sites or member workspaces.', [
+                'database_alias' => ['type' => 'string'],
+                'target_type' => ['type' => 'string', 'enum' => ['site', 'workspace']],
+                'target_id' => ['type' => 'string'],
+            ]),
+            $this->toolDef('papihost_mariadb_grants_set', '[root_admin only] Grant or update a site or member workspace access to a MariaDB alias.', [
+                'database_alias' => ['type' => 'string'],
+                'target_type' => ['type' => 'string', 'enum' => ['site', 'workspace']],
+                'target_id' => ['type' => 'string'],
+                'permission' => ['type' => 'string', 'enum' => ['read_only', 'read_write']],
+                'allow_ddl' => ['type' => 'boolean'],
+                'table_prefix' => ['type' => 'string'],
+                'max_rows' => ['type' => 'integer'],
+                'enabled' => ['type' => 'boolean'],
+            ], ['database_alias', 'target_type', 'target_id']),
+            $this->toolDef('papihost_mariadb_grants_revoke', '[root_admin only] Revoke a site or workspace MariaDB access grant.', [
+                'grant_id' => ['type' => 'string'],
+                'database_alias' => ['type' => 'string'],
+                'target_type' => ['type' => 'string', 'enum' => ['site', 'workspace']],
+                'target_id' => ['type' => 'string'],
+            ]),
+            $this->toolDef('papihost_mariadb_tables', '[root_admin only] List tables inside a registered MariaDB database alias.', [
+                'alias' => ['type' => 'string'],
+            ], ['alias']),
+            $this->toolDef('papihost_mariadb_describe', '[root_admin only] Describe columns of a table inside a registered MariaDB alias.', [
+                'alias' => ['type' => 'string'],
+                'table' => ['type' => 'string'],
+            ], ['alias', 'table']),
+            $this->toolDef('papihost_mariadb_query', '[root_admin only] Run a parameterized SQL query against a registered MariaDB alias.', [
+                'alias' => ['type' => 'string'],
+                'sql' => ['type' => 'string'],
+                'params' => ['type' => 'array'],
+                'max_rows' => ['type' => 'integer'],
+            ], ['alias', 'sql']),
             $this->toolDef('papihost_tail_logs', 'Read recent PHP error log or PapiHost audit log lines.', [
                 'lines' => ['type' => 'integer', 'description' => 'Number of lines to tail (default 80).'],
                 'source' => ['type' => 'string', 'enum' => ['php', 'audit']],
@@ -1547,6 +1654,18 @@ final class McpServer
                 'params' => ['type' => 'array'],
                 'max_rows' => ['type' => 'integer'],
             ], ['member_id']),
+            $this->toolDef('papihost_workspace_mariadb_list', 'List MariaDB databases granted to a member workspace.', [
+                'member_id' => ['type' => 'string'],
+            ], ['member_id']),
+            $this->toolDef('papihost_workspace_mariadb_query', 'List tables, describe schema, or run a grant-scoped parameterized SQL query against a MariaDB database assigned to a member workspace.', [
+                'member_id' => ['type' => 'string'],
+                'alias' => ['type' => 'string'],
+                'mode' => ['type' => 'string', 'enum' => ['tables', 'describe', 'query']],
+                'table' => ['type' => 'string'],
+                'sql' => ['type' => 'string'],
+                'params' => ['type' => 'array'],
+                'max_rows' => ['type' => 'integer'],
+            ], ['member_id', 'alias']),
             $this->toolDef('papihost_workspace_vfs_list', 'List files stored inside a member ZIP virtual filesystem.', [
                 'member_id' => ['type' => 'string'],
                 'prefix' => ['type' => 'string'],

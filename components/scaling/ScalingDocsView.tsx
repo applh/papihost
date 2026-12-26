@@ -41,9 +41,10 @@ import {
   getAgileStepForPlugin,
 } from '@/lib/agileImplementationPlan';
 import AgilePlanSection from './AgilePlanSection';
+import MariaDbGuideTab from '@/components/papihost/mariadb/MariaDbGuideTab';
 import type { NavSection } from '@/components/papihost/types';
 
-type ActiveViewTab = 'tiers' | 'audit' | 'plugins' | 'runtime' | 'plan';
+type ActiveViewTab = 'tiers' | 'audit' | 'plugins' | 'runtime' | 'plan' | 'mariadb';
 
 interface ScalingDocsViewProps {
   embedded?: boolean;
@@ -309,6 +310,7 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
               { id: 'plugins', label: `Plugin Blueprints (${MISSING_PLUGINS.length})` },
               { id: 'runtime', label: `Core PHP Runtime (${CORE_RUNTIME_GAPS.length})` },
               { id: 'plan', label: `Agile Plan (${ALL_AGILE_STEPS.length})` },
+              { id: 'mariadb', label: 'MariaDB Guide' },
             ] as const
           ).map((tab) => {
             const active = activeTab === tab.id;
@@ -1360,6 +1362,15 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
           highlightedStepId={highlightedStepId}
         />
       )}
+
+      {/* TAB 6: SHARED-HOSTING MARIADB ARCHITECTURE, BEST PRACTICES & USE CASES */}
+      {activeTab === 'mariadb' && (
+        <MariaDbGuideTab
+          onOpenConsoleDatabase={
+            embedded && onNavigate ? () => onNavigate('database') : undefined
+          }
+        />
+      )}
     </div>
   );
 
@@ -1427,6 +1438,15 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
               }`}
             >
               Agile Plan
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('mariadb')}
+              className={`hover:text-slate-950 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'mariadb' ? 'text-slate-950 underline underline-offset-4' : ''
+              }`}
+            >
+              MariaDB Guide
             </button>
           </nav>
 

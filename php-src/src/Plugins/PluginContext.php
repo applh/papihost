@@ -9,6 +9,8 @@ use PapiHost\Cache\SafePath;
 use PapiHost\Domains\DomainRegistry;
 use PapiHost\Domains\ProxySecurityGuard;
 use PapiHost\MailService;
+use PapiHost\MariaDbManager;
+use PapiHost\Security;
 
 /**
  * Capability-scoped runtime context passed into each plugin's entry callable.
@@ -33,6 +35,8 @@ final class PluginContext
     /** @var array<string, mixed> */
     private readonly array $config;
     private ?\PDO $sqliteConn = null;
+    /** @var array<string, \PDO> */
+    private array $mariaDbConns = [];
 
     /** @var array<string, array<int, callable>> */
     private array $hooks = [];
@@ -292,6 +296,48 @@ final class PluginContext
         $pdo->exec('PRAGMA busy_timeout = 5000;');
 
         $this->sqliteConn = $pdo;
+        return $pdo;
+    }
+
+    /**
+     * Returns the active MariaDB access grant metadata (table_prefix, permission, allow_ddl)
+     * authorized for the current managed site domain, or null if not granted.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getMariaDbGrant(?string $alias = null): ?array
+    {
+        if (!$this->hasCapability('storage_mariadb')) {
+            throw new \RuntimeException(sprintf("Plugin '%s' must declare 'storage_mariadb' capability.", $this->slug));
+        }
+        if ($this->currentDomain === null || $this->currentDomain === '') {
+            return null;
+        }
+        $manager = new MariaDbManager(new Security($this->config), $this->config);
+        return $manager->resolveActiveGrant('site', $this->currentDomain, $alias);
+    }
+
+    /**
+     * Opens a site-scoped MariaDB PDO connection authorized via PapiHost's MariaDB grant registry.
+     * Raw database credentials are never exposed to the plugin.
+     */
+    public function getMariaDb(?string $alias = null): \PDO
+    {
+        if (!$this->hasCapability('storage_mariadb')) {
+            throw new \RuntimeException(sprintf("Plugin '%s' must declare 'storage_mariadb' capability to open a MariaDB connection.", $this->slug));
+        }
+        if ($this->currentDomain === null || $this->currentDomain === '') {
+            throw new \RuntimeException('MariaDB site connections require an active managed domain context.');
+        }
+
+        $cacheKey = $this->currentDomain . ':' . strtolower(trim((string) ($alias ?? 'default')));
+        if (isset($this->mariaDbConns[$cacheKey])) {
+            return $this->mariaDbConns[$cacheKey];
+        }
+
+        $manager = new MariaDbManager(new Security($this->config), $this->config);
+        $pdo = $manager->openPdoForSite($this->currentDomain, $alias);
+        $this->mariaDbConns[$cacheKey] = $pdo;
         return $pdo;
     }
 

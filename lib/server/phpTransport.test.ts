@@ -45,8 +45,8 @@ const SIGNED_API_ONLY_ACTIONS = new Set([
   'plugins.mcp.call',
 ]);
 
-test('ACTION_TO_PHP_MCP_TOOL maps all 88 regular actions (including 25 domains/forms + 19 plugins) and excludes signed-API-only actions', () => {
-  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 88);
+test('ACTION_TO_PHP_MCP_TOOL maps all 101 regular actions (including 25 domains/forms, 19 plugins, and 13 MariaDB) and excludes signed-API-only actions', () => {
+  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 101);
   assert.equal(getPhpMcpToolName('health'), 'papihost_host_health');
   assert.equal(getPhpMcpToolName('files.list'), 'papihost_list_files');
   assert.equal(getPhpMcpToolName('workspace.vfs.import'), 'papihost_workspace_vfs_import');
