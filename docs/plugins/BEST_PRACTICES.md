@@ -84,3 +84,26 @@ return static function (PluginContext $ctx): void {
     });
 };
 ```
+
+---
+
+## 3. Site App (`plugin_site`) Best Practices
+
+Deploying a plugin ZIP directly to a domain combines static hosting speed with PHP APIs and SQLite state. Follow these rules to keep Site Apps fast, isolated, and safe to upgrade on shared hosting:
+
+### Enforce Strict Static/PHP Separation
+- Place all static assets (`index.html`, CSS, JS, images, fonts) inside a dedicated subfolder declared in `site.docroot` (for example `"site"` or `"site/dist"`).
+- Keep `plugin.json`, `plugin.php` (`entry`), and any helper PHP classes strictly **outside** `site.docroot`. PapiHost rejects archives that contain `.php`, `.phtml`, `.phar`, `.htaccess`, `.env`, or hidden dotfiles inside `site.docroot` (except declarative `.papihost/forms/<id>.json` files).
+- Never rely on standard `zip_site` mode to run PHP—`zip_site` is permanently static-only.
+
+### Keep Tier-1 Apache Caching Coherent
+- Leave `site.cache_html` set to `false` unless your HTML shell is 100% static and identical for every visitor.
+- Put fingerprinted static bundles under `/assets/*` (listed in `site.cacheable_paths`) so Apache serves them at `0 ms` PHP overhead.
+- Never attempt to cache authenticated or mutating API responses—PapiHost automatically forces `Cache-Control: no-store` on `site.mount_prefix` (`/api/*`) and dynamic `front_site.not_found` fallback responses.
+- Choose a clean `mount_prefix` (default `/api`) that never collides with reserved platform prefixes (`/_forms`, `/_plugins`, `/mcp`, `/workspace`, `/forms-builder`).
+
+### Isolate State Per Domain & Write Idempotent Migrations
+- Keep `site.isolated_storage` set to `"per_domain"` (default) so each bound domain receives its own `storage/domains/<host>/data/<slug>.sqlite` database and `__dom:<host>:*` KV namespace. Use `"shared"` only when intentionally sharing a single dataset across multiple domains.
+- Handle schema creation and additive `ALTER TABLE` upgrades idempotently inside `plugin.installed` and `plugin.upgraded` hooks (or on first connection). PapiHost automatically writes up to 2 `.sqlite.bak.<timestamp>` snapshots before `plugin.upgraded` fires.
+- Pin SemVer versions on staging domains first (`domains.plugin_site.bind` with `plugin_version: "2.0.0"`), verify `/api/*` health and UI behavior, and use `domains.plugin_site.rollback` for instant atomic recovery if an upgrade misbehaves.
+- Decide explicitly whether `safe_mode_static_fallback` should be `false` (strict `503` when `safe_mode` or circuit breaker trips—recommended for interactive apps) or `true` (serve static shell while `/api/*` returns `503`—useful for mostly-static marketing sites with small API widgets).

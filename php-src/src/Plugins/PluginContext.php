@@ -29,6 +29,7 @@ final class PluginContext
     private readonly array $capabilities;
     private readonly PluginStore $store;
     private ?string $currentDomain = null;
+    private readonly bool $isolatedStorage;
     /** @var array<string, mixed> */
     private readonly array $config;
     private ?\PDO $sqliteConn = null;
@@ -52,7 +53,8 @@ final class PluginContext
         array $settings,
         PluginStore $store,
         ?string $currentDomain = null,
-        array $config = []
+        array $config = [],
+        ?bool $isolatedStorage = null
     ) {
         $this->slug = $slug;
         $this->version = $version;
@@ -61,8 +63,16 @@ final class PluginContext
         $caps = is_array($manifest['capabilities'] ?? null) ? $manifest['capabilities'] : [];
         $this->capabilities = array_values(array_map(static fn($c): string => (string) $c, $caps));
         $this->store = $store;
-        $this->currentDomain = $currentDomain;
+        $this->currentDomain = $currentDomain !== null && trim($currentDomain) !== ''
+            ? PluginStore::normalizeDomain($currentDomain)
+            : null;
         $this->config = $config;
+        if ($isolatedStorage !== null) {
+            $this->isolatedStorage = $isolatedStorage;
+        } else {
+            $siteCfg = is_array($manifest['site'] ?? null) ? $manifest['site'] : null;
+            $this->isolatedStorage = $siteCfg !== null && (($siteCfg['isolated_storage'] ?? 'per_domain') !== 'shared');
+        }
     }
 
     /**
@@ -70,7 +80,7 @@ final class PluginContext
      *
      * @param array<string, mixed> $mergedSettings
      */
-    public function forDomain(?string $domain, array $mergedSettings): self
+    public function forDomain(?string $domain, array $mergedSettings, ?bool $isolatedStorage = null): self
     {
         return new self(
             $this->slug,
@@ -79,13 +89,19 @@ final class PluginContext
             $mergedSettings,
             $this->store,
             $domain,
-            $this->config
+            $this->config,
+            $isolatedStorage ?? $this->isolatedStorage
         );
     }
 
     public function currentDomain(): ?string
     {
         return $this->currentDomain;
+    }
+
+    public function isPerDomainIsolated(): bool
+    {
+        return $this->currentDomain !== null && $this->currentDomain !== '' && $this->isolatedStorage;
     }
 
     public function slug(): string
@@ -187,20 +203,20 @@ final class PluginContext
     public function kvGet(string $key, mixed $default = null): mixed
     {
         $this->assertStorageCapability();
-        $val = $this->store->kvGet($this->slug, $key);
+        $val = $this->store->kvGet($this->slug, $this->scopeKvKey($key));
         return $val === null ? $default : $val;
     }
 
     public function kvSet(string $key, mixed $value): void
     {
         $this->assertStorageCapability();
-        $this->store->kvSet($this->slug, $key, $value);
+        $this->store->kvSet($this->slug, $this->scopeKvKey($key), $value);
     }
 
     public function kvDelete(string $key): void
     {
         $this->assertStorageCapability();
-        $this->store->kvDelete($this->slug, $key);
+        $this->store->kvDelete($this->slug, $this->scopeKvKey($key));
     }
 
     /**
@@ -209,11 +225,26 @@ final class PluginContext
     public function kvList(string $prefix = ''): array
     {
         $this->assertStorageCapability();
-        return $this->store->kvList($this->slug, $prefix);
+        if (!$this->isPerDomainIsolated()) {
+            return $this->store->kvList($this->slug, $prefix);
+        }
+        $domainPrefix = '__dom:' . $this->currentDomain . ':';
+        $raw = $this->store->kvList($this->slug, $domainPrefix . $prefix);
+        $stripped = [];
+        $prefixLen = strlen($domainPrefix);
+        foreach ($raw as $k => $v) {
+            if (str_starts_with($k, $domainPrefix)) {
+                $stripped[substr($k, $prefixLen)] = $v;
+            }
+        }
+        return $stripped;
     }
 
     /**
-     * Opens a sandboxed per-plugin SQLite PDO database (`storage/plugins/data/<slug>.sqlite`).
+     * Opens a sandboxed SQLite PDO database:
+     *  - Per-domain isolated (`storage/domains/<host>/data/<slug>.sqlite`) when running on a
+     *    `plugin_site` domain with `isolated_storage = per_domain`.
+     *  - Shared per-plugin (`storage/plugins/data/<slug>.sqlite`) otherwise.
      * Configured with IONOS-safe `PRAGMA journal_mode = DELETE`, foreign keys, and busy_timeout.
      */
     public function getSqlite(): \PDO
@@ -228,10 +259,15 @@ final class PluginContext
             throw new \RuntimeException('Invalid plugin slug for SQLite storage.');
         }
 
-        $storageRoot = defined('PAPIHOST_STORAGE_DIR')
-            ? rtrim((string) PAPIHOST_STORAGE_DIR, '/\\')
-            : dirname(__DIR__, 2) . '/storage';
-        $dataDir = $storageRoot . '/plugins/data';
+        $storageRoot = self::resolveStorageRoot($this->config);
+        if ($this->isPerDomainIsolated() && $this->currentDomain !== null) {
+            $safeHost = SafePath::sanitizeHost($this->currentDomain);
+            $domainsRoot = rtrim((string) ($this->config['domains_manager']['storage_dir'] ?? ($storageRoot . '/domains')), '/\\');
+            $dataDir = $domainsRoot . DIRECTORY_SEPARATOR . $safeHost . DIRECTORY_SEPARATOR . 'data';
+        } else {
+            $dataDir = $storageRoot . DIRECTORY_SEPARATOR . 'plugins' . DIRECTORY_SEPARATOR . 'data';
+        }
+
         if (!is_dir($dataDir)) {
             @mkdir($dataDir, 0750, true);
         }
@@ -260,6 +296,92 @@ final class PluginContext
     }
 
     /**
+     * Creates a lightweight pre-upgrade SQLite snapshot (`<slug>.sqlite.bak.<timestamp>`) for
+     * a domain's isolated Site App database, retaining at most `$keep` recent snapshots.
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function snapshotDomainSqlite(array $config, string $host, string $slug, int $keep = 2): ?string
+    {
+        if (preg_match(PluginManifestValidator::SLUG_REGEX, $slug) !== 1) {
+            return null;
+        }
+        try {
+            $safeHost = SafePath::sanitizeHost($host);
+        } catch (\Throwable) {
+            return null;
+        }
+
+        $storageRoot = self::resolveStorageRoot($config);
+        $domainsRoot = rtrim((string) ($config['domains_manager']['storage_dir'] ?? ($storageRoot . '/domains')), '/\\');
+        $dataDir = $domainsRoot . DIRECTORY_SEPARATOR . $safeHost . DIRECTORY_SEPARATOR . 'data';
+        $realDataDir = realpath($dataDir);
+        if ($realDataDir === false || !is_dir($realDataDir)) {
+            return null;
+        }
+
+        $dbPath = $realDataDir . DIRECTORY_SEPARATOR . $slug . '.sqlite';
+        if (!is_file($dbPath) || is_link($dbPath)) {
+            return null;
+        }
+
+        $stamp = gmdate('YmdHis') . '_' . bin2hex(random_bytes(2));
+        $bakPath = $realDataDir . DIRECTORY_SEPARATOR . $slug . '.sqlite.bak.' . $stamp;
+        if (!@copy($dbPath, $bakPath)) {
+            return null;
+        }
+        @chmod($bakPath, 0640);
+
+        // Prune older snapshots beyond $keep
+        $prefix = $slug . '.sqlite.bak.';
+        $entries = @scandir($realDataDir);
+        if (is_array($entries)) {
+            $snaps = [];
+            foreach ($entries as $entry) {
+                if (str_starts_with($entry, $prefix)) {
+                    $full = $realDataDir . DIRECTORY_SEPARATOR . $entry;
+                    if (is_file($full) && !is_link($full)) {
+                        $snaps[$entry] = $full;
+                    }
+                }
+            }
+            krsort($snaps, SORT_STRING);
+            $idx = 0;
+            $limit = max(1, $keep);
+            foreach ($snaps as $full) {
+                $idx++;
+                if ($idx > $limit) {
+                    @unlink($full);
+                }
+            }
+        }
+
+        return $bakPath;
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     */
+    private static function resolveStorageRoot(array $config): string
+    {
+        if (is_string($config['storage']['root'] ?? null) && trim($config['storage']['root']) !== '') {
+            return rtrim(trim($config['storage']['root']), '/\\');
+        }
+        if (defined('PAPIHOST_STORAGE_DIR')) {
+            return rtrim((string) PAPIHOST_STORAGE_DIR, '/\\');
+        }
+        return dirname(__DIR__, 2) . '/storage';
+    }
+
+    private function scopeKvKey(string $key): string
+    {
+        if (!$this->isPerDomainIsolated()) {
+            return $key;
+        }
+        return '__dom:' . $this->currentDomain . ':' . $key;
+    }
+
+    /**
      * Returns read-only list of servable HTML route paths inside a managed domain's `site.zip`.
      *
      * @return string[]
@@ -281,7 +403,7 @@ final class PluginContext
         if ($mode === 'single_html') {
             return ['/'];
         }
-        if ($mode !== 'zip_site' || !class_exists(\ZipArchive::class)) {
+        if (($mode !== 'zip_site' && $mode !== 'plugin_site') || !class_exists(\ZipArchive::class)) {
             return ['/'];
         }
 
@@ -289,10 +411,10 @@ final class PluginContext
             ? SafePath::sanitizeHost((string) $domainConfig['primary_host'])
             : $safeHost;
 
-        $storageRoot = defined('PAPIHOST_STORAGE_DIR')
-            ? rtrim((string) PAPIHOST_STORAGE_DIR, '/\\')
-            : dirname(__DIR__, 2) . '/storage';
-        $zipFile = $storageRoot . '/domains/' . $primaryHost . '/site.zip';
+        $storageRoot = self::resolveStorageRoot($this->config);
+        $zipFile = ($mode === 'plugin_site' && is_string($domainConfig['zip_file'] ?? null) && trim($domainConfig['zip_file']) !== '')
+            ? trim((string) $domainConfig['zip_file'])
+            : ($storageRoot . '/domains/' . $primaryHost . '/site.zip');
         if (!is_file($zipFile) || is_link($zipFile)) {
             return [];
         }

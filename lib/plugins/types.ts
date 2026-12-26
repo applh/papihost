@@ -13,7 +13,8 @@ export type ExamplePluginCategory =
   | 'auth'
   | 'commerce'
   | 'performance'
-  | 'community';
+  | 'community'
+  | 'site-app';
 
 export interface ExamplePluginDefinition {
   id: string;

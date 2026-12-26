@@ -6,10 +6,14 @@ import {
   buildExamplePluginZip,
   getExamplePluginById,
 } from './examplePlugins';
-import { scanPhpPluginFiles, validatePluginManifest } from './pluginManifest';
+import {
+  scanPhpPluginFiles,
+  validatePluginManifest,
+  validateSiteAppArchiveFiles,
+} from './pluginManifest';
 
-test('all 15 built-in example plugins pass manifest v1.0 validation and PHP security scan with zero blocked findings', () => {
-  assert.equal(EXAMPLE_PLUGINS.length, 15);
+test('all 16 built-in example plugins pass manifest validation and PHP security scan with zero blocked findings', () => {
+  assert.equal(EXAMPLE_PLUGINS.length, 16);
 
   const slugs = EXAMPLE_PLUGINS.map((p) => p.slug);
   assert.deepEqual(slugs, [
@@ -28,6 +32,7 @@ test('all 15 built-in example plugins pass manifest v1.0 validation and PHP secu
     'cache-warmer-edge',
     'community-comments-feedback',
     'forms-attachments-captcha',
+    'site-app-starter',
   ]);
 
   for (const example of EXAMPLE_PLUGINS) {
@@ -37,6 +42,18 @@ test('all 15 built-in example plugins pass manifest v1.0 validation and PHP secu
       true,
       `Example plugin "${example.slug}" failed manifest validation: ${manifestValidation.errors.join('; ')}`
     );
+
+    if (manifestValidation.normalized?.site) {
+      const siteCheck = validateSiteAppArchiveFiles(
+        manifestValidation.normalized,
+        Object.keys(example.files)
+      );
+      assert.equal(
+        siteCheck.ok,
+        true,
+        `Site App "${example.slug}" failed static/PHP separation: ${siteCheck.errors.join('; ')}`
+      );
+    }
 
     const scan = scanPhpPluginFiles(example.files);
     assert.equal(
@@ -61,7 +78,7 @@ test('all 15 built-in example plugins pass manifest v1.0 validation and PHP secu
   }
 });
 
-test('buildExamplePluginZip generates valid ZIP archives containing plugin.json, plugin.php, and README.md', async () => {
+test('buildExamplePluginZip generates valid ZIP archives containing plugin.json, plugin.php, README.md, and Site App static assets', async () => {
   for (const example of EXAMPLE_PLUGINS) {
     const lookedUp = getExamplePluginById(example.id);
     assert.ok(lookedUp);
@@ -84,6 +101,12 @@ test('buildExamplePluginZip generates valid ZIP archives containing plugin.json,
     const parsed = JSON.parse(manifestRaw);
     assert.equal(parsed.slug, example.slug);
     assert.equal(validatePluginManifest(parsed).ok, true);
+
+    if (example.slug === 'site-app-starter') {
+      assert.ok(await zip.file('site/index.html')?.async('string'));
+      assert.ok(await zip.file('site/assets/styles.css')?.async('string'));
+      assert.ok(await zip.file('site/assets/app.js')?.async('string'));
+    }
   }
 
   await assert.rejects(() => buildExamplePluginZip('non-existent-plugin'), /Unknown example plugin/i);

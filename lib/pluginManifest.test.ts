@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  SITE_APP_STARTER_MANIFEST,
   STARTER_PLUGIN_MANIFEST,
+  normalizeSiteMountPrefix,
   resolveRemotePluginUrl,
   scanPhpPluginFiles,
   stripPhpCommentsAndStrings,
   validatePluginManifest,
+  validateSiteAppArchiveFiles,
 } from './pluginManifest';
 
 test('validatePluginManifest accepts STARTER_PLUGIN_MANIFEST and normalizes defaults', () => {
@@ -213,3 +216,76 @@ test('resolveRemotePluginUrl blocks insecure HTTP, credentials, path traversal, 
   assert.equal(traversal.ok, false);
   assert.match(traversal.error || '', /traversal/i);
 });
+
+test('validatePluginManifest accepts SITE_APP_STARTER_MANIFEST (schema 1.1) and rejects invalid site configs', () => {
+  const ok = validatePluginManifest(SITE_APP_STARTER_MANIFEST);
+  assert.equal(ok.ok, true, `Unexpected errors: ${ok.errors.join('; ')}`);
+  assert.ok(ok.normalized?.site);
+  assert.equal(ok.normalized?.schema_version, '1.1');
+  assert.equal(ok.normalized?.site?.docroot, 'site');
+  assert.equal(ok.normalized?.site?.mount_prefix, '/api');
+  assert.equal(ok.normalized?.site?.isolated_storage, 'per_domain');
+
+  // Rejects site block without site_app capability, entry inside site.docroot, and reserved mount prefix
+  const bad = validatePluginManifest({
+    schema_version: '1.1',
+    slug: 'bad-site-app',
+    name: 'Bad Site App',
+    version: '1.0.0',
+    description: 'Violates Site App rules.',
+    entry: 'site/plugin.php',
+    capabilities: ['http_routes'],
+    site: {
+      docroot: 'site',
+      mount_prefix: '/_forms',
+      isolated_storage: 'per_domain',
+    },
+  });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.some((e) => e.includes('site_app')));
+  assert.ok(bad.errors.some((e) => e.includes('outside site.docroot')));
+  assert.ok(bad.errors.some((e) => e.includes('reserved')));
+
+  // Reserved prefix checks in normalizeSiteMountPrefix
+  const apiRes = normalizeSiteMountPrefix('/api/');
+  assert.equal(apiRes.ok, true);
+  if (apiRes.ok) assert.equal(apiRes.normalized, '/api');
+  const bareApi = normalizeSiteMountPrefix('api');
+  assert.equal(bareApi.ok, true);
+  if (bareApi.ok) assert.equal(bareApi.normalized, '/api');
+  assert.equal(normalizeSiteMountPrefix('/mcp').ok, false);
+  assert.equal(normalizeSiteMountPrefix('/_plugins').ok, false);
+  assert.equal(normalizeSiteMountPrefix('/').ok, false);
+  assert.equal(normalizeSiteMountPrefix('/api/../bad').ok, false);
+});
+
+test('validateSiteAppArchiveFiles enforces strict static/PHP separation while allowing .papihost/forms/*.json', () => {
+  const manifest = validatePluginManifest(SITE_APP_STARTER_MANIFEST).normalized!;
+  const clean = validateSiteAppArchiveFiles(manifest, [
+    'plugin.json',
+    'plugin.php',
+    'site/index.html',
+    'site/assets/app.js',
+    'site/assets/styles.css',
+    'site/.papihost/forms/contact.json',
+  ]);
+  assert.equal(clean.ok, true, `Unexpected errors: ${clean.errors.join('; ')}`);
+  assert.equal(clean.staticFilesCount, 3);
+  assert.deepEqual(clean.detectedForms, ['contact']);
+
+  const leakyPhp = validateSiteAppArchiveFiles(manifest, [
+    'plugin.json',
+    'plugin.php',
+    'site/index.html',
+    'site/shell.php',
+    'site/.env',
+  ]);
+  assert.equal(leakyPhp.ok, false);
+  assert.ok(leakyPhp.errors.some((e) => e.includes('shell.php')));
+  assert.ok(leakyPhp.errors.some((e) => e.includes('.env')));
+
+  const emptySite = validateSiteAppArchiveFiles(manifest, ['plugin.json', 'plugin.php']);
+  assert.equal(emptySite.ok, false);
+  assert.ok(emptySite.errors.some((e) => /at least one servable static file/i.test(e)));
+});
+

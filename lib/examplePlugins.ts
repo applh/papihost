@@ -15,6 +15,7 @@ import { commerceCheckoutBridgePlugin } from './plugins/commerceCheckoutBridgePl
 import { cacheWarmerEdgePlugin } from './plugins/cacheWarmerEdgePlugin';
 import { communityCommentsPlugin } from './plugins/communityCommentsPlugin';
 import { formsAttachmentsCaptchaPlugin } from './plugins/formsAttachmentsCaptchaPlugin';
+import { siteAppStarterPlugin } from './plugins/siteAppStarterPlugin';
 
 export type { ExamplePluginCategory, ExamplePluginDefinition };
 
@@ -658,6 +659,8 @@ export const EXAMPLE_PLUGINS: ExamplePluginDefinition[] = [
   // Sprint 5 — Engagement & Hardened Forms
   communityCommentsPlugin,
   formsAttachmentsCaptchaPlugin,
+  // Site App (plugin_site) Reference Starter
+  siteAppStarterPlugin,
 ];
 
 export function getExamplePluginById(id: string): ExamplePluginDefinition | undefined {

@@ -51,7 +51,7 @@ final class DomainStore
 
         $trimmedSearch = strtolower(trim($search));
         if ($trimmedSearch !== '') {
-            $where[] = '(host LIKE :search OR aliases_json LIKE :search OR proxy_target_url LIKE :search OR zip_docroot LIKE :search OR zip_source_url LIKE :search OR notes LIKE :search)';
+            $where[] = '(host LIKE :search OR aliases_json LIKE :search OR proxy_target_url LIKE :search OR zip_docroot LIKE :search OR zip_source_url LIKE :search OR plugin_slug LIKE :search OR notes LIKE :search)';
             $params[':search'] = '%' . $trimmedSearch . '%';
         }
 
@@ -98,6 +98,34 @@ final class DomainStore
     }
 
     /**
+     * Lists all `plugin_site` domains currently bound to a given plugin slug.
+     *
+     * @return DomainRecord[]
+     */
+    public function findByPluginSlug(string $slug): array
+    {
+        $normalized = strtolower(trim($slug));
+        if ($normalized === '') {
+            return [];
+        }
+        $stmt = $this->pdo()->prepare('SELECT * FROM domains WHERE mode = :mode AND plugin_slug = :slug ORDER BY host ASC');
+        $stmt->execute([
+            ':mode' => DomainRecord::MODE_PLUGIN_SITE,
+            ':slug' => $normalized,
+        ]);
+        $rows = $stmt->fetchAll(\PDO::FETCH_ASSOC);
+        $records = [];
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                if (is_array($row)) {
+                    $records[] = DomainRecord::fromRow($row);
+                }
+            }
+        }
+        return $records;
+    }
+
+    /**
      * Inserts or updates a domain record atomically inside a transaction.
      */
     public function upsert(DomainRecord $record): DomainRecord
@@ -116,6 +144,9 @@ final class DomainStore
                     proxy_timeout_sec, proxy_max_bytes,
                     zip_docroot, zip_sha256, zip_size_bytes, zip_file_count,
                     zip_updated_at, zip_spa_fallback, zip_source_type, zip_source_url,
+                    plugin_slug, plugin_version, plugin_previous_version, plugin_mount_prefix,
+                    plugin_dynamic_fallback, plugin_cache_html, plugin_isolated_storage,
+                    plugin_safe_mode_static_fallback,
                     notes, created_at, updated_at
                 ) VALUES (
                     :host, :enabled, :mode, :aliases_json, :canonical_redirect,
@@ -125,6 +156,9 @@ final class DomainStore
                     :proxy_timeout_sec, :proxy_max_bytes,
                     :zip_docroot, :zip_sha256, :zip_size_bytes, :zip_file_count,
                     :zip_updated_at, :zip_spa_fallback, :zip_source_type, :zip_source_url,
+                    :plugin_slug, :plugin_version, :plugin_previous_version, :plugin_mount_prefix,
+                    :plugin_dynamic_fallback, :plugin_cache_html, :plugin_isolated_storage,
+                    :plugin_safe_mode_static_fallback,
                     :notes, :created_at, :updated_at
                 )
                 ON CONFLICT(host) DO UPDATE SET
@@ -151,6 +185,14 @@ final class DomainStore
                     zip_spa_fallback = excluded.zip_spa_fallback,
                     zip_source_type = excluded.zip_source_type,
                     zip_source_url = excluded.zip_source_url,
+                    plugin_slug = excluded.plugin_slug,
+                    plugin_version = excluded.plugin_version,
+                    plugin_previous_version = excluded.plugin_previous_version,
+                    plugin_mount_prefix = excluded.plugin_mount_prefix,
+                    plugin_dynamic_fallback = excluded.plugin_dynamic_fallback,
+                    plugin_cache_html = excluded.plugin_cache_html,
+                    plugin_isolated_storage = excluded.plugin_isolated_storage,
+                    plugin_safe_mode_static_fallback = excluded.plugin_safe_mode_static_fallback,
                     notes = excluded.notes,
                     updated_at = excluded.updated_at'
             );
@@ -180,6 +222,14 @@ final class DomainStore
                 ':zip_spa_fallback' => $record->zipSpaFallback ? 1 : 0,
                 ':zip_source_type' => $record->zipSourceType,
                 ':zip_source_url' => $record->zipSourceUrl,
+                ':plugin_slug' => $record->pluginSlug,
+                ':plugin_version' => $record->pluginVersion,
+                ':plugin_previous_version' => $record->pluginPreviousVersion,
+                ':plugin_mount_prefix' => $record->pluginMountPrefix,
+                ':plugin_dynamic_fallback' => $record->pluginDynamicFallback ? 1 : 0,
+                ':plugin_cache_html' => $record->pluginCacheHtml ? 1 : 0,
+                ':plugin_isolated_storage' => $record->pluginIsolatedStorage,
+                ':plugin_safe_mode_static_fallback' => $record->pluginSafeModeStaticFallback ? 1 : 0,
                 ':notes' => $record->notes,
                 ':created_at' => $record->createdAt,
                 ':updated_at' => $record->updatedAt,
@@ -346,6 +396,14 @@ final class DomainStore
                 zip_spa_fallback INTEGER NOT NULL DEFAULT 0,
                 zip_source_type TEXT NOT NULL DEFAULT "upload",
                 zip_source_url TEXT NULL,
+                plugin_slug TEXT NULL,
+                plugin_version TEXT NULL,
+                plugin_previous_version TEXT NULL,
+                plugin_mount_prefix TEXT NOT NULL DEFAULT "/api",
+                plugin_dynamic_fallback INTEGER NOT NULL DEFAULT 0,
+                plugin_cache_html INTEGER NOT NULL DEFAULT 0,
+                plugin_isolated_storage TEXT NOT NULL DEFAULT "per_domain",
+                plugin_safe_mode_static_fallback INTEGER NOT NULL DEFAULT 0,
                 notes TEXT NOT NULL DEFAULT "",
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -361,8 +419,8 @@ final class DomainStore
     }
 
     /**
-     * Idempotently adds Phase 2 zip_site columns to pre-existing Phase 1 domains.sqlite files
-     * without dropping tables or mutating existing single_html/proxy rows.
+     * Idempotently adds Phase 2 zip_site and Phase 3 plugin_site columns to pre-existing
+     * domains.sqlite files without dropping tables or mutating existing rows.
      */
     private function migrateSchema(\PDO $pdo): void
     {
@@ -375,6 +433,14 @@ final class DomainStore
             'zip_spa_fallback' => 'INTEGER NOT NULL DEFAULT 0',
             'zip_source_type' => 'TEXT NOT NULL DEFAULT "upload"',
             'zip_source_url' => 'TEXT NULL',
+            'plugin_slug' => 'TEXT NULL',
+            'plugin_version' => 'TEXT NULL',
+            'plugin_previous_version' => 'TEXT NULL',
+            'plugin_mount_prefix' => 'TEXT NOT NULL DEFAULT "/api"',
+            'plugin_dynamic_fallback' => 'INTEGER NOT NULL DEFAULT 0',
+            'plugin_cache_html' => 'INTEGER NOT NULL DEFAULT 0',
+            'plugin_isolated_storage' => 'TEXT NOT NULL DEFAULT "per_domain"',
+            'plugin_safe_mode_static_fallback' => 'INTEGER NOT NULL DEFAULT 0',
         ]);
     }
 }

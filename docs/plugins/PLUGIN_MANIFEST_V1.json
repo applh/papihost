@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://papihost.local/schemas/plugin-manifest-v1.json",
-  "title": "PapiHost Plugin Manifest v1.0",
-  "description": "Formal schema for plugin.json required at the root (or single top-level directory) of every PapiHost PHP plugin ZIP archive.",
+  "title": "PapiHost Plugin Manifest v1.0 / v1.1",
+  "description": "Formal schema for plugin.json required at the root (or single top-level directory) of every PapiHost PHP plugin or Site App ZIP archive.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -16,8 +16,8 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "const": "1.0",
-      "description": "Manifest schema version. Must be \"1.0\"."
+      "enum": ["1.0", "1.1"],
+      "description": "Manifest schema version. Supports \"1.0\" and \"1.1\" (Site App extension)."
     },
     "slug": {
       "type": "string",
@@ -84,10 +84,17 @@
           "front_site_inject",
           "hooks",
           "mcp_tools",
-          "storage"
+          "storage",
+          "storage_sqlite",
+          "domain_zip_manifest",
+          "cache_purge_path",
+          "mail_send",
+          "http_outbound",
+          "secret_ref",
+          "site_app"
         ]
       },
-      "description": "Explicit least-privilege capabilities requested by the plugin."
+      "description": "Explicit least-privilege capabilities requested by the plugin. Site Apps declaring a site block MUST include \"site_app\"."
     },
     "hooks": {
       "type": "array",
@@ -99,12 +106,18 @@
           "front_site.before_render",
           "front_site.after_render",
           "front_site.html_filter",
+          "front_site.not_found",
+          "seo.sitemap_urls",
+          "seo.robots_txt",
+          "cron.tick",
           "plugin.installed",
+          "plugin.upgraded",
           "plugin.enabled",
           "plugin.disabled",
           "plugin.uninstalled",
           "plugin.settings_updated",
           "domain.published",
+          "form.before_submit",
           "form.submitted"
         ]
       },
@@ -211,6 +224,72 @@
     "default_settings": {
       "type": "object",
       "description": "Default key-value map applied on initial installation."
+    },
+    "site": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["docroot"],
+      "description": "Optional Site App (plugin_site) configuration allowing this plugin ZIP to be deployed directly to or bound across managed domains.",
+      "properties": {
+        "docroot": {
+          "type": "string",
+          "pattern": "^(?!/)(?!.*\\.\\.)(?!.*__MACOSX)[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$",
+          "maxLength": 160,
+          "description": "Non-empty relative static folder inside the archive (e.g. \"site\" or \"site/dist\"). Must NOT contain entry PHP files, executables, or dotfiles (except .papihost/forms/*.json)."
+        },
+        "spa_fallback": {
+          "type": "boolean",
+          "default": false,
+          "description": "Serve <docroot>/index.html for unmatched extensionless routes."
+        },
+        "mount_prefix": {
+          "type": "string",
+          "default": "/api",
+          "pattern": "^/[A-Za-z0-9/_-]{1,63}$",
+          "description": "Clean domain API route mount prefix (e.g. \"/api\"). Cannot collide with reserved platform prefixes (/_forms, /_plugins, /mcp, /workspace, /forms-builder)."
+        },
+        "dynamic_fallback": {
+          "type": "boolean",
+          "default": false,
+          "description": "Dispatch unmatched static 404 paths to the plugin's front_site.not_found hook for server-side rendering."
+        },
+        "cache_html": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow Tier-1 Apache caching for static HTML pages (default false; API and dynamic fallback responses are always Cache-Control: no-store)."
+        },
+        "cacheable_paths": {
+          "type": "array",
+          "maxItems": 20,
+          "default": ["/assets/*"],
+          "items": {
+            "type": "string",
+            "pattern": "^/[^\\x00-\\x1f\\x7f]{0,127}$"
+          },
+          "description": "Static asset URL patterns eligible for Tier-1 Apache caching."
+        },
+        "dynamic_paths": {
+          "type": "array",
+          "maxItems": 20,
+          "default": ["/api/*"],
+          "items": {
+            "type": "string",
+            "pattern": "^/[^\\x00-\\x1f\\x7f]{0,127}$"
+          },
+          "description": "URL path patterns excluded from Tier-1 HTML caching."
+        },
+        "isolated_storage": {
+          "type": "string",
+          "enum": ["per_domain", "shared"],
+          "default": "per_domain",
+          "description": "Storage isolation mode. \"per_domain\" scopes SQLite to storage/domains/<host>/data/<slug>.sqlite and KV keys to __dom:<host>:*."
+        },
+        "safe_mode_static_fallback": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, serve static assets from site.zip if plugins.safe_mode or circuit breaker is tripped (while API routes return 503)."
+        }
+      }
     }
   }
 }

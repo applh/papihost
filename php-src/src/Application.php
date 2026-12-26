@@ -405,6 +405,24 @@ final class Application
                 array_key_exists('zip_spa_fallback', $body) ? (bool) $body['zip_spa_fallback'] : null
             ),
 
+            'domains.plugin_site.deploy' => $services->plugins()->deploySiteAppToDomain(
+                $body,
+                $services->domains(),
+                (string) ($body['actor'] ?? 'admin')
+            ),
+
+            'domains.plugin_site.bind' => $services->domains()->bindPluginSite(
+                $body,
+                $services->plugins(),
+                (string) ($body['actor'] ?? 'admin')
+            ),
+
+            'domains.plugin_site.rollback' => $services->domains()->rollbackPluginSite(
+                (string) ($body['host'] ?? ''),
+                $services->plugins(),
+                (string) ($body['actor'] ?? 'admin')
+            ),
+
             // --- Domain Forms (JSON Schema v1, ZIP/Proxy Sync, Overrides & Submissions) ---
             'domains.forms.schema' => Forms\FormSchemaValidator::getSchemaMetadata(),
 

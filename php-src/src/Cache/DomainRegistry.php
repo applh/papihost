@@ -195,7 +195,9 @@ final class DomainRegistry
 
             $rawMode = isset($entry['mode']) && is_string($entry['mode']) ? strtolower(trim($entry['mode'])) : '';
             if ($rawMode === '') {
-                if (isset($entry['proxy_target_url']) && is_string($entry['proxy_target_url']) && trim($entry['proxy_target_url']) !== '') {
+                if (isset($entry['plugin_slug']) && is_string($entry['plugin_slug']) && trim($entry['plugin_slug']) !== '') {
+                    $rawMode = 'plugin_site';
+                } elseif (isset($entry['proxy_target_url']) && is_string($entry['proxy_target_url']) && trim($entry['proxy_target_url']) !== '') {
                     $rawMode = 'proxy';
                 } elseif (isset($entry['zip_file']) && is_string($entry['zip_file']) && trim($entry['zip_file']) !== '') {
                     $rawMode = 'zip_site';
@@ -252,6 +254,29 @@ final class DomainRegistry
                 : null;
             $normalizedEntry['zip_spa_fallback'] = array_key_exists('zip_spa_fallback', $entry)
                 ? (bool) $entry['zip_spa_fallback']
+                : false;
+            $normalizedEntry['plugin_slug'] = isset($entry['plugin_slug']) && is_string($entry['plugin_slug']) && trim($entry['plugin_slug']) !== ''
+                ? strtolower(trim($entry['plugin_slug']))
+                : null;
+            $normalizedEntry['plugin_version'] = isset($entry['plugin_version']) && is_string($entry['plugin_version']) && trim($entry['plugin_version']) !== ''
+                ? trim($entry['plugin_version'])
+                : null;
+            $normalizedEntry['plugin_previous_version'] = isset($entry['plugin_previous_version']) && is_string($entry['plugin_previous_version']) && trim($entry['plugin_previous_version']) !== ''
+                ? trim($entry['plugin_previous_version'])
+                : null;
+            $normalizedEntry['plugin_mount_prefix'] = array_key_exists('plugin_mount_prefix', $entry) && is_string($entry['plugin_mount_prefix'])
+                ? trim($entry['plugin_mount_prefix'])
+                : '/api';
+            $normalizedEntry['plugin_dynamic_fallback'] = array_key_exists('plugin_dynamic_fallback', $entry)
+                ? (bool) $entry['plugin_dynamic_fallback']
+                : false;
+            $normalizedEntry['plugin_cache_html'] = array_key_exists('plugin_cache_html', $entry)
+                ? (bool) $entry['plugin_cache_html']
+                : false;
+            $rawIso = strtolower(trim((string) ($entry['plugin_isolated_storage'] ?? 'per_domain')));
+            $normalizedEntry['plugin_isolated_storage'] = $rawIso === 'shared' ? 'shared' : 'per_domain';
+            $normalizedEntry['plugin_safe_mode_static_fallback'] = array_key_exists('plugin_safe_mode_static_fallback', $entry)
+                ? (bool) $entry['plugin_safe_mode_static_fallback']
                 : false;
             $normalizedEntry['workspace_member_id'] = isset($entry['workspace_member_id'])
                 && is_string($entry['workspace_member_id'])

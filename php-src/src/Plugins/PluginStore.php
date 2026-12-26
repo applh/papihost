@@ -512,6 +512,34 @@ final class PluginStore
     }
 
     /**
+     * Deletes all domain-scoped KV entries (`__dom:<domain>:*`) for a plugin and domain.
+     */
+    public function kvPurgeDomain(string $slug, string $domain): int
+    {
+        $cleanDomain = self::normalizeDomain($domain);
+        if ($cleanDomain === '') {
+            return 0;
+        }
+        $stmt = $this->pdo()->prepare('DELETE FROM plugin_kv WHERE slug = ? AND kv_key LIKE ?');
+        $stmt->execute([$slug, '__dom:' . $cleanDomain . ':%']);
+        return $stmt->rowCount();
+    }
+
+    /**
+     * Removes all per-domain plugin overrides associated with a deleted domain.
+     */
+    public function deleteAllDomainOverridesForHost(string $domain): int
+    {
+        $cleanDomain = self::normalizeDomain($domain);
+        if ($cleanDomain === '') {
+            return 0;
+        }
+        $stmt = $this->pdo()->prepare('DELETE FROM plugin_domain_overrides WHERE domain = ?');
+        $stmt->execute([$cleanDomain]);
+        return $stmt->rowCount();
+    }
+
+    /**
      * @param array<string, mixed> $row
      * @return array<string, mixed>
      */

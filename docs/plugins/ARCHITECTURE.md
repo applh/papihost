@@ -8,15 +8,15 @@ This document describes the internal architecture of the PapiHost PHP ZIP plugin
 
 | Class | Responsibility |
 | --- | --- |
-| `PluginManifestValidator` | Validates `plugin.json` against Schema v1.0, normalizes slugs/semver/capabilities/hooks/settings_schema/routes/mcp_tools, and validates typed settings payloads. |
+| `PluginManifestValidator` | Validates `plugin.json` against Schema v1.0 / v1.1 (including the optional `site` block, `site_app` capability, and `plugin.upgraded` hook), normalizes slugs/semver/capabilities/hooks/settings_schema/routes/mcp_tools, and validates typed settings payloads. |
 | `PluginSecurityScanner` | Uses PHP's `token_get_all()` tokenizer (not naive regex) to inspect `.php` files inside an archive, catching dangerous execution primitives (`eval`, `exec`, `shell_exec`, `system`, `passthru`, `proc_open`, `popen`, `pcntl_exec`, backtick operator, dynamic variable function execution, `create_function`, `unserialize`, etc.) while avoiding false positives inside comments and string literals. |
-| `PluginArchiveService` | Handles chunked base64 staging (`pzip_*`), SSRF-hardened IP-pinned HTTPS downloads via `ProxySecurityGuard` + `CURLOPT_RESOLVE`, named server-side Git credential profiles (`plugins.git_credentials` with cross-host redirect header stripping), Git repository URL resolution (GitHub, GitLab, Bitbucket, Codeberg + `git_ref` + `subpath`), SHA-256 verification, Zip Slip / symlink / Zip Bomb protection, and atomic extraction. |
+| `PluginArchiveService` | Handles chunked base64 staging (`pzip_*`), SSRF-hardened IP-pinned HTTPS downloads via `ProxySecurityGuard` + `CURLOPT_RESOLVE`, named server-side Git credential profiles (`plugins.git_credentials` with cross-host redirect header stripping), Git repository URL resolution (GitHub, GitLab, Bitbucket, Codeberg + `git_ref` + `subpath`), SHA-256 verification, Zip Slip / symlink / Zip Bomb protection, strict `site.docroot` static/PHP separation enforcement, immutable `site.zip` packing (1 inode), and atomic extraction. |
 | `PluginSignatureVerifier` | Dual-mode Ed25519 detached archive signature verifier using PHP `ext-sodium` (`sodium_crypto_sign_verify_detached`). Permits unsigned archives when `require_signature=false` while rejecting invalid signatures; enforces valid signatures from `trusted_public_keys` when `require_signature=true`. |
 | `PluginRegistryService` | Fetches and validates static JSON `papihost.plugin_registry/v1` feeds over SSRF-hardened IP-pinned HTTPS (1 MB size cap, 5-minute disk cache) and compares latest versions against `PluginStore` via `version_compare()` for SemVer update checks. |
-| `PluginStore` | SQLite WAL persistence layer (`storage/data/plugins.sqlite`) storing installed plugin metadata, signature status, domain scoping (`domain_scope_mode`, `scoped_domains_json`), per-domain overrides (`plugin_domain_overrides`), settings, version history, audit/error events, and isolated per-plugin key-value storage. |
-| `PluginContext` | Scoped runtime context injected into each plugin's entry callable. Provides read-only access to plugin metadata/settings, per-domain merged settings (`currentDomain()`, `forDomain()`), capability-gated hook/route/MCP registration, scoped KV storage (`kvGet`, `kvSet`, `kvDelete`, `kvList`), and structured logging. |
-| `PluginRuntime` | Lazy-boots enabled plugins in isolated `Throwable` wrappers, evaluates per-domain scope & merged settings on every request-path hook and `/_plugins/<slug>/*` route, exposes active `plugin_<slug>_*` MCP tools, and enforces the error circuit breaker and `safe_mode` kill switch. |
-| `PluginManager` | High-level orchestration service wired into `ServiceContainer` and `Application` for all 21 `plugins.*` API and MCP actions. |
+| `PluginStore` | SQLite persistence layer (`storage/data/plugins.sqlite`) storing installed plugin metadata, signature status, domain scoping (`domain_scope_mode`, `scoped_domains_json`), per-domain overrides (`plugin_domain_overrides`), settings, version history, audit/error events, and isolated per-plugin / per-domain (`__dom:<host>:*`) key-value storage. |
+| `PluginContext` | Scoped runtime context injected into each plugin's entry callable. Provides read-only access to plugin metadata/settings, per-domain merged settings (`currentDomain()`, `forDomain()`), capability-gated hook/route/MCP registration, scoped KV storage (`kvGet`, `kvSet`, `kvDelete`, `kvList`), domain-isolated SQLite handles (`getSqlite()` -> `storage/domains/<host>/data/<slug>.sqlite` in `per_domain` mode), and structured logging. |
+| `PluginRuntime` | Lazy-boots enabled plugins (including pinned version instances for `plugin_site` domains) in isolated `Throwable` wrappers, evaluates per-domain scope & merged settings on every request-path hook, `/_plugins/<slug>/*` route, and `plugin_site` clean `/api/*` mount, exposes active `plugin_<slug>_*` MCP tools, and enforces the error circuit breaker and `safe_mode` kill switch. |
+| `PluginManager` | High-level orchestration service wired into `ServiceContainer` and `Application` for all `plugins.*` actions plus Site App upgrade snapshots (`plugin.upgraded` + `.sqlite.bak.<timestamp>`) and domain binding coordination. |
 
 ---
 
@@ -27,22 +27,33 @@ All plugin files and runtime state reside **outside** `public/` and are automati
 ```text
 php-src/
 ├── public/                                 # DocumentRoot (unchanged — zero plugin PHP files here)
+│   └── cache/public/<host>/                # Tier-1 static cache (assets + opt-in HTML; never /api/*)
 └── storage/
     ├── data/
-    │   └── plugins.sqlite                  # SQLite registry, audit events & isolated per-plugin KV store
+    │   ├── plugins.sqlite                  # SQLite registry, audit events & domain-scoped KV store
+    │   └── domains.sqlite                  # Managed domains including plugin_site bindings & pins
+    ├── domains/
+    │   └── <host>/
+    │       └── data/
+    │           ├── <slug>.sqlite           # Per-domain isolated SQLite (PRAGMA journal_mode = DELETE)
+    │           └── <slug>.sqlite.bak.<ts>  # Pre-upgrade automatic snapshots (retain last 2)
     └── plugins/
         ├── staging/
         │   └── pzip_<id>/                  # Temporary chunked or remote-fetched ZIP staging
         │       ├── archive.zip
         │       └── meta.json
+        ├── data/
+        │   └── <slug>.sqlite               # Shared SQLite (only when isolated_storage = "shared")
         └── installed/
             └── <slug>/
-                ├── 1.0.0/                  # Immutable versioned extraction (enables instant rollback)
+                ├── 1.0.0/                  # Immutable versioned extraction (enables per-domain pinning & rollback)
                 │   ├── plugin.json
-                │   └── plugin.php
+                │   ├── plugin.php          # PHP code strictly outside site.docroot
+                │   └── site.zip            # Optional immutable 1-inode static asset bundle (Site Apps)
                 └── 1.1.0/
                     ├── plugin.json
-                    └── plugin.php
+                    ├── plugin.php
+                    └── site.zip
 ```
 
 ---
@@ -74,6 +85,14 @@ Incoming HTTP Request -> public/index.php -> FrontController::handle()
   │    ├─ Run handler inside Throwable guard (circuit breaker enabled)
   │    └─ Emit JSON / HTML / text response
   │
+  ├─ Mode: plugin_site (non-management managed domain)
+  │    ├─ 1. Safe-mode / circuit breaker guard -> 503 no-store (or static-only fallback if enabled)
+  │    ├─ 2. Clean API mount (<mount_prefix>, default /api/*) -> pinned plugin version, Cache-Control: no-store
+  │    ├─ 3. Static-first lookup in installed/<slug>/<pinned_version>/site.zip @ site.docroot
+  │    │       -> writes static assets (and opt-in HTML if cache_html=true) to PublicPageCache
+  │    ├─ 4. Opt-in dynamic fallback (dynamic_fallback=true) -> front_site.not_found on pinned plugin (no-store)
+  │    └─ 5. Response filters (http.response_headers, front_site.html_filter, front_site.after_render)
+  │
   └─ Managed Front-Site Response (single_html, zip_site, landing page)
        ├─ 1. Hook: front_site.before_render (can return short-circuit redirect/response)
        ├─ 2. Render response body & headers
@@ -84,11 +103,23 @@ Incoming HTTP Request -> public/index.php -> FrontController::handle()
 
 ### Supported Hooks
 - `http.response_headers` (requires capability `http_headers` or `hooks`)
-- `front_site.before_render` (requires `hooks`)
-- `front_site.after_render` (requires `hooks`)
+- `front_site.before_render`, `front_site.after_render`, `front_site.not_found` (requires `hooks`)
 - `front_site.html_filter` (requires `front_site_inject` or `hooks`)
-- `plugin.installed`, `plugin.enabled`, `plugin.disabled`, `plugin.uninstalled`, `plugin.settings_updated`
-- `domain.published`, `form.submitted`
+- `seo.sitemap_urls`, `seo.robots_txt`, `cron.tick`
+- `plugin.installed`, `plugin.upgraded`, `plugin.enabled`, `plugin.disabled`, `plugin.uninstalled`, `plugin.settings_updated`
+- `domain.published`, `form.before_submit`, `form.submitted`
+
+---
+
+## 4.5 Site Apps (`plugin_site` Mode — Hybrid 1-to-1 & 1-to-Many)
+
+A plugin ZIP declaring `schema_version: "1.1"`, capability `"site_app"`, and a `site` block can serve as a complete domain application:
+
+- **Hybrid Ownership**: Every version is stored once under `storage/plugins/installed/<slug>/<version>/`. A bespoke app can be deployed straight to a domain (`domains.plugin_site.deploy`), or a reusable app can be bound across multiple domains (`domains.plugin_site.bind`) with independent `plugin_version` pins (e.g., `staging.example.com` on `2.0.0`, `prod.example.com` on `1.0.0`).
+- **Strict Static/PHP Separation & 1-Inode `site.zip`**: `PluginArchiveService` verifies that `entry` and all `.php`/executable/config files stay outside `site.docroot` (allowing declarative `.papihost/forms/*.json`), and packs only the clean `site.docroot` subtree into `site.zip` (1 inode) for lazy `ZipSiteHandler` reads.
+- **Per-Domain Storage Isolation**: With `isolated_storage: "per_domain"` (default), `PluginContext::getSqlite()` opens `storage/domains/<host>/data/<slug>.sqlite` (`PRAGMA journal_mode = DELETE`), and `kvGet`/`kvSet`/`kvList` automatically namespace keys under `__dom:<host>:`.
+- **Upgrades, Snapshots & Atomic Rollback**: Upgrading a bound plugin preserves domain data, creates up to 2 automatic `.sqlite.bak.<timestamp>` snapshots before running `plugin.upgraded`, and records `plugin_previous_version` so `domains.plugin_site.rollback` reverts a domain atomically and purges its Tier-1 cache.
+- **Zero Impact on `zip_site`**: Standard `zip_site` archives remain strictly static-only and never load or execute `plugin.json` or `.php` files.
 
 ---
 

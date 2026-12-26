@@ -195,7 +195,7 @@ export interface HostHealthData {
 
 export interface ManagedDomainRecord {
   host: string;
-  mode: 'single_html' | 'proxy' | 'zip_site';
+  mode: 'single_html' | 'proxy' | 'zip_site' | 'plugin_site';
   enabled: boolean;
   aliases: string[];
   canonical_redirect: boolean;
@@ -221,6 +221,14 @@ export interface ManagedDomainRecord {
   zip_source_type?: 'upload' | 'github' | 'url';
   zip_source_url?: string | null;
   zip_present?: boolean;
+  plugin_slug?: string | null;
+  plugin_version?: string | null;
+  plugin_previous_version?: string | null;
+  plugin_mount_prefix?: string | null;
+  plugin_dynamic_fallback?: boolean;
+  plugin_cache_html?: boolean;
+  plugin_isolated_storage?: 'per_domain' | 'shared' | null;
+  plugin_safe_mode_static_fallback?: boolean;
   notes: string;
   created_at: string;
   updated_at: string;
@@ -232,6 +240,7 @@ export interface ManagedDomainsSummary {
   single_html: number;
   proxy: number;
   zip_site: number;
+  plugin_site?: number;
   max_html_bytes?: number;
   max_zip_bytes?: number;
   max_zip_uncompressed_bytes?: number;
@@ -417,7 +426,7 @@ export interface ExamplePluginItem {
   slug: string;
   name: string;
   version: string;
-  category: 'security' | 'frontend' | 'seo' | 'observability';
+  category: import('@/lib/plugins/types').ExamplePluginCategory;
   summary: string;
   highlights: string[];
   testScenario: string;

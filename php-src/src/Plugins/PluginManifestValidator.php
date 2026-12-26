@@ -13,6 +13,8 @@ namespace PapiHost\Plugins;
 final class PluginManifestValidator
 {
     public const SCHEMA_VERSION = '1.0';
+    /** @var string[] */
+    public const SUPPORTED_SCHEMA_VERSIONS = ['1.0', '1.1'];
     public const SLUG_REGEX = '/^[a-z0-9][a-z0-9-]{1,47}$/';
     public const SEMVER_REGEX = '/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/';
 
@@ -30,6 +32,15 @@ final class PluginManifestValidator
     ];
 
     /** @var string[] */
+    public const RESERVED_SITE_MOUNT_PREFIXES = [
+        '/_forms',
+        '/_plugins',
+        '/mcp',
+        '/workspace',
+        '/forms-builder',
+    ];
+
+    /** @var string[] */
     public const ALLOWED_CAPABILITIES = [
         'http_headers',
         'http_routes',
@@ -43,6 +54,7 @@ final class PluginManifestValidator
         'mail_send',
         'http_outbound',
         'secret_ref',
+        'site_app',
     ];
 
     /** @var string[] */
@@ -56,6 +68,7 @@ final class PluginManifestValidator
         'seo.robots_txt',
         'cron.tick',
         'plugin.installed',
+        'plugin.upgraded',
         'plugin.enabled',
         'plugin.disabled',
         'plugin.uninstalled',
@@ -90,8 +103,8 @@ final class PluginManifestValidator
         }
 
         $schemaVersion = trim((string) ($raw['schema_version'] ?? ''));
-        if ($schemaVersion !== self::SCHEMA_VERSION) {
-            $errors[] = sprintf("schema_version must equal '%s'.", self::SCHEMA_VERSION);
+        if (!in_array($schemaVersion, self::SUPPORTED_SCHEMA_VERSIONS, true)) {
+            $errors[] = sprintf("schema_version must be one of: %s.", implode(', ', self::SUPPORTED_SCHEMA_VERSIONS));
         }
 
         $slug = strtolower(trim((string) ($raw['slug'] ?? '')));
@@ -319,6 +332,107 @@ final class PluginManifestValidator
             }
         }
 
+        // Optional Site App (`plugin_site`) block
+        $normalizedSite = null;
+        if (array_key_exists('site', $raw) && $raw['site'] !== null) {
+            if (!is_array($raw['site']) || array_is_list($raw['site'])) {
+                $errors[] = 'site must be an object when provided.';
+            } else {
+                $rawSite = $raw['site'];
+                $rawDocroot = str_replace('\\', '/', trim((string) ($rawSite['docroot'] ?? '')));
+                $docroot = trim($rawDocroot, '/');
+                if (
+                    $docroot === ''
+                    || strlen($docroot) > 120
+                    || str_contains($docroot, '..')
+                    || str_contains($docroot, "\0")
+                    || preg_match('/^[A-Za-z0-9._\/-]+$/', $docroot) !== 1
+                ) {
+                    $errors[] = 'site.docroot must be a non-empty relative folder path inside the archive (e.g., "site" or "dist").';
+                } else {
+                    foreach (explode('/', $docroot) as $seg) {
+                        if ($seg === '' || $seg === '.' || $seg === '..' || str_starts_with($seg, '.') || $seg === '__MACOSX') {
+                            $errors[] = sprintf("site.docroot contains unsafe folder segment '%s'.", $seg);
+                            break;
+                        }
+                    }
+                    if ($entry === $docroot || str_starts_with($entry, $docroot . '/')) {
+                        $errors[] = sprintf("entry '%s' must reside outside site.docroot '%s' so PHP code is never served as a static asset.", $entry, $docroot);
+                    }
+                }
+
+                $mountPrefix = array_key_exists('mount_prefix', $rawSite)
+                    ? trim((string) $rawSite['mount_prefix'])
+                    : '/api';
+                if ($mountPrefix !== '') {
+                    $mountPrefix = '/' . trim($mountPrefix, '/');
+                    if (preg_match('/^\/[a-z0-9][a-z0-9_-]{0,47}$/', $mountPrefix) !== 1) {
+                        $errors[] = 'site.mount_prefix must be empty or a safe single path segment like "/api" or "/app-api".';
+                    } elseif (in_array(strtolower($mountPrefix), self::RESERVED_SITE_MOUNT_PREFIXES, true) || str_starts_with($mountPrefix, '/_')) {
+                        $errors[] = sprintf("site.mount_prefix '%s' conflicts with a reserved PapiHost platform prefix.", $mountPrefix);
+                    }
+                }
+
+                $isolatedStorage = strtolower(trim((string) ($rawSite['isolated_storage'] ?? 'per_domain')));
+                if (!in_array($isolatedStorage, ['per_domain', 'shared'], true)) {
+                    $errors[] = 'site.isolated_storage must be "per_domain" or "shared".';
+                }
+
+                $cacheablePaths = [];
+                $rawCacheable = $rawSite['cacheable_paths'] ?? ['/assets/*'];
+                if (!is_array($rawCacheable)) {
+                    $errors[] = 'site.cacheable_paths must be an array of URL path patterns.';
+                } else {
+                    if (count($rawCacheable) > 20) {
+                        $errors[] = 'site.cacheable_paths must not exceed 20 entries.';
+                    }
+                    foreach ($rawCacheable as $idx => $pat) {
+                        $p = trim((string) $pat);
+                        if ($p === '' || !str_starts_with($p, '/') || str_contains($p, '..') || preg_match('/^\/[A-Za-z0-9\/_.*-]{0,120}$/', $p) !== 1) {
+                            $errors[] = sprintf("site.cacheable_paths[%d] '%s' is invalid.", $idx, $p);
+                        } else {
+                            $cacheablePaths[] = $p;
+                        }
+                    }
+                }
+
+                $dynamicPaths = [];
+                $defaultDynamic = $mountPrefix !== '' ? [$mountPrefix . '/*'] : [];
+                $rawDynamic = array_key_exists('dynamic_paths', $rawSite) ? $rawSite['dynamic_paths'] : $defaultDynamic;
+                if (!is_array($rawDynamic)) {
+                    $errors[] = 'site.dynamic_paths must be an array of URL path patterns.';
+                } else {
+                    if (count($rawDynamic) > 20) {
+                        $errors[] = 'site.dynamic_paths must not exceed 20 entries.';
+                    }
+                    foreach ($rawDynamic as $idx => $pat) {
+                        $p = trim((string) $pat);
+                        if ($p === '' || !str_starts_with($p, '/') || str_contains($p, '..') || preg_match('/^\/[A-Za-z0-9\/_.*-]{0,120}$/', $p) !== 1) {
+                            $errors[] = sprintf("site.dynamic_paths[%d] '%s' is invalid.", $idx, $p);
+                        } else {
+                            $dynamicPaths[] = $p;
+                        }
+                    }
+                }
+
+                if (!in_array('site_app', $capabilities, true)) {
+                    $warnings[] = 'site block declared without site_app capability; add "site_app" to capabilities for clarity.';
+                }
+
+                $normalizedSite = [
+                    'docroot' => $docroot,
+                    'spa_fallback' => (bool) ($rawSite['spa_fallback'] ?? false),
+                    'mount_prefix' => $mountPrefix,
+                    'dynamic_fallback' => (bool) ($rawSite['dynamic_fallback'] ?? false),
+                    'cache_html' => (bool) ($rawSite['cache_html'] ?? false),
+                    'cacheable_paths' => $cacheablePaths,
+                    'dynamic_paths' => $dynamicPaths,
+                    'isolated_storage' => $isolatedStorage,
+                    'safe_mode_static_fallback' => (bool) ($rawSite['safe_mode_static_fallback'] ?? false),
+                ];
+            }
+        }
+
         if ($errors !== []) {
             return [
                 'ok' => false,
@@ -329,7 +443,7 @@ final class PluginManifestValidator
         }
 
         $normalized = [
-            'schema_version' => self::SCHEMA_VERSION,
+            'schema_version' => $schemaVersion,
             'slug' => $slug,
             'name' => $name,
             'version' => $version,
@@ -348,6 +462,9 @@ final class PluginManifestValidator
         ];
         if ($homepage !== '') {
             $normalized['homepage'] = $homepage;
+        }
+        if ($normalizedSite !== null) {
+            $normalized['site'] = $normalizedSite;
         }
 
         return [
@@ -442,14 +559,17 @@ final class PluginManifestValidator
     public static function getSchemaMetadata(): array
     {
         return [
-            'schema_version' => self::SCHEMA_VERSION,
+            'schema_version' => '1.1',
+            'supported_schema_versions' => self::SUPPORTED_SCHEMA_VERSIONS,
             'slug_regex' => '^[a-z0-9][a-z0-9-]{1,47}$',
             'reserved_slugs' => self::RESERVED_SLUGS,
+            'reserved_site_mount_prefixes' => self::RESERVED_SITE_MOUNT_PREFIXES,
             'capabilities' => self::ALLOWED_CAPABILITIES,
             'hooks' => self::ALLOWED_HOOKS,
             'http_methods' => self::ALLOWED_HTTP_METHODS,
             'setting_types' => self::ALLOWED_SETTING_TYPES,
             'route_prefix' => '/_plugins/<slug><path>',
+            'site_mount_default' => '/api',
             'mcp_tool_prefix' => 'plugin_<slug_underscored>_<action>',
             'starter_manifest' => [
                 'schema_version' => self::SCHEMA_VERSION,

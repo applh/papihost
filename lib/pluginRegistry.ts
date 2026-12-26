@@ -53,10 +53,12 @@ const SHA256_REGEX = /^[a-f0-9]{64}$/i;
 const KEY_ID_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
 
 export function compareSemver(a: string, b: string): number {
-  const ma = SEMVER_REGEX.exec(a.trim());
-  const mb = SEMVER_REGEX.exec(b.trim());
+  const safeA = typeof a === 'string' ? a.trim() : '';
+  const safeB = typeof b === 'string' ? b.trim() : '';
+  const ma = SEMVER_REGEX.exec(safeA);
+  const mb = SEMVER_REGEX.exec(safeB);
   if (!ma || !mb) {
-    return a.trim().localeCompare(b.trim());
+    return safeA.localeCompare(safeB);
   }
   for (let i = 1; i <= 3; i++) {
     const diff = Number(ma[i]) - Number(mb[i]);
@@ -71,6 +73,7 @@ export function compareSemver(a: string, b: string): number {
 }
 
 export function isUpdateAvailable(installedVersion: string, latestVersion: string): boolean {
+  if (typeof installedVersion !== 'string' || typeof latestVersion !== 'string') return false;
   if (!installedVersion.trim() || !latestVersion.trim()) return false;
   return compareSemver(latestVersion, installedVersion) > 0;
 }

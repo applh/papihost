@@ -15,7 +15,9 @@ import {
   Pencil,
   Plus,
   Power,
+  Puzzle,
   RefreshCw,
+  RotateCcw,
   Search,
   Server,
   ShieldCheck,
@@ -43,6 +45,7 @@ import { callHostProxy } from '@/lib/client/hostProxy';
 import { useHostProxy } from '@/hooks/use-host-proxy';
 import type {
   HostItem,
+  InstalledPluginRecord,
   ManagedDomainRecord,
   ManagedDomainsSummary,
   NavSection,
@@ -51,6 +54,11 @@ import type {
 } from './types';
 import { formatBytes, formatShortTime } from './types';
 import DomainZipPicker from './DomainZipPicker';
+import DomainPluginSiteSection, {
+  createEmptyPluginSiteDeployDraft,
+  type PluginSiteDeployDraft,
+  type PluginSiteSourceMode,
+} from './DomainPluginSiteSection';
 
 interface DomainsPanelProps {
   token: string;
@@ -96,6 +104,15 @@ const STARTER_HTML = `<!DOCTYPE html>
 </html>
 `;
 
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
 function createEmptyForm(mode: ManagedDomainMode = 'single_html'): DomainFormInput {
   return {
     host: '',
@@ -104,7 +121,12 @@ function createEmptyForm(mode: ManagedDomainMode = 'single_html'): DomainFormInp
     aliasesText: '',
     canonicalRedirect: true,
     cachePublic: true,
-    cacheTtlSec: mode === 'zip_site' ? 3600 : mode === 'single_html' ? 300 : 120,
+    cacheTtlSec:
+      mode === 'zip_site' || mode === 'plugin_site'
+        ? 3600
+        : mode === 'single_html'
+          ? 300
+          : 120,
     seoAllowBots: false,
     html: '',
     proxyTargetUrl: '',
@@ -116,6 +138,13 @@ function createEmptyForm(mode: ManagedDomainMode = 'single_html'): DomainFormInp
     zipSpaFallback: false,
     zipSourceType: 'upload',
     zipSourceUrl: '',
+    pluginSlug: '',
+    pluginVersion: '',
+    pluginMountPrefix: '/api',
+    pluginDynamicFallback: false,
+    pluginCacheHtml: false,
+    pluginIsolatedStorage: 'per_domain',
+    pluginSafeModeStaticFallback: false,
     notes: '',
   };
 }
@@ -133,7 +162,9 @@ export default function DomainsPanel({
     single_html: 0,
     proxy: 0,
     zip_site: 0,
+    plugin_site: 0,
   });
+  const [installedSiteApps, setInstalledSiteApps] = useState<InstalledPluginRecord[]>([]);
   const [maxHtmlBytes, setMaxHtmlBytes] = useState<number>(DEFAULT_MAX_HTML_BYTES);
   const [maxZipBytes, setMaxZipBytes] = useState<number>(DEFAULT_MAX_ZIP_BYTES);
   const [maxZipUncompressedBytes, setMaxZipUncompressedBytes] = useState<number>(
@@ -167,6 +198,12 @@ export default function DomainsPanel({
   // ZIP Site staging state
   const [stagedZip, setStagedZip] = useState<StagedZipInfo | null>(null);
 
+  // Plugin Site (Site App) editor state
+  const [pluginSiteSourceMode, setPluginSiteSourceMode] = useState<PluginSiteSourceMode>('bind');
+  const [pluginSiteDeployDraft, setPluginSiteDeployDraft] = useState<PluginSiteDeployDraft>(() =>
+    createEmptyPluginSiteDeployDraft()
+  );
+
   // Proxy probe state
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<ProxyProbeResult | null>(null);
@@ -198,6 +235,9 @@ export default function DomainsPanel({
       ),
       proxy: Number(sum.proxy ?? items.filter((d) => d.mode === 'proxy').length),
       zip_site: Number(sum.zip_site ?? items.filter((d) => d.mode === 'zip_site').length),
+      plugin_site: Number(
+        sum.plugin_site ?? items.filter((d) => d.mode === 'plugin_site').length
+      ),
     });
 
     const htmlLimit = Number(sum.max_html_bytes ?? data.max_html_bytes ?? 0);
@@ -274,6 +314,24 @@ export default function DomainsPanel({
         }
       });
 
+    callHostProxy({
+      hostId: activeHostId,
+      token,
+      action: 'plugins.list',
+      payload: { status: 'all' },
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (cancelled || !res?.ok) return;
+        const list = Array.isArray((res.data as { plugins?: InstalledPluginRecord[] })?.plugins)
+          ? ((res.data as { plugins: InstalledPluginRecord[] }).plugins)
+          : [];
+        setInstalledSiteApps(list.filter((p) => Boolean(p.manifest?.site)));
+      })
+      .catch(() => {
+        // Optional helper list; ignore errors
+      });
+
     return () => {
       cancelled = true;
       controller.abort();
@@ -298,6 +356,8 @@ export default function DomainsPanel({
     setEditingHost(null);
     setEditingRecord(null);
     setStagedZip(null);
+    setPluginSiteSourceMode('bind');
+    setPluginSiteDeployDraft(createEmptyPluginSiteDeployDraft());
     setForm(createEmptyForm(initialMode));
     setFormErrors([]);
     setProbeResult(null);
@@ -310,6 +370,8 @@ export default function DomainsPanel({
     setEditingHost(record.host);
     setEditingRecord(record);
     setStagedZip(null);
+    setPluginSiteSourceMode('bind');
+    setPluginSiteDeployDraft(createEmptyPluginSiteDeployDraft());
     setForm({
       host: record.host,
       mode: record.mode,
@@ -329,6 +391,13 @@ export default function DomainsPanel({
       zipSpaFallback: Boolean(record.zip_spa_fallback),
       zipSourceType: record.zip_source_type ?? 'upload',
       zipSourceUrl: record.zip_source_url ?? '',
+      pluginSlug: record.plugin_slug ?? '',
+      pluginVersion: record.plugin_version ?? '',
+      pluginMountPrefix: record.plugin_mount_prefix ?? '/api',
+      pluginDynamicFallback: Boolean(record.plugin_dynamic_fallback),
+      pluginCacheHtml: Boolean(record.plugin_cache_html),
+      pluginIsolatedStorage: record.plugin_isolated_storage ?? 'per_domain',
+      pluginSafeModeStaticFallback: Boolean(record.plugin_safe_mode_static_fallback),
       notes: record.notes,
     });
     setFormErrors([]);
@@ -356,6 +425,7 @@ export default function DomainsPanel({
     setEditingHost(null);
     setEditingRecord(null);
     setStagedZip(null);
+    setPluginSiteDeployDraft(createEmptyPluginSiteDeployDraft());
     setFormErrors([]);
     setProbeResult(null);
   }
@@ -368,7 +438,7 @@ export default function DomainsPanel({
         ...prev,
         mode: nextMode,
         cacheTtlSec: isDefaultTtl
-          ? nextMode === 'zip_site'
+          ? nextMode === 'zip_site' || nextMode === 'plugin_site'
             ? 3600
             : nextMode === 'single_html'
               ? 300
@@ -422,10 +492,93 @@ export default function DomainsPanel({
       payload.proxy_rewrite_redirects = form.proxyRewriteRedirects;
       payload.proxy_timeout_sec = Math.min(25, Math.max(1, Math.round(form.proxyTimeoutSec)));
       payload.proxy_max_bytes = form.proxyMaxBytes;
+    } else if (form.mode === 'plugin_site') {
+      payload.plugin_slug = validated.normalizedPluginSlug;
+      if ((form.pluginVersion ?? '').trim()) {
+        payload.plugin_version = (form.pluginVersion ?? '').trim();
+      }
+      payload.plugin_mount_prefix = validated.normalizedPluginMountPrefix;
+      payload.plugin_dynamic_fallback = Boolean(form.pluginDynamicFallback);
+      payload.plugin_cache_html = Boolean(form.pluginCacheHtml);
+      payload.plugin_isolated_storage = form.pluginIsolatedStorage ?? 'per_domain';
+      payload.plugin_safe_mode_static_fallback = Boolean(form.pluginSafeModeStaticFallback);
+      payload.zip_spa_fallback = Boolean(form.zipSpaFallback);
     } else {
       payload.zip_spa_fallback = Boolean(form.zipSpaFallback);
     }
 
+    return payload;
+  }
+
+  function buildPluginSiteBindPayload(validated: ReturnType<typeof validateDomainForm>) {
+    const payload: Record<string, unknown> = {
+      host: validated.normalizedHost,
+      plugin_slug: validated.normalizedPluginSlug,
+      mount_prefix: validated.normalizedPluginMountPrefix,
+      isolated_storage: form.pluginIsolatedStorage ?? 'per_domain',
+      dynamic_fallback: Boolean(form.pluginDynamicFallback),
+      cache_html: Boolean(form.pluginCacheHtml),
+      zip_spa_fallback: Boolean(form.zipSpaFallback),
+      safe_mode_static_fallback: Boolean(form.pluginSafeModeStaticFallback),
+      enabled: form.enabled,
+      aliases: validated.normalizedAliases,
+      canonical_redirect: form.canonicalRedirect,
+      cache_public: form.cachePublic,
+      cache_ttl_sec: Math.max(0, Math.round(form.cacheTtlSec)),
+      seo_allow_bots: form.seoAllowBots,
+      notes: form.notes.trim(),
+    };
+    if ((form.pluginVersion ?? '').trim()) {
+      payload.plugin_version = (form.pluginVersion ?? '').trim();
+    }
+    return payload;
+  }
+
+  function buildPluginSiteDeployPayload(
+    validated: ReturnType<typeof validateDomainForm>,
+    uploadId?: string
+  ) {
+    const payload: Record<string, unknown> = {
+      host: validated.normalizedHost,
+      mount_prefix: validated.normalizedPluginMountPrefix,
+      isolated_storage: form.pluginIsolatedStorage ?? 'per_domain',
+      dynamic_fallback: Boolean(form.pluginDynamicFallback),
+      cache_html: Boolean(form.pluginCacheHtml),
+      zip_spa_fallback: Boolean(form.zipSpaFallback),
+      safe_mode_static_fallback: Boolean(form.pluginSafeModeStaticFallback),
+      enabled: form.enabled,
+      aliases: validated.normalizedAliases,
+      canonical_redirect: form.canonicalRedirect,
+      cache_public: form.cachePublic,
+      cache_ttl_sec: Math.max(0, Math.round(form.cacheTtlSec)),
+      seo_allow_bots: form.seoAllowBots,
+      notes: form.notes.trim(),
+    };
+    if (uploadId) {
+      payload.upload_id = uploadId;
+    } else if (pluginSiteDeployDraft.sourceKind === 'upload') {
+      payload.upload_id = '<staged_plugin_upload_id>';
+    } else if (pluginSiteDeployDraft.sourceKind === 'git') {
+      payload.git_url = pluginSiteDeployDraft.remoteUrl.trim();
+      if (pluginSiteDeployDraft.ref.trim()) payload.ref = pluginSiteDeployDraft.ref.trim();
+      if (pluginSiteDeployDraft.subpath.trim()) {
+        payload.subpath = pluginSiteDeployDraft.subpath.trim();
+      }
+    } else {
+      payload.url = pluginSiteDeployDraft.remoteUrl.trim();
+    }
+    if (pluginSiteDeployDraft.sha256.trim()) {
+      payload.sha256 = pluginSiteDeployDraft.sha256.trim();
+    }
+    if (pluginSiteDeployDraft.credentialId.trim()) {
+      payload.credential_id = pluginSiteDeployDraft.credentialId.trim();
+    }
+    if (pluginSiteDeployDraft.signature.trim()) {
+      payload.signature = pluginSiteDeployDraft.signature.trim();
+    }
+    if (pluginSiteDeployDraft.signatureKeyId.trim()) {
+      payload.signature_key_id = pluginSiteDeployDraft.signatureKeyId.trim();
+    }
     return payload;
   }
 
@@ -457,15 +610,47 @@ export default function DomainsPanel({
     const hasZipArchive = Boolean(
       stagedZip?.uploadId || (!activeHost && stagedZip) || hasExistingLiveZip
     );
+    const isPluginSiteDeploy = form.mode === 'plugin_site' && pluginSiteSourceMode === 'deploy';
     const validation = validateDomainForm(form, {
       maxHtmlBytes,
       requireHtml: !editingHost,
       requireZipArchive: true,
       hasZipArchive,
+      requirePluginSlug: !isPluginSiteDeploy,
     });
 
-    if (!validation.ok) {
-      setFormErrors(validation.errors);
+    const extraErrors: string[] = [];
+    if (isPluginSiteDeploy) {
+      if (pluginSiteDeployDraft.sourceKind === 'upload') {
+        if (!pluginSiteDeployDraft.zipFile) {
+          extraErrors.push('Select a Site App .zip archive before deploying.');
+        } else {
+          if (pluginSiteDeployDraft.preflight?.error) {
+            extraErrors.push(pluginSiteDeployDraft.preflight.error);
+          }
+          if (
+            pluginSiteDeployDraft.preflight?.manifestValidation &&
+            !pluginSiteDeployDraft.preflight.manifestValidation.ok
+          ) {
+            extraErrors.push(...pluginSiteDeployDraft.preflight.manifestValidation.errors);
+          }
+          if (
+            pluginSiteDeployDraft.preflight?.siteAppValidation &&
+            !pluginSiteDeployDraft.preflight.siteAppValidation.ok
+          ) {
+            extraErrors.push(...pluginSiteDeployDraft.preflight.siteAppValidation.errors);
+          }
+          if (pluginSiteDeployDraft.preflight?.securityScan?.blocked) {
+            extraErrors.push('PHP static security scan blocked unsafe primitives in this ZIP.');
+          }
+        }
+      } else if (!pluginSiteDeployDraft.remoteUrl.trim()) {
+        extraErrors.push('Enter an HTTPS .zip or Git repository URL for the Site App.');
+      }
+    }
+
+    if (!validation.ok || extraErrors.length > 0) {
+      setFormErrors([...validation.errors, ...extraErrors]);
       return;
     }
 
@@ -486,6 +671,60 @@ export default function DomainsPanel({
     setError(null);
     setNotice(null);
     try {
+      if (form.mode === 'plugin_site') {
+        if (pluginSiteSourceMode === 'deploy') {
+          let uploadId = '';
+          if (pluginSiteDeployDraft.sourceKind === 'upload' && pluginSiteDeployDraft.zipFile) {
+            const buf = new Uint8Array(await pluginSiteDeployDraft.zipFile.arrayBuffer());
+            const CHUNK_SIZE = 512 * 1024;
+            const totalChunks = Math.max(1, Math.ceil(buf.byteLength / CHUNK_SIZE));
+            for (let i = 0; i < totalChunks; i++) {
+              const slice = buf.subarray(
+                i * CHUNK_SIZE,
+                Math.min(buf.byteLength, (i + 1) * CHUNK_SIZE)
+              );
+              const stageRes = await proxyCall<{ upload_id?: string }>('plugins.zip.stage', {
+                upload_id: uploadId || undefined,
+                chunk_index: i,
+                total_chunks: totalChunks,
+                chunk_base64: uint8ToBase64(slice),
+              });
+              if (!stageRes?.ok || !stageRes.data?.upload_id) {
+                setFormErrors([stageRes?.error || 'Failed to stage Site App ZIP on PHP host.']);
+                return;
+              }
+              uploadId = stageRes.data.upload_id;
+            }
+          }
+
+          const deployPayload = buildPluginSiteDeployPayload(validation, uploadId || undefined);
+          const deployRes = await proxyCall('domains.plugin_site.deploy', deployPayload);
+          if (!deployRes?.ok) {
+            setFormErrors([deployRes?.error || 'Failed to deploy Site App on PHP host.']);
+            return;
+          }
+          setNotice(
+            `Deployed Site App to ${validation.normalizedHost} (mount ${validation.normalizedPluginMountPrefix}) and recompiled OPcache registry.`
+          );
+          closeEditor();
+          await loadDomains();
+          return;
+        }
+
+        const bindPayload = buildPluginSiteBindPayload(validation);
+        const bindRes = await proxyCall('domains.plugin_site.bind', bindPayload);
+        if (!bindRes?.ok) {
+          setFormErrors([bindRes?.error || 'Failed to bind Site App to domain on PHP host.']);
+          return;
+        }
+        setNotice(
+          `Bound Site App "${validation.normalizedPluginSlug}" to ${validation.normalizedHost} (${validation.normalizedPluginMountPrefix}) and recompiled OPcache registry.`
+        );
+        closeEditor();
+        await loadDomains();
+        return;
+      }
+
       if (form.mode === 'zip_site') {
         if (stagedZip?.uploadId) {
           const pubPayload = buildZipPublishPayload(validation);
@@ -607,10 +846,12 @@ export default function DomainsPanel({
   }
 
   async function handleCopyMcpPayload() {
+    const isPluginSiteDeploy = form.mode === 'plugin_site' && pluginSiteSourceMode === 'deploy';
     const validation = validateDomainForm(form, {
       maxHtmlBytes,
       requireHtml: !editingHost,
       requireZipArchive: false,
+      requirePluginSlug: !isPluginSiteDeploy,
     });
     if (!validation.ok) {
       setFormErrors(validation.errors);
@@ -619,7 +860,19 @@ export default function DomainsPanel({
     setFormErrors([]);
 
     let mcpObject: Record<string, unknown>;
-    if (form.mode === 'zip_site') {
+    if (form.mode === 'plugin_site') {
+      if (pluginSiteSourceMode === 'deploy') {
+        mcpObject = {
+          tool: 'papihost_domains_plugin_site_deploy',
+          arguments: buildPluginSiteDeployPayload(validation),
+        };
+      } else {
+        mcpObject = {
+          tool: 'papihost_domains_plugin_site_bind',
+          arguments: buildPluginSiteBindPayload(validation),
+        };
+      }
+    } else if (form.mode === 'zip_site') {
       if (hasExistingLiveZip && !stagedZip?.uploadId) {
         mcpObject = {
           tool: 'papihost_domains_zip_set_docroot',
@@ -658,7 +911,7 @@ export default function DomainsPanel({
     setError(null);
     setNotice(null);
     try {
-      const res = await proxyCall('domains.upsert', {
+      const payload: Record<string, unknown> = {
         host: record.host,
         mode: record.mode,
         enabled: !record.enabled,
@@ -674,12 +927,47 @@ export default function DomainsPanel({
         proxy_max_bytes: record.proxy_max_bytes,
         zip_spa_fallback: Boolean(record.zip_spa_fallback),
         notes: record.notes,
-      });
+      };
+      if (record.mode === 'plugin_site') {
+        payload.plugin_slug = record.plugin_slug;
+        payload.plugin_version = record.plugin_version;
+        payload.plugin_mount_prefix = record.plugin_mount_prefix ?? '/api';
+        payload.plugin_dynamic_fallback = Boolean(record.plugin_dynamic_fallback);
+        payload.plugin_cache_html = Boolean(record.plugin_cache_html);
+        payload.plugin_isolated_storage = record.plugin_isolated_storage ?? 'per_domain';
+        payload.plugin_safe_mode_static_fallback = Boolean(
+          record.plugin_safe_mode_static_fallback
+        );
+      }
+      const res = await proxyCall('domains.upsert', payload);
       if (!res?.ok) {
         setError(res?.error || `Could not update status for ${record.host}.`);
         return;
       }
       setNotice(`${record.host} is now ${!record.enabled ? 'active' : 'disabled'}.`);
+      await loadDomains();
+    } finally {
+      setBusyHost(null);
+    }
+  }
+
+  async function handleRollbackPluginSite(record: ManagedDomainRecord) {
+    if (!activeHost || activeHost.readOnly || !record.plugin_previous_version) return;
+    setBusyHost(record.host);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await proxyCall('domains.plugin_site.rollback', {
+        host: record.host,
+        target_version: record.plugin_previous_version,
+      });
+      if (!res?.ok) {
+        setError(res?.error || `Failed to roll back ${record.host}.`);
+        return;
+      }
+      setNotice(
+        `Rolled back ${record.host} to ${record.plugin_slug}@${record.plugin_previous_version} and recompiled DomainRegistry.`
+      );
       await loadDomains();
     } finally {
       setBusyHost(null);
@@ -748,7 +1036,7 @@ export default function DomainsPanel({
             Multi-Domain Routing
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Serve Single HTML pages, ZIP archive static sites, or hardened read-only proxies from one shared{' '}
+            Serve Single HTML pages, ZIP archive static sites, Plugin Site Apps, or hardened read-only proxies from one shared{' '}
             <code className="font-mono text-xs text-slate-800">public/index.php</code>.
           </p>
         </div>
@@ -809,6 +1097,10 @@ export default function DomainsPanel({
           <span className="text-slate-300" aria-hidden="true">·</span>
           <span className="tabular-nums">
             <strong className="font-semibold text-slate-900">{summary.zip_site}</strong> ZIP sites
+          </span>
+          <span className="text-slate-300" aria-hidden="true">·</span>
+          <span className="tabular-nums">
+            <strong className="font-semibold text-violet-700">{summary.plugin_site ?? 0}</strong> Site Apps
           </span>
           <span className="text-slate-300" aria-hidden="true">·</span>
           <span className="tabular-nums">
@@ -908,7 +1200,7 @@ export default function DomainsPanel({
             {/* Mode Segmented Switch */}
             <div>
               <span className="block text-xs font-medium text-slate-700 mb-1.5">Routing Mode</span>
-              <div className="inline-grid grid-cols-3 border border-slate-300 rounded-lg overflow-hidden bg-slate-50">
+              <div className="inline-grid grid-cols-2 sm:grid-cols-4 border border-slate-300 rounded-lg overflow-hidden bg-slate-50">
                 <button
                   type="button"
                   onClick={() => handleModeSwitch('single_html')}
@@ -936,7 +1228,7 @@ export default function DomainsPanel({
                 <button
                   type="button"
                   onClick={() => handleModeSwitch('zip_site')}
-                  className={`h-9 px-3.5 text-xs font-medium inline-flex items-center justify-center gap-1.5 border-l border-slate-300 transition-colors whitespace-nowrap ${
+                  className={`h-9 px-3.5 text-xs font-medium inline-flex items-center justify-center gap-1.5 border-t sm:border-t-0 sm:border-l border-slate-300 transition-colors whitespace-nowrap ${
                     form.mode === 'zip_site'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-700 hover:bg-slate-100'
@@ -944,6 +1236,18 @@ export default function DomainsPanel({
                 >
                   <FolderArchive className="w-3.5 h-3.5 shrink-0" />
                   <span>ZIP Site</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleModeSwitch('plugin_site')}
+                  className={`h-9 px-3.5 text-xs font-medium inline-flex items-center justify-center gap-1.5 border-t sm:border-t-0 border-l border-slate-300 transition-colors whitespace-nowrap ${
+                    form.mode === 'plugin_site'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Puzzle className="w-3.5 h-3.5 shrink-0" />
+                  <span>Plugin Site</span>
                 </button>
               </div>
             </div>
@@ -1219,6 +1523,20 @@ export default function DomainsPanel({
                   Upstream cookies and hop-by-hop headers are stripped automatically.
                 </p>
               </div>
+            ) : form.mode === 'plugin_site' ? (
+              <DomainPluginSiteSection
+                form={form}
+                editingRecord={editingRecord}
+                installedSiteApps={installedSiteApps}
+                sourceMode={pluginSiteSourceMode}
+                deployDraft={pluginSiteDeployDraft}
+                onSourceModeChange={(nextSource) => {
+                  setPluginSiteSourceMode(nextSource);
+                  setFormErrors([]);
+                }}
+                onFormPatch={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
+                onDeployDraftChange={setPluginSiteDeployDraft}
+              />
             ) : (
               <DomainZipPicker
                 key={editingRecord?.host ?? 'new-zip-domain'}
@@ -1368,13 +1686,19 @@ export default function DomainsPanel({
                     {saving
                       ? form.mode === 'zip_site' && stagedZip?.uploadId
                         ? 'Publishing ZIP...'
-                        : 'Saving...'
+                        : form.mode === 'plugin_site' && pluginSiteSourceMode === 'deploy'
+                          ? 'Deploying Site App...'
+                          : 'Saving...'
                       : activeHost
                         ? form.mode === 'zip_site' && stagedZip?.uploadId
                           ? 'Publish ZIP Site'
-                          : editingHost
-                            ? 'Save Domain'
-                            : 'Create Domain'
+                          : form.mode === 'plugin_site'
+                            ? pluginSiteSourceMode === 'deploy'
+                              ? 'Deploy Site App'
+                              : 'Bind Site App'
+                            : editingHost
+                              ? 'Save Domain'
+                              : 'Create Domain'
                         : 'Validate Configuration'}
                   </span>
                 </button>
@@ -1415,19 +1739,20 @@ export default function DomainsPanel({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter by hostname, alias, docroot, or URL..."
+                placeholder="Filter by hostname, alias, plugin slug, docroot, or URL..."
                 aria-label="Filter managed domains"
                 className="w-full h-9 pl-9 pr-3 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600"
               />
             </div>
 
-            <div className="inline-flex border border-slate-300 rounded-lg overflow-hidden bg-slate-50 self-start sm:self-auto">
+            <div className="inline-flex flex-wrap border border-slate-300 rounded-lg overflow-hidden bg-slate-50 self-start sm:self-auto">
               {(
                 [
                   { id: 'all', label: 'All' },
                   { id: 'single_html', label: 'Single HTML' },
                   { id: 'proxy', label: 'Site Proxy' },
                   { id: 'zip_site', label: 'ZIP Site' },
+                  { id: 'plugin_site', label: 'Plugin Site' },
                 ] as const
               ).map((tab, idx) => (
                 <button
@@ -1460,7 +1785,7 @@ export default function DomainsPanel({
               </p>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
                 {domains.length === 0
-                  ? 'Create your first domain in Single HTML, ZIP Site, or Site Proxy mode. All domains share the same IONOS DocumentRoot.'
+                  ? 'Create your first domain in Single HTML, ZIP Site, Plugin Site App, or Site Proxy mode. All domains share the same IONOS DocumentRoot.'
                   : 'Try clearing the search term or switching the mode filter.'}
               </p>
               {domains.length === 0 && !activeHost.readOnly && (
@@ -1478,6 +1803,13 @@ export default function DomainsPanel({
                     className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg"
                   >
                     New ZIP Site
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCreateEditor('plugin_site')}
+                    className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg"
+                  >
+                    New Plugin Site
                   </button>
                   <button
                     type="button"
@@ -1532,6 +1864,11 @@ export default function DomainsPanel({
                               <FolderArchive className="w-3.5 h-3.5 text-teal-600" />
                               <span>ZIP Site</span>
                             </>
+                          ) : record.mode === 'plugin_site' ? (
+                            <>
+                              <Puzzle className="w-3.5 h-3.5 text-violet-600" />
+                              <span>Plugin Site</span>
+                            </>
                           ) : (
                             <>
                               <Link2 className="w-3.5 h-3.5 text-indigo-600" />
@@ -1545,7 +1882,9 @@ export default function DomainsPanel({
                             ? formatBytes(record.html_size_bytes ?? record.html_bytes)
                             : record.mode === 'zip_site'
                               ? `${record.zip_docroot ? `/${record.zip_docroot}` : '/'} · ${record.zip_file_count ?? 0} files · ${formatBytes(record.zip_size_bytes)}`
-                              : record.proxy_target_url || '—'}
+                              : record.mode === 'plugin_site'
+                                ? `${record.plugin_slug || '—'}@${record.plugin_version || 'active'} · ${record.plugin_mount_prefix || '/api'} · ${record.plugin_isolated_storage || 'per_domain'}`
+                                : record.proxy_target_url || '—'}
                         </span>
                         {record.mode === 'zip_site' && record.zip_source_type && (
                           <>
@@ -1601,6 +1940,17 @@ export default function DomainsPanel({
                               <Pencil className="w-3 h-3" />
                               <span>Edit</span>
                             </button>
+                            {record.mode === 'plugin_site' && record.plugin_previous_version && (
+                              <button
+                                type="button"
+                                disabled={isBusy || activeHost.readOnly}
+                                onClick={() => handleRollbackPluginSite(record)}
+                                className="h-8 px-2.5 bg-white hover:bg-amber-50 border border-amber-300 rounded text-amber-800 inline-flex items-center gap-1 disabled:opacity-50"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Rollback ({record.plugin_previous_version})</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={isBusy}
@@ -1698,6 +2048,11 @@ export default function DomainsPanel({
                                   <FolderArchive className="w-3.5 h-3.5 text-teal-600" />
                                   <span>ZIP Site</span>
                                 </>
+                              ) : record.mode === 'plugin_site' ? (
+                                <>
+                                  <Puzzle className="w-3.5 h-3.5 text-violet-600" />
+                                  <span>Plugin Site</span>
+                                </>
                               ) : (
                                 <>
                                   <Link2 className="w-3.5 h-3.5 text-indigo-600" />
@@ -1728,6 +2083,20 @@ export default function DomainsPanel({
                                       ? 'HTTPS URL'
                                       : 'Upload'}
                                   {record.zip_spa_fallback ? ' · SPA' : ''}
+                                </div>
+                              </div>
+                            ) : record.mode === 'plugin_site' ? (
+                              <div className="space-y-0.5">
+                                <div
+                                  className="font-mono text-slate-800 truncate max-w-[240px]"
+                                  title={`${record.plugin_slug || '—'}@${record.plugin_version || 'active'}`}
+                                >
+                                  {record.plugin_slug || '—'}@{record.plugin_version || 'active'}
+                                </div>
+                                <div className="text-[11px] text-slate-500 font-mono">
+                                  {record.plugin_mount_prefix || '/api'} ·{' '}
+                                  {record.plugin_isolated_storage || 'per_domain'}
+                                  {record.plugin_dynamic_fallback ? ' · SSR' : ''}
                                 </div>
                               </div>
                             ) : (
@@ -1790,6 +2159,18 @@ export default function DomainsPanel({
                                   <Pencil className="w-3 h-3" />
                                   <span>Edit</span>
                                 </button>
+                                {record.mode === 'plugin_site' && record.plugin_previous_version && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy || activeHost.readOnly}
+                                    onClick={() => handleRollbackPluginSite(record)}
+                                    className="h-7 px-2 bg-white hover:bg-amber-50 border border-amber-300 rounded text-amber-800 inline-flex items-center gap-1 disabled:opacity-50"
+                                    title={`Rollback ${record.host} to ${record.plugin_previous_version}`}
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>Rollback</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   disabled={isBusy}

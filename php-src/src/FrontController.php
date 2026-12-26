@@ -604,6 +604,10 @@ final class FrontController
             return $this->applyFrontSitePluginFilters($prepared, $pluginRuntime, $pluginRequestCtx);
         }
 
+        if ($mode === 'plugin_site') {
+            return $this->preparePluginSiteResponse($domainConfig, $requestHost, $primaryHost, $rawUriPath, $srv, $config, $cacheConfig, $pluginRuntime, $pluginRequestCtx);
+        }
+
         $staticHandler = new StaticSiteHandler($config, $cacheConfig);
         $prepared = $staticHandler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv);
         if ($prepared === null) {
@@ -624,6 +628,209 @@ final class FrontController
             }
             return null;
         }
+        return $this->applyFrontSitePluginFilters($prepared, $pluginRuntime, $pluginRequestCtx);
+    }
+
+    /**
+     * Evaluates a `plugin_site` domain request:
+     *  1. Enforces safe_mode / circuit-breaker degradation (`503` or opt-in static-only fallback).
+     *  2. Dispatches clean domain-mounted API routes (`plugin_mount_prefix`, default `/api/*`) to the
+     *     pinned plugin version with per-domain isolated storage and `Cache-Control: no-store`.
+     *  3. Serves static files lazily from the pinned plugin version's 1-inode `site.zip` via `ZipSiteHandler`
+     *     (respecting `plugin_cache_html` so dynamic HTML never warms Tier-1 Apache bypass unintentionally).
+     *  4. Dispatches opt-in `plugin_dynamic_fallback` on static 404 misses.
+     *
+     * @param array<string, mixed> $domainConfig
+     * @param array<string, mixed> $srv
+     * @param array<string, mixed> $config
+     * @param array<string, mixed> $pluginRequestCtx
+     * @return array<string, mixed>
+     */
+    private function preparePluginSiteResponse(
+        array $domainConfig,
+        string $requestHost,
+        string $primaryHost,
+        string $rawUriPath,
+        array $srv,
+        array $config,
+        CacheConfig $cacheConfig,
+        ?Plugins\PluginRuntime $pluginRuntime,
+        array $pluginRequestCtx
+    ): array {
+        $slug = strtolower(trim((string) ($domainConfig['plugin_slug'] ?? '')));
+        $pinnedVersion = is_string($domainConfig['plugin_version'] ?? null) ? trim((string) $domainConfig['plugin_version']) : null;
+        $mountPrefix = trim((string) ($domainConfig['plugin_mount_prefix'] ?? '/api'));
+        $dynamicFallback = ($domainConfig['plugin_dynamic_fallback'] ?? false) === true;
+        $isolatedStorage = strtolower(trim((string) ($domainConfig['plugin_isolated_storage'] ?? 'per_domain'))) !== 'shared';
+        $safeModeStaticFallback = ($domainConfig['plugin_safe_mode_static_fallback'] ?? false) === true;
+        $method = (string) ($pluginRequestCtx['method'] ?? 'GET');
+
+        $isApiRoute = $mountPrefix !== ''
+            && ($rawUriPath === $mountPrefix || str_starts_with($rawUriPath, $mountPrefix . '/'));
+
+        $isHealthy = $pluginRuntime !== null
+            && $slug !== ''
+            && $pluginRuntime->isPluginHealthyForDomain($slug, $primaryHost);
+
+        if (!$isHealthy) {
+            if ($safeModeStaticFallback && !$isApiRoute) {
+                $handler = new ZipSiteHandler($config, $cacheConfig);
+                $plan = $handler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv);
+                $plan['headers']['X-PapiHost-Degraded'] = 'safe-mode-static';
+                return [
+                    'status' => $plan['status'],
+                    'headers' => $plan['headers'],
+                    'sendBody' => $plan['sendBody'],
+                    'file_path' => $plan['file_path'] ?? '',
+                    'body' => $plan['body'],
+                    'cache_uri' => $plan['cache_uri'],
+                    'cached_path' => $plan['cached_path'],
+                    'zip_stream' => $plan['zip_stream'],
+                ];
+            }
+
+            $body = $isApiRoute
+                ? (json_encode(['ok' => false, 'error' => 'Site App runtime is currently disabled or in safe mode.']) ?: '{}')
+                : "503 Service Unavailable\n";
+            $contentType = $isApiRoute ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8';
+            return [
+                'status' => 503,
+                'headers' => [
+                    'Content-Type' => $contentType,
+                    'Cache-Control' => 'no-store, max-age=0',
+                    'X-Content-Type-Options' => 'nosniff',
+                    'X-PapiHost-Mode' => 'plugin_site',
+                    'X-PapiHost-Degraded' => 'safe-mode',
+                ],
+                'sendBody' => $method !== 'HEAD',
+                'file_path' => '',
+                'body' => $body,
+                'cache_uri' => $rawUriPath,
+                'cached_path' => null,
+                'zip_stream' => null,
+            ];
+        }
+
+        if ($isApiRoute) {
+            $subpath = substr($rawUriPath, strlen($mountPrefix));
+            if (!is_string($subpath) || $subpath === '') {
+                $subpath = '/';
+            }
+
+            $rawBody = is_string($srv['PAPIHOST_RAW_BODY'] ?? null)
+                ? (string) $srv['PAPIHOST_RAW_BODY']
+                : (string) @file_get_contents('php://input');
+
+            $isAdmin = false;
+            try {
+                $security = new Security($config);
+                $mcpAuth = $security->authenticateMcpRequest();
+                if (($mcpAuth['ok'] ?? false) === true && in_array((string) ($mcpAuth['tier'] ?? ''), ['root_admin', 'admin'], true)) {
+                    $isAdmin = true;
+                }
+            } catch (\Throwable) {
+                $isAdmin = false;
+            }
+
+            $routeRequest = [
+                'method' => $method,
+                'path' => $subpath,
+                'full_path' => $rawUriPath,
+                'host' => $primaryHost,
+                'request_host' => $requestHost,
+                'query' => $this->queryOverride ?? $_GET,
+                'body' => $rawBody,
+                'json' => $rawBody !== '' ? json_decode($rawBody, true) : null,
+                'is_admin' => $isAdmin,
+                'domain' => $domainConfig,
+            ];
+
+            $apiResp = $pluginRuntime->dispatchDomainRoute(
+                $slug,
+                $pinnedVersion,
+                $primaryHost,
+                $method,
+                $subpath,
+                $routeRequest,
+                $isolatedStorage
+            );
+
+            if ($apiResp === null) {
+                return [
+                    'status' => 404,
+                    'headers' => [
+                        'Content-Type' => 'application/json; charset=utf-8',
+                        'Cache-Control' => 'no-store, max-age=0',
+                        'X-Content-Type-Options' => 'nosniff',
+                        'X-PapiHost-Mode' => 'plugin_site',
+                    ],
+                    'sendBody' => $method !== 'HEAD',
+                    'file_path' => '',
+                    'body' => json_encode(['ok' => false, 'error' => 'Site App route not found.']) ?: '{}',
+                    'cache_uri' => $rawUriPath,
+                    'cached_path' => null,
+                    'zip_stream' => null,
+                ];
+            }
+
+            $headers = $apiResp['headers'];
+            $headers['X-Content-Type-Options'] = 'nosniff';
+            $headers['X-PapiHost-Mode'] = 'plugin_site';
+            $headers = $pluginRuntime->filterResponseHeaders($headers, $pluginRequestCtx);
+
+            return [
+                'status' => $apiResp['status'],
+                'headers' => $headers,
+                'sendBody' => $method !== 'HEAD' && $apiResp['body'] !== '',
+                'file_path' => '',
+                'body' => $apiResp['body'],
+                'cache_uri' => $rawUriPath,
+                'cached_path' => null,
+                'zip_stream' => null,
+            ];
+        }
+
+        // Static-first delivery from pinned plugin version's 1-inode site.zip
+        $handler = new ZipSiteHandler($config, $cacheConfig);
+        $plan = $handler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv);
+
+        if ($plan['status'] === 404 && $dynamicFallback) {
+            $fallbackCtx = array_merge($pluginRequestCtx, [
+                'host' => $primaryHost,
+                'request_host' => $requestHost,
+                'path' => $rawUriPath,
+            ]);
+            $dynamicResp = $pluginRuntime->runDomainDynamicFallback(
+                $slug,
+                $pinnedVersion,
+                $primaryHost,
+                $fallbackCtx,
+                $isolatedStorage
+            );
+            if ($dynamicResp !== null) {
+                $dynHeaders = $dynamicResp['headers'];
+                $dynHeaders['X-Content-Type-Options'] = 'nosniff';
+                $dynHeaders['X-PapiHost-Mode'] = 'plugin_site';
+                $plan['status'] = $dynamicResp['status'];
+                $plan['headers'] = $dynHeaders;
+                $plan['body'] = $dynamicResp['body'];
+                $plan['sendBody'] = $method !== 'HEAD' && $dynamicResp['body'] !== '';
+                $plan['file_path'] = '';
+                $plan['zip_stream'] = null;
+            }
+        }
+
+        $prepared = [
+            'status' => $plan['status'],
+            'headers' => $plan['headers'],
+            'sendBody' => $plan['sendBody'],
+            'file_path' => $plan['file_path'] ?? '',
+            'body' => $plan['body'],
+            'cache_uri' => $plan['cache_uri'],
+            'cached_path' => $plan['cached_path'],
+            'zip_stream' => $plan['zip_stream'],
+        ];
+
         return $this->applyFrontSitePluginFilters($prepared, $pluginRuntime, $pluginRequestCtx);
     }
 

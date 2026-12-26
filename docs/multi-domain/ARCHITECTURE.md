@@ -26,6 +26,7 @@ Incoming HTTPS Request (Host: launch.example.com)
      ├─ mode='single_html' -> SingleHtmlHandler (storage/domains/{host}/index.html + PublicPageCache)
      ├─ mode='proxy'       -> ReverseProxyHandler (ProxySecurityGuard + pinned cURL + optional PublicPageCache)
      ├─ mode='zip_site'    -> ZipSiteHandler (storage/domains/{host}/site.zip @ zip_docroot + PublicPageCache)
+     ├─ mode='plugin_site' -> Site App Hybrid Pipeline (clean /api/* mount + installed/<slug>/<ver>/site.zip + opt-in SSR fallback)
      └─ mode='static'      -> Existing public_root static delivery (backward compatible)
   4. Default Fallback:
      LandingPage on '/' (management hosts) or 404 Not Found.
@@ -78,6 +79,15 @@ Every new multi-domain capability (such as Phase 2 `zip_site`) MUST follow six a
   - `zip_spa_fallback INTEGER NOT NULL DEFAULT 0` — When `1`, extensionless 404 routes (e.g., `/dashboard/settings`) fall back to `<zip_docroot>/index.html` with `200 OK` (for React/Vite/Vue/Next static exports), while missing static assets (`.js`, `.css`, `.png`, etc.) still return `404`.
   - `zip_source_type TEXT NOT NULL DEFAULT "upload"` — Provenance of the active archive: `'upload'` (local file upload), `'github'` (GitHub repository/branch/release URL), or `'url'` (direct HTTPS `.zip` URL).
   - `zip_source_url TEXT NULL` — Normalized source HTTPS URL persisted for `'github'` / `'url'` archives (strictly stripping any credentials/tokens; enables 1-click re-fetch & update).
+- **Phase 3 Additive Columns (`plugin_site` Site App mode — added via idempotent `ALTER TABLE`)**:
+  - `plugin_slug TEXT NULL` — Bound Site App plugin slug (`storage/plugins/installed/<slug>/<version>/`).
+  - `plugin_version TEXT NULL` — Pinned SemVer version for this domain (enables staging vs production pinning and 1-to-many reuse).
+  - `plugin_previous_version TEXT NULL` — Last pinned SemVer version for atomic 1-click domain rollback (`domains.plugin_site.rollback`).
+  - `plugin_mount_prefix TEXT NOT NULL DEFAULT "/api"` — Clean domain API route prefix (never collides with `/_forms`, `/_plugins`, `/mcp`, `/workspace`, or `/forms-builder`; never exposed on `management_hosts`).
+  - `plugin_dynamic_fallback INTEGER NOT NULL DEFAULT 0` — When `1`, unmatched static 404 paths invoke the pinned plugin's `front_site.not_found` SSR hook (`Cache-Control: no-store`).
+  - `plugin_cache_html INTEGER NOT NULL DEFAULT 0` — Opt-in Tier-1 Apache caching for static HTML pages (static assets under `site.docroot` cache normally; API/SSR never cache).
+  - `plugin_isolated_storage TEXT NOT NULL DEFAULT "per_domain"` — `'per_domain'` (default: isolated `storage/domains/<host>/data/<slug>.sqlite` + `__dom:<host>:*` KV keys) or `'shared'`.
+  - `plugin_safe_mode_static_fallback INTEGER NOT NULL DEFAULT 0` — When `1`, serve static files from `site.zip` if `plugins.safe_mode` or circuit breaker is tripped (while `/api/*` returns `503`).
 
 ### 3.2 Private Payload Storage (`storage/domains/`)
 
@@ -88,7 +98,10 @@ storage/domains/
 │   └── dzip_<16hex>.json              # Chunk cursor, received_bytes, sha256, created_at
 └── <sanitized-host>/
     ├── index.html                     # Phase 1: Single-HTML payload (max 2 MB default)
-    └── site.zip                       # Phase 2: Immutable site archive (1 inode per domain!)
+    ├── site.zip                       # Phase 2: Immutable static site archive (1 inode per domain)
+    └── data/                          # Phase 3: Per-domain isolated Site App SQLite databases
+        ├── <slug>.sqlite              # PRAGMA journal_mode = DELETE (IONOS NFS-safe)
+        └── <slug>.sqlite.bak.<ts>     # Automatic pre-upgrade snapshots (retain last 2)
 ```
 
 - All paths are confined strictly outside `public/` using `SafePath::sanitizeHost()` and `realpath()` boundary verification.
@@ -96,9 +109,10 @@ storage/domains/
 
 ### 3.3 OPcache Runtime Map (`config/domains.cache.php`)
 
-- Rebuilt atomically by `DomainManager::rebuildRegistry()` via `DomainRegistry::rebuild()` after every mutation (`upsert`, `setHtml`, `publishZip`, `setZipDocroot`, `delete`).
+- Rebuilt atomically by `DomainManager::rebuildRegistry()` via `DomainRegistry::rebuild()` after every mutation (`upsert`, `setHtml`, `publishZip`, `setZipDocroot`, `deployPluginSite`, `bindPluginSite`, `rollbackPluginSite`, `delete`).
 - Merges static `config['domains']` with dynamic SQLite rows (dynamic rows take deterministic precedence).
-- For `mode='zip_site'`, exports `zip_file` (confined absolute path to `storage/domains/<host>/site.zip`), `zip_docroot`, `zip_sha256`, and `zip_spa_fallback` so `FrontController` needs zero SQLite calls per request.
+- For `mode='zip_site'`, exports `zip_file`, `zip_docroot`, `zip_sha256`, and `zip_spa_fallback` so `FrontController` needs zero SQLite calls per request.
+- For `mode='plugin_site'`, exports `plugin_slug`, `plugin_version`, `plugin_previous_version`, `plugin_mount_prefix`, `plugin_dynamic_fallback`, `plugin_cache_html`, `plugin_isolated_storage`, `plugin_safe_mode_static_fallback`, and resolved `zip_file` (`storage/plugins/installed/<slug>/<version>/site.zip`) + `zip_docroot`.
 
 ---
 
@@ -264,3 +278,14 @@ On a `GET` or `HEAD` cache miss for a `zip_site` domain:
   - `papihost_domains_zip_publish`
   - `papihost_domains_zip_set_docroot`
 - **Console UI**: `DomainZipPicker` embedded inside `DomainsPanel` as the 3rd routing mode (`ZIP Site`), supporting three archive sources (**Upload `.zip`**, **GitHub Repo URL**, **Direct ZIP URL**), interactive folder tree exploration, one-click candidate docroot selection, chunked upload / remote fetch progress, 1-click re-sync from saved URL, and post-publish docroot switching.
+
+### Phase 3 Endpoints (`plugin_site` Site Apps — Implemented)
+- **Signed REST API (`/api/domains.plugin_site.*`)**:
+  - `domains.plugin_site.deploy` — Install a Site App plugin ZIP (staged upload, inline base64, HTTPS `.zip` URL, or Git repo) after strict manifest v1.1, static/PHP separation, and PHP tokenizer security checks, then bind the domain in `plugin_site` mode with isolated storage and OPcache recompilation.
+  - `domains.plugin_site.bind` — Bind an already-installed Site App plugin (and optional pinned `plugin_version`) to a managed domain with per-domain SQLite/KV isolation, automatic pre-upgrade `.sqlite.bak.<timestamp>` snapshots, and `plugin.upgraded` hook dispatch on version changes.
+  - `domains.plugin_site.rollback` — Atomically revert a `plugin_site` domain to `plugin_previous_version`, purge Tier-1 caches for host + aliases, and recompile `config/domains.cache.php`.
+- **Direct PHP MCP (`/mcp` — `ROOT_ADMIN_ONLY_TOOLS`)**:
+  - `papihost_domains_plugin_site_deploy`
+  - `papihost_domains_plugin_site_bind`
+  - `papihost_domains_plugin_site_rollback`
+- **Console UI**: `DomainPluginSiteSection` embedded inside `DomainsPanel` as the 4th routing mode (`Plugin Site`), supporting both **Bind Existing App** (1-to-many with SemVer pinning) and **Deploy ZIP / URL** (1-to-1 Upload `.zip`, HTTPS URL, or Git repo with client-side JSZip manifest/separation/PHP pre-flight), plus per-domain rollback controls and inline **Bind to Domain** in `PluginsPanel`. See [`../plugins/SITE_APP_IMPLEMENTATION_PLAN.md`](../plugins/SITE_APP_IMPLEMENTATION_PLAN.md) for the full Site App specification.

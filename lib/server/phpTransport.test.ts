@@ -25,6 +25,9 @@ const EXPECTED_DOMAIN_AND_FORM_MAPPINGS: Readonly<Record<string, string>> = Obje
   'domains.zip.inspect': 'papihost_domains_zip_inspect',
   'domains.zip.publish': 'papihost_domains_zip_publish',
   'domains.zip.docroot': 'papihost_domains_zip_set_docroot',
+  'domains.plugin_site.deploy': 'papihost_domains_plugin_site_deploy',
+  'domains.plugin_site.bind': 'papihost_domains_plugin_site_bind',
+  'domains.plugin_site.rollback': 'papihost_domains_plugin_site_rollback',
   'domains.forms.schema': 'papihost_forms_schema',
   'domains.forms.capabilities': 'papihost_forms_capabilities',
   'domains.forms.validate': 'papihost_forms_validate',
@@ -36,8 +39,14 @@ const EXPECTED_DOMAIN_AND_FORM_MAPPINGS: Readonly<Record<string, string>> = Obje
   'domains.forms.submissions': 'papihost_forms_submissions',
 });
 
-test('ACTION_TO_PHP_MCP_TOOL maps all 66 regular actions (including 22 domains/forms) and excludes agent.upgrade', () => {
-  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 66);
+const SIGNED_API_ONLY_ACTIONS = new Set([
+  'agent.upgrade',
+  'plugins.mcp.tools',
+  'plugins.mcp.call',
+]);
+
+test('ACTION_TO_PHP_MCP_TOOL maps all 88 regular actions (including 25 domains/forms + 19 plugins) and excludes signed-API-only actions', () => {
+  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 88);
   assert.equal(getPhpMcpToolName('health'), 'papihost_host_health');
   assert.equal(getPhpMcpToolName('files.list'), 'papihost_list_files');
   assert.equal(getPhpMcpToolName('workspace.vfs.import'), 'papihost_workspace_vfs_import');
@@ -52,9 +61,9 @@ test('ACTION_TO_PHP_MCP_TOOL maps all 66 regular actions (including 22 domains/f
     );
   }
 
-  // Exact parity with ALLOWED_PHP_ACTIONS (minus agent.upgrade which stays HMAC-only)
+  // Exact parity with ALLOWED_PHP_ACTIONS (minus signed-API-only actions)
   const expectedRegularActions = Array.from(ALLOWED_PHP_ACTIONS)
-    .filter((a) => a !== 'agent.upgrade')
+    .filter((a) => !SIGNED_API_ONLY_ACTIONS.has(a))
     .sort();
   const mappedActions = Object.keys(ACTION_TO_PHP_MCP_TOOL).sort();
   assert.deepEqual(mappedActions, expectedRegularActions);
@@ -123,7 +132,7 @@ test('regular host actions route over PHP /mcp when MCP token is configured', as
   });
 });
 
-test('all 22 domains.* and domains.forms.* actions route natively over PHP /mcp when MCP token is configured', async () => {
+test('all 25 domains.* and domains.forms.* actions route natively over PHP /mcp when MCP token is configured', async () => {
   const token = 'ph_mcp_domains_forms_token_1234';
 
   for (const [action, expectedTool] of Object.entries(EXPECTED_DOMAIN_AND_FORM_MAPPINGS)) {

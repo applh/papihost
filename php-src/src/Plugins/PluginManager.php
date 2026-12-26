@@ -42,6 +42,38 @@ final class PluginManager
         return $this->runtime;
     }
 
+    public function store(): PluginStore
+    {
+        return $this->store;
+    }
+
+    public function archives(): PluginArchiveService
+    {
+        return $this->archives;
+    }
+
+    /**
+     * Resolves and validates the manifest of a specific installed plugin version on disk.
+     *
+     * @return array<string, mixed>
+     */
+    public function resolveInstalledVersionManifest(string $slug, string $version): array
+    {
+        $cleanSlug = strtolower(trim($slug));
+        $cleanVersion = trim($version);
+        $dir = $this->archives->getInstalledVersionDir($cleanSlug, $cleanVersion);
+        $manifestFile = $dir . '/plugin.json';
+        if (!is_file($manifestFile) || is_link($manifestFile)) {
+            throw new \InvalidArgumentException(sprintf("Plugin '%s' version '%s' is not installed on disk.", $cleanSlug, $cleanVersion));
+        }
+        $raw = json_decode((string) file_get_contents($manifestFile), true);
+        $validation = PluginManifestValidator::validate($raw);
+        if (!$validation['ok'] || !is_array($validation['normalized'])) {
+            throw new \RuntimeException(sprintf("Manifest for '%s@%s' failed validation.", $cleanSlug, $cleanVersion));
+        }
+        return $validation['normalized'];
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -305,11 +337,13 @@ final class PluginManager
                 ];
             }
 
+            $siteConfig = is_array($manifest['site'] ?? null) ? $manifest['site'] : null;
             $this->archives->extractStagedToVersionDir(
                 $uploadId,
                 $slug,
                 $version,
-                (string) $inspection['stripped_prefix']
+                (string) $inspection['stripped_prefix'],
+                $siteConfig
             );
 
             $existing = $this->store->getPlugin($slug);
@@ -369,6 +403,9 @@ final class PluginManager
                 'version' => $version,
                 'upgraded' => $existing !== null,
             ]);
+            if ($existing !== null && is_string($previousVersion) && $previousVersion !== '' && $previousVersion !== $version) {
+                $this->runtime->emitUpgradedEvent($slug, $previousVersion, $version);
+            }
 
             if ($activate) {
                 return $this->enablePlugin($slug, $actor);
@@ -747,5 +784,100 @@ final class PluginManager
     public function checkUpdates(array $payload = []): array
     {
         return $this->registries->checkUpdates($payload);
+    }
+
+    /**
+     * One-shot Site App ZIP deployment: validates & installs a plugin ZIP with a `site` block,
+     * optionally activates it (default true), scopes it safely to the target domain when new,
+     * creates a pre-upgrade SQLite snapshot if upgrading an existing domain binding, and binds
+     * the domain in `mode = "plugin_site"`.
+     *
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    public function deploySiteAppToDomain(
+        array $payload,
+        \PapiHost\Domains\DomainManager $domains,
+        string $actor = 'admin'
+    ): array {
+        $rawHost = trim((string) ($payload['host'] ?? ''));
+        if ($rawHost === '') {
+            throw new \InvalidArgumentException('host is required to deploy a Site App plugin ZIP.');
+        }
+
+        $activate = array_key_exists('activate', $payload) ? (bool) $payload['activate'] : true;
+        $dryRun = !empty($payload['dry_run']);
+
+        // Run standard hardened install pipeline (staged upload_id, zip_base64, url, or git_url)
+        $installPayload = $payload;
+        $installPayload['activate'] = false; // enable after verifying `site` block
+        $installed = $this->installPlugin($installPayload, $actor);
+
+        if ($dryRun) {
+            $manifest = is_array($installed['inspection']['manifest'] ?? null) ? $installed['inspection']['manifest'] : null;
+            if (!is_array($manifest['site'] ?? null)) {
+                throw new \InvalidArgumentException('Archive is a standard plugin without a "site" block in plugin.json; add "site": { "docroot": "site", ... } to deploy as a Site App.');
+            }
+            return array_merge($installed, ['host' => strtolower($rawHost), 'mode' => 'plugin_site']);
+        }
+
+        $slug = (string) ($installed['slug'] ?? '');
+        $version = (string) ($installed['version'] ?? '');
+        $plugin = $this->store->getPlugin($slug);
+        if ($plugin === null) {
+            throw new \RuntimeException('Installed Site App plugin could not be reloaded.');
+        }
+        $manifest = is_array($plugin['manifest'] ?? null) ? $plugin['manifest'] : [];
+        $siteCfg = is_array($manifest['site'] ?? null) ? $manifest['site'] : null;
+        if ($siteCfg === null) {
+            throw new \InvalidArgumentException(
+                sprintf("Plugin '%s@%s' does not declare a 'site' block in plugin.json and cannot be bound as a plugin_site.", $slug, $version)
+            );
+        }
+
+        // Default new bespoke Site App plugins to allowlist scope for this host so hooks don't leak globally
+        $cleanHost = PluginStore::normalizeDomain($rawHost);
+        $wasFresh = empty($plugin['previous_version']) && count($plugin['installed_versions'] ?? []) <= 1;
+        if ($wasFresh && $cleanHost !== '') {
+            $this->store->updateDomainScope($slug, 'allowlist', [$cleanHost]);
+        } elseif (($plugin['domain_scope_mode'] ?? 'all') === 'allowlist' && $cleanHost !== '') {
+            $scoped = is_array($plugin['scoped_domains'] ?? null) ? $plugin['scoped_domains'] : [];
+            if (!in_array($cleanHost, $scoped, true)) {
+                $scoped[] = $cleanHost;
+                $this->store->updateDomainScope($slug, 'allowlist', $scoped);
+            }
+        }
+
+        if ($activate) {
+            $this->enablePlugin($slug, $actor);
+        }
+
+        $bindInput = array_merge($payload, [
+            'host' => $rawHost,
+            'plugin_slug' => $slug,
+            'plugin_version' => $version,
+        ]);
+        $bound = $domains->bindPluginSite($bindInput, $this, $actor);
+
+        if (!empty($bound['previous_version']) && $bound['previous_version'] !== $version && $cleanHost !== '') {
+            $this->runtime->emitUpgradedEvent($slug, (string) $bound['previous_version'], $version, [$cleanHost]);
+        }
+
+        return [
+            'ok' => true,
+            'host' => $bound['domain']['host'] ?? $cleanHost,
+            'mode' => 'plugin_site',
+            'slug' => $slug,
+            'version' => $version,
+            'previous_version' => $bound['previous_version'] ?? null,
+            'enabled' => $activate,
+            'sqlite_snapshot' => $bound['sqlite_snapshot'] ?? null,
+            'signature_verification' => $installed['signature_verification'] ?? null,
+            'security_scan' => $installed['security_scan'] ?? null,
+            'plugin' => $this->store->getPlugin($slug),
+            'domain' => $bound['domain'] ?? null,
+            'purged_cache_files' => $bound['purged_cache_files'] ?? 0,
+            'compiled_hosts' => $bound['compiled_hosts'] ?? 0,
+        ];
     }
 }

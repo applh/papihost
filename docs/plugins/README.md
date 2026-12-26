@@ -14,23 +14,26 @@ PapiHost includes a native, zero-dependency **ZIP-based PHP plugin system** engi
 - **Named Server-Side Git Credential Profiles** — pull private GitHub, GitLab, Bitbucket, or Codeberg repositories by referencing a server-only `credential_id` from `config.php` (`plugins.git_credentials`). Raw tokens are never sent through browser payloads, MCP calls, or logs, and authorization headers are automatically stripped if redirects leave `allowed_hosts`.
 - **Per-Domain Scoping & Settings Overrides** — install once host-wide, then restrict execution to an explicit domain allowlist (`domain_scope_mode: allowlist`) or configure per-domain enable/disable toggles and merged settings overrides (`plugin_domain_overrides`).
 - **Static JSON Registry & SemVer Update Checker** — host a simple `papihost.plugin_registry/v1` `registry.json` file (or consume the built-in `GET /api/plugins/registry` catalog) for curated discovery, SHA-256/signature pinning, and SemVer update checks.
-- **Zero-Exposure Storage** — installed plugins are extracted to `storage/plugins/installed/<slug>/<version>/`, completely outside `public/`, and are never directly web-executable.
-- **Manifest v1.0 & Static PHP Scanner** — every archive is validated against [`PLUGIN_MANIFEST_V1.json`](./PLUGIN_MANIFEST_V1.json) and scanned with PHP's native `token_get_all()` lexer before activation.
-- **Fault-Isolated Runtime** — hooks, HTTP routes (`/_plugins/<slug>/*`), and custom MCP tools (`plugin_<slug>_*`) run inside `Throwable` boundaries with an automatic **circuit breaker** and a single-flag **`safe_mode`** kill switch.
-- **Full MCP Ecosystem Control** — manage the entire plugin lifecycle (stage, fetch, inspect, install, test, configure, scope per domain, enable, disable, rollback, uninstall, browse registries, check updates, audit) AND invoke active plugin-registered MCP tools directly over `/mcp` or `/api/mcp`.
+- **Zero-Exposure Storage & 1-Inode Site Apps** — installed plugins are extracted to `storage/plugins/installed/<slug>/<version>/`, completely outside `public/`. Site App plugins (`schema_version: "1.1"`, `site` block) pack their validated `site.docroot` static folder into an immutable 1-inode `site.zip` while mounting domain APIs cleanly at `/api/*` with per-domain SQLite/KV isolation.
+- **Manifest v1.0 / v1.1 & Static PHP Scanner** — every archive is validated against [`PLUGIN_MANIFEST_V1.json`](./PLUGIN_MANIFEST_V1.json) and scanned with PHP's native `token_get_all()` lexer before activation.
+- **Fault-Isolated Runtime** — hooks, HTTP routes (`/_plugins/<slug>/*`), Site App domain mounts (`/api/*`), and custom MCP tools (`plugin_<slug>_*`) run inside `Throwable` boundaries with an automatic **circuit breaker** and a single-flag **`safe_mode`** kill switch.
+- **Full MCP Ecosystem Control** — manage the entire plugin lifecycle (stage, fetch, inspect, install, test, configure, scope per domain, deploy/bind/rollback Site App domains, enable, disable, rollback, uninstall, browse registries, check updates, audit) AND invoke active plugin-registered MCP tools directly over `/mcp` or `/api/mcp`.
 
 ---
 
-## Quickstart: Testing with the 4 Built-In Example Plugins
+## Quickstart: Testing with the Built-In Example Plugins (16 Total)
 
-PapiHost ships with four real, schema-validated, security-clean PHP 8.1+ example plugins downloadable directly from the Admin Console (`Plugins -> Example Plugins`) or via HTTP API:
+PapiHost ships with 16 real, schema-validated, security-clean PHP 8.1+ example plugins downloadable directly from the Admin Console (`Plugins -> Example Plugins`) or via HTTP API — including the flagship **Site App Starter** (`site-app-starter`):
 
 | Plugin Slug | Capabilities | What It Demonstrates | Download Endpoint |
 | --- | --- | --- | --- |
+| `site-app-starter` *(Site App v1.1)* | `site_app`, `http_routes`, `hooks`, `storage`, `storage_sqlite`, `mcp_tools` | Complete domain Site App ZIP (`site/` static UI + `/api/notes` per-domain SQLite CRUD + `/note/<id>` dynamic SSR fallback + `plugin.upgraded` schema hook + `plugin_site_app_starter_summary` MCP tool). | `GET /api/plugins/examples/site-app-starter/zip` |
 | `security-headers` | `http_headers`, `hooks`, `mcp_tools` | Adds hardened HSTS, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, and optional CSP via `http.response_headers`, plus read-only MCP tool `plugin_security_headers_preview`. | `GET /api/plugins/examples/security-headers/zip` |
 | `maintenance-banner` | `front_site_inject`, `hooks`, `mcp_tools` | Injects an XSS-escaped announcement bar via `front_site.html_filter` and exposes read-only MCP tool `plugin_maintenance_banner_status`. | `GET /api/plugins/examples/maintenance-banner/zip` |
 | `seo-redirects` | `http_routes`, `hooks`, `storage`, `mcp_tools` | Evaluates 301/302 redirect rules in `front_site.before_render`, persists rules in isolated KV storage, serves `GET /_plugins/seo-redirects/rules` (admin-protected), and registers MCP tools `plugin_seo_redirects_list` & `plugin_seo_redirects_upsert`. | `GET /api/plugins/examples/seo-redirects/zip` |
-| `webhook-audit` | `http_routes`, `hooks`, `storage`, `mcp_tools` | Captures 6 lifecycle/domain/form events into isolated KV storage, exposes admin-protected `GET /_plugins/webhook-audit/recent`, and registers read-only MCP tool `plugin_webhook_audit_tail`. | `GET /api/plugins/examples/webhook-audit/zip` |
+| `webhook-audit` | `http_routes`, `hooks`, `storage`, `mcp_tools` | Captures lifecycle/domain/form events into isolated KV storage, exposes admin-protected `GET /_plugins/webhook-audit/recent`, and registers read-only MCP tool `plugin_webhook_audit_tail`. | `GET /api/plugins/examples/webhook-audit/zip` |
+
+*(Plus 11 scaling-suite plugins for analytics, consent, i18n, sitemaps, search, CMS collections, auth gate, commerce bridge, cache warmer, comments, and forms attachments.)*
 
 List all examples programmatically:
 
@@ -83,22 +86,27 @@ Pass `signature` and optional `signature_key_id` when calling `plugins.install` 
 ### 5. Static JSON Plugin Registry (`papihost.plugin_registry/v1`)
 The Control Plane exposes a live built-in catalog at `GET /api/plugins/registry` (and MCP resource `papihost://plugins/registry`). Teams can publish their own static `registry.json` on GitHub Pages, raw GitHub, or any allowlisted HTTPS host and check for SemVer upgrades via `papihost_plugins_registry_list` and `papihost_plugins_check_updates`.
 
+### 6. Deploying a Site App ZIP to a Domain (`plugin_site` Mode)
+- **1-to-1 Bespoke Deploy**: In **Domains -> Add / Edit Domain -> Plugin Site -> Deploy ZIP / URL** (or via `papihost_domains_plugin_site_deploy`), upload a Site App `.zip` (or supply an HTTPS `.zip` / Git repo URL). PapiHost validates manifest v1.1, enforces strict static/PHP separation, runs the PHP security scanner, packs `site.docroot` into `site.zip` (1 inode), installs the plugin, and binds the domain with isolated per-domain SQLite/KV storage.
+- **1-to-Many Reusable App Binding**: Install a Site App plugin once, then bind it to multiple domains via **Domains -> Plugin Site -> Bind Existing App** (or the inline **Bind to Domain** action in **Plugins -> Installed** / `papihost_domains_plugin_site_bind`) with independent SemVer `plugin_version` pins and isolated per-domain data.
+- **Atomic Domain Rollback**: Use `papihost_domains_plugin_site_rollback` (or the **Rollback** action on any `plugin_site` domain row) to revert a domain to `plugin_previous_version` and purge its public cache in one step.
+
 ---
 
 ## MCP Ecosystem Tools
 
-All plugin lifecycle tools are available on both the **Direct PHP MCP server (`/mcp`)** (19 tools + dynamic `plugin_<slug>_*` tools) and the **Control Plane MCP proxy (`/api/mcp`)** (21 tools including explicit `papihost_plugins_mcp_tools` and `papihost_plugins_mcp_call`).
+All plugin lifecycle tools are available on both the **Direct PHP MCP server (`/mcp`)** (19 plugin tools + 3 `plugin_site` domain tools + dynamic `plugin_<slug>_*` tools) and the **Control Plane MCP proxy (`/api/mcp`)**.
 
 | Tool | Scope | Purpose |
 | --- | --- | --- |
-| `papihost_plugins_schema` | `member` / `admin` / `root_admin` | Return Plugin Manifest Schema v1.0, supported capabilities, hooks, and starter template. |
+| `papihost_plugins_schema` | `member` / `admin` / `root_admin` | Return Plugin Manifest Schema v1.0 / v1.1, supported capabilities, hooks, reserved mount prefixes, and starter template. |
 | `papihost_plugins_validate` | `member` / `admin` / `root_admin` | Validate a candidate `plugin.json` manifest (and optional PHP source) without installing. |
 | `papihost_plugins_capabilities` | `root_admin` | Inspect host plugin limits, `safe_mode`, signing policy, credential profile IDs, registries, and circuit-breaker config. |
 | `papihost_plugins_list` | `root_admin` | List installed plugins, versions, enabled state, signature verification status, domain scopes, and capabilities. |
 | `papihost_plugins_get` | `root_admin` | Inspect full metadata, settings, per-domain overrides, routes, hooks, MCP tools, and previous installed versions for one slug. |
 | `papihost_plugins_zip_stage` | `root_admin` | Stage sequential base64 chunks of a plugin `.zip` archive in private staging storage. |
 | `papihost_plugins_zip_fetch_url` | `root_admin` | SSRF-safe download of a plugin `.zip` from a direct HTTPS URL or Git repo (with optional `credential_id`) into private staging. |
-| `papihost_plugins_zip_inspect` | `root_admin` | Validate manifest, file list, SHA-256, and static PHP security scan report on a staged archive. |
+| `papihost_plugins_zip_inspect` | `root_admin` | Validate manifest, file list, Site App static/PHP separation, SHA-256, and static PHP security scan report on a staged archive. |
 | `papihost_plugins_install` | `root_admin` | Atomically extract and register a staged, inline base64, or remote URL/Git plugin with optional Ed25519 `signature` & `credential_id` (defaults to disabled). |
 | `papihost_plugins_test` | `root_admin` | Boot-test an installed plugin in isolation and report registered hooks, routes, and MCP tools. |
 | `papihost_plugins_enable` | `root_admin` | Enable an installed plugin (runs boot verification first and triggers `plugin.enabled`). |
@@ -110,6 +118,9 @@ All plugin lifecycle tools are available on both the **Direct PHP MCP server (`/
 | `papihost_plugins_events` | `root_admin` | Read paginated audit and runtime error events from `plugins.sqlite`. |
 | `papihost_plugins_registry_list` | `root_admin` | Fetch and validate plugins from configured static JSON `registry.json` feeds (`papihost.plugin_registry/v1`). |
 | `papihost_plugins_check_updates` | `root_admin` | Compare installed plugin versions against configured registries and report available SemVer updates. |
+| `papihost_domains_plugin_site_deploy` | `root_admin` | Deploy a Site App plugin ZIP (staged upload, base64, HTTPS URL, or Git repo) directly to a managed domain in `plugin_site` mode. |
+| `papihost_domains_plugin_site_bind` | `root_admin` | Bind an already-installed Site App plugin (and optional pinned SemVer version) to a managed domain with isolated per-domain storage. |
+| `papihost_domains_plugin_site_rollback` | `root_admin` | Atomically roll back a `plugin_site` domain to its previously pinned plugin version and purge its public cache. |
 | `plugin_<slug>_*` (dynamic) | `root_admin` | Custom MCP tools registered by enabled plugins declaring the `mcp_tools` capability. |
 
 ---
@@ -159,16 +170,18 @@ On any host or container with PHP 8.1+ and `pdo_sqlite` + `zip`:
 
 ```bash
 php php-src/tests/plugins_test.php
+php php-src/tests/plugin_site_test.php
 ```
 
 ---
 
 ## Further Reading
 
-- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — Storage layout, SQLite schema, hook/route/MCP execution flow, and security architecture.
-- [`PLUGIN_MANIFEST_V1.json`](./PLUGIN_MANIFEST_V1.json) — Formal JSON Schema for `plugin.json`.
-- [`BEST_PRACTICES.md`](./BEST_PRACTICES.md) — Security hardening, rollout strategy, and PHP 8.1+ plugin authoring guide.
+- [`SITE_APP_IMPLEMENTATION_PLAN.md`](./SITE_APP_IMPLEMENTATION_PLAN.md) — Approved Site App (`plugin_site`) architecture decisions, storage layout, request lifecycle, and implementation checklist.
+- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — Storage layout, SQLite schema, hook/route/Site App/MCP execution flow, and security architecture.
+- [`PLUGIN_MANIFEST_V1.json`](./PLUGIN_MANIFEST_V1.json) — Formal JSON Schema for `plugin.json` (v1.0 & v1.1 Site App).
+- [`BEST_PRACTICES.md`](./BEST_PRACTICES.md) — Security hardening, Site App design rules, rollout strategy, and PHP 8.1+ plugin authoring guide.
 - [`../scaling-use-cases/README.md`](../scaling-use-cases/README.md) — Website & WebApp scaling use cases (1 -> 10 -> 100 -> 1,000+ pages) and current project gap review.
-- [`../scaling-use-cases/PLUGIN_BLUEPRINTS.md`](../scaling-use-cases/PLUGIN_BLUEPRINTS.md) — Validated Manifest v1.0 specifications for the 11 missing plugins and 6 core runtime upgrades.
+- [`../scaling-use-cases/PLUGIN_BLUEPRINTS.md`](../scaling-use-cases/PLUGIN_BLUEPRINTS.md) — Validated Manifest specifications for the 11 scaling plugins and 6 core runtime upgrades.
 - [`../scaling-use-cases/AGILE_IMPLEMENTATION_PLAN.md`](../scaling-use-cases/AGILE_IMPLEMENTATION_PLAN.md) — 5-sprint, 15-step agile roadmap and copy-ready Google AI Studio prompts.
 

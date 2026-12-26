@@ -38,6 +38,9 @@ const MULTI_DOMAIN_TOOLS = [
   'papihost_domains_zip_inspect',
   'papihost_domains_zip_publish',
   'papihost_domains_zip_set_docroot',
+  'papihost_domains_plugin_site_deploy',
+  'papihost_domains_plugin_site_bind',
+  'papihost_domains_plugin_site_rollback',
 ] as const;
 
 const DOMAIN_FORMS_TOOLS = [
@@ -52,7 +55,7 @@ const DOMAIN_FORMS_TOOLS = [
   'papihost_forms_submissions',
 ] as const;
 
-const ALL_22_DOMAIN_AND_FORM_TOOLS = [...MULTI_DOMAIN_TOOLS, ...DOMAIN_FORMS_TOOLS] as const;
+const ALL_25_DOMAIN_AND_FORM_TOOLS = [...MULTI_DOMAIN_TOOLS, ...DOMAIN_FORMS_TOOLS] as const;
 
 const PLUGIN_TOOLS = [
   'papihost_plugins_schema',
@@ -78,8 +81,8 @@ const PLUGIN_TOOLS = [
   'papihost_plugins_check_updates',
 ] as const;
 
-test('admin scope lists all 79 MCP tools (including 22 domain/form + 21 plugin tools), 7 prompts, and plugin/host resources', async () => {
-  assert.equal(MCP_TOOLS.length, 79);
+test('admin scope lists all 82 MCP tools (including 25 domain/form + 21 plugin tools), 7 prompts, and plugin/host resources', async () => {
+  assert.equal(MCP_TOOLS.length, 82);
   assert.equal(MCP_PROMPTS.length, 7);
 
   const toolsRes = await handleMcpJsonRpc(
@@ -89,7 +92,7 @@ test('admin scope lists all 79 MCP tools (including 22 domain/form + 21 plugin t
   );
   assert.ok(toolsRes && !toolsRes.error);
   const tools = (toolsRes.result as { tools: Array<{ name: string }> }).tools;
-  assert.equal(tools.length, 79);
+  assert.equal(tools.length, 82);
 
   const toolNames = new Set(tools.map((t) => t.name));
   for (const required of [
@@ -116,7 +119,7 @@ test('admin scope lists all 79 MCP tools (including 22 domain/form + 21 plugin t
     'papihost_workspace_vfs_delete',
     'papihost_workspace_vfs_export',
     'papihost_workspace_vfs_import',
-    ...ALL_22_DOMAIN_AND_FORM_TOOLS,
+    ...ALL_25_DOMAIN_AND_FORM_TOOLS,
     ...PLUGIN_TOOLS,
   ]) {
     assert.ok(toolNames.has(required), `Missing expected MCP tool: ${required}`);
@@ -132,7 +135,7 @@ test('admin scope lists all 79 MCP tools (including 22 domain/form + 21 plugin t
   const nextDomainAndFormTools = MCP_TOOLS.map((t) => t.name)
     .filter((name) => name.startsWith('papihost_domains_') || name.startsWith('papihost_forms_'))
     .sort();
-  assert.equal(phpDomainAndFormTools.length, 22);
+  assert.equal(phpDomainAndFormTools.length, 25);
   assert.deepEqual(nextDomainAndFormTools, phpDomainAndFormTools);
 
   // Verify all 19 native PHP papihost_plugins_* tools exist in Control Plane MCP_TOOLS
@@ -175,10 +178,11 @@ test('admin scope lists all 79 MCP tools (including 22 domain/form + 21 plugin t
   assert.ok(examplesResource && !examplesResource.error);
   const exContents = (examplesResource.result as { contents: Array<{ text: string }> }).contents;
   const exParsed = JSON.parse(exContents[0].text) as { examples: Array<{ slug: string }> };
-  assert.equal(exParsed.examples.length, 4);
+  assert.equal(exParsed.examples.length, 16);
+  assert.ok(exParsed.examples.some((e) => e.slug === 'site-app-starter'));
 });
 
-test('member scope restricts tools, resources, and prompts strictly to member workspace (blocks all 22 domain/form tools)', async () => {
+test('member scope restricts tools, resources, and prompts strictly to member workspace (blocks all 25 domain/form tools)', async () => {
   const noEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_NO_EMAIL).map((t) => t.name);
   assert.equal(noEmailTools.length, 12);
   assert.ok(
@@ -192,7 +196,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.equal(withEmailTools.length, 13);
   assert.ok(withEmailTools.includes('papihost_send_email'));
 
-  for (const adminOnlyTool of [...ALL_22_DOMAIN_AND_FORM_TOOLS, ...PLUGIN_TOOLS]) {
+  for (const adminOnlyTool of [...ALL_25_DOMAIN_AND_FORM_TOOLS, ...PLUGIN_TOOLS]) {
     assert.equal(
       noEmailTools.includes(adminOnlyTool),
       false,
@@ -241,7 +245,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.ok(deniedPrompt && deniedPrompt.error);
 });
 
-test('member scope blocks forbidden tools (including all 22 domain/form tools), cross-host access, and cross-member access', async () => {
+test('member scope blocks forbidden tools (including all 25 domain/form tools), cross-host access, and cross-member access', async () => {
   const deniedAdminTool = await handleMcpJsonRpc(
     {
       jsonrpc: '2.0',
@@ -259,9 +263,9 @@ test('member scope blocks forbidden tools (including all 22 domain/form tools), 
   assert.equal(deniedAdminResult.isError, true);
   assert.match(deniedAdminResult.content[0].text, /Access denied/i);
 
-  // Every single one of the 22 multi-domain & domain-forms tools must be denied for member scope
+  // Every single one of the 25 multi-domain & domain-forms tools must be denied for member scope
   let invokedBackend = false;
-  for (const toolName of ALL_22_DOMAIN_AND_FORM_TOOLS) {
+  for (const toolName of ALL_25_DOMAIN_AND_FORM_TOOLS) {
     const denied = await handleMcpJsonRpc(
       {
         jsonrpc: '2.0',
@@ -405,7 +409,7 @@ test('member scope blocks forbidden tools (including all 22 domain/form tools), 
   assert.match(crossMemberResult.content[0].text, /scoped exclusively to member/i);
 });
 
-test('admin scope routes all 22 domain and form tools to their exact PHP actions and payloads without leaking host_id', async () => {
+test('admin scope routes all 25 domain and form tools to their exact PHP actions and payloads without leaking host_id', async () => {
   const cases: Array<{
     tool: string;
     args: Record<string, unknown>;
@@ -531,6 +535,52 @@ test('admin scope routes all 22 domain and form tools to their exact PHP actions
       expectedPayload: { host: 'site.example.com', zip_docroot: 'public', zip_spa_fallback: false },
     },
     {
+      tool: 'papihost_domains_plugin_site_deploy',
+      args: {
+        host_id: 'host-1',
+        host: 'notes.example.com',
+        upload_id: 'pzip_001',
+        mount_prefix: '/api',
+        isolated_storage: 'per_domain',
+        dynamic_fallback: true,
+      },
+      expectedAction: 'domains.plugin_site.deploy',
+      expectedPayload: {
+        host: 'notes.example.com',
+        actor: 'mcp:admin-test',
+        upload_id: 'pzip_001',
+        mount_prefix: '/api',
+        isolated_storage: 'per_domain',
+        dynamic_fallback: true,
+      },
+    },
+    {
+      tool: 'papihost_domains_plugin_site_bind',
+      args: {
+        host_id: 'host-1',
+        host: 'notes.example.com',
+        plugin_slug: 'site-app-starter',
+        plugin_version: '1.0.0',
+        mount_prefix: '/api',
+        isolated_storage: 'per_domain',
+      },
+      expectedAction: 'domains.plugin_site.bind',
+      expectedPayload: {
+        host: 'notes.example.com',
+        plugin_slug: 'site-app-starter',
+        actor: 'mcp:admin-test',
+        plugin_version: '1.0.0',
+        mount_prefix: '/api',
+        isolated_storage: 'per_domain',
+      },
+    },
+    {
+      tool: 'papihost_domains_plugin_site_rollback',
+      args: { host_id: 'host-1', host: 'notes.example.com' },
+      expectedAction: 'domains.plugin_site.rollback',
+      expectedPayload: { host: 'notes.example.com', actor: 'mcp:admin-test' },
+    },
+    {
       tool: 'papihost_forms_schema',
       args: { host_id: 'host-1' },
       expectedAction: 'domains.forms.schema',
@@ -593,7 +643,7 @@ test('admin scope routes all 22 domain and form tools to their exact PHP actions
     },
   ];
 
-  assert.equal(cases.length, 22);
+  assert.equal(cases.length, 25);
 
   for (const tc of cases) {
     const calls: Array<{
@@ -639,7 +689,7 @@ test('admin scope routes all 22 domain and form tools to their exact PHP actions
   }
 });
 
-test('read-only host guard blocks all 11 mutating domain/form tools cleanly and records activity', async () => {
+test('read-only host guard blocks all 14 mutating domain/form tools cleanly and records activity', async () => {
   const prevConfig = process.env.PAPIHOST_CONFIG;
   const hostId = 'env-ro-guard-host';
   const actor = `mcp:ro-guard-${Date.now()}`;
@@ -699,6 +749,21 @@ test('read-only host guard blocks all 11 mutating domain/form tools cleanly and 
       tool: 'papihost_domains_zip_set_docroot',
       action: 'domains.zip.docroot',
       args: { host_id: hostId, host: 'site.example.com', zip_docroot: 'dist' },
+    },
+    {
+      tool: 'papihost_domains_plugin_site_deploy',
+      action: 'domains.plugin_site.deploy',
+      args: { host_id: hostId, host: 'notes.example.com', upload_id: 'pzip_1' },
+    },
+    {
+      tool: 'papihost_domains_plugin_site_bind',
+      action: 'domains.plugin_site.bind',
+      args: { host_id: hostId, host: 'notes.example.com', plugin_slug: 'site-app-starter' },
+    },
+    {
+      tool: 'papihost_domains_plugin_site_rollback',
+      action: 'domains.plugin_site.rollback',
+      args: { host_id: hostId, host: 'notes.example.com' },
     },
     {
       tool: 'papihost_forms_upsert',
@@ -885,6 +950,6 @@ test('admin scope routes plugin tools to exact PHP plugins.* actions and manage-
   assert.equal(regContents.length, 1);
   const regJson = JSON.parse(regContents[0].text) as { schema: string; plugins: unknown[] };
   assert.equal(regJson.schema, 'papihost.plugin_registry/v1');
-  assert.equal(regJson.plugins.length, 4);
+  assert.equal(regJson.plugins.length, 16);
 });
 

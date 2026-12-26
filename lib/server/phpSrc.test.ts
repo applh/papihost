@@ -420,7 +420,7 @@ test('generateConfigPhpContent and buildPhpSrcZip emit custom forms.email_aliase
   assert.ok(cfg.includes("'url' => 'https://hooks.slack.example/services/a/b/c',"));
 });
 
-test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 86-tool parity with php-src/src/McpServer.php', () => {
+test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 89-tool parity with php-src/src/McpServer.php', () => {
   const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
   assert.ok(mcpServerPhp);
 
@@ -430,8 +430,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 86-tool parity with php-src
   );
   const docToolNames = PHP_MCP_TOOLS.map((t) => t.name);
 
-  assert.equal(phpToolNames.length, 86, `Expected 86 tools in McpServer.php, found ${phpToolNames.length}`);
-  assert.equal(docToolNames.length, 86, `Expected 86 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
+  assert.equal(phpToolNames.length, 89, `Expected 89 tools in McpServer.php, found ${phpToolNames.length}`);
+  assert.equal(docToolNames.length, 89, `Expected 89 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
 
   const docSet = new Set(docToolNames);
   const phpSet = new Set(phpToolNames);
@@ -442,8 +442,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 86-tool parity with php-src
   assert.deepEqual(extraInDocs, [], `Extra tools in mcpDocsData.ts: ${extraInDocs.join(', ')}`);
   assert.equal(
     PHP_MCP_TOOLS.filter((t) => t.category === 'domains').length,
-    13,
-    'Expected 13 documented Multi-Domain Hosting tools'
+    16,
+    'Expected 16 documented Multi-Domain Hosting tools'
   );
   assert.equal(
     PHP_MCP_TOOLS.filter((t) => t.category === 'plugins').length,

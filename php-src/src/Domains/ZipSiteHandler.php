@@ -67,6 +67,7 @@ final class ZipSiteHandler implements FrontSiteHandlerInterface
 
     private readonly CacheConfig $cacheConfig;
     private readonly string $domainsStorageDir;
+    private readonly string $pluginsInstalledDir;
     private readonly int $maxSingleFileBytes;
 
     /**
@@ -76,6 +77,9 @@ final class ZipSiteHandler implements FrontSiteHandlerInterface
     {
         $this->cacheConfig = $cacheConfig ?? CacheConfig::fromArray($config);
         $this->domainsStorageDir = AgentConfig::domainsStorageDir($config);
+        $pluginCfg = is_array($config['plugins'] ?? null) ? $config['plugins'] : [];
+        $pluginBase = rtrim((string) ($pluginCfg['storage_dir'] ?? (dirname(__DIR__, 2) . '/storage/plugins')), '/\\');
+        $this->pluginsInstalledDir = $pluginBase . '/installed';
         $dmCfg = is_array($config['domains_manager'] ?? null) ? $config['domains_manager'] : [];
         $this->maxSingleFileBytes = max(
             16 * 1024,
@@ -213,15 +217,21 @@ final class ZipSiteHandler implements FrontSiteHandlerInterface
                 ? max(0, $domainConfig['cache_ttl_sec'])
                 : $this->cacheConfig->publicDefaultTtlSec;
 
+            $mode = strtolower(trim((string) ($domainConfig['mode'] ?? 'zip_site')));
+            $isPluginSite = $mode === 'plugin_site';
+            $entryLower = strtolower($entryName);
+            $isHtmlEntry = str_ends_with($entryLower, '.html') || str_ends_with($entryLower, '.htm');
+            $allowCacheEntry = $cachePublic && (!$isPluginSite || !$isHtmlEntry || (($domainConfig['plugin_cache_html'] ?? false) === true));
+
             $headers = [
                 'ETag' => $etag,
                 'Last-Modified' => $lastModified,
-                'Cache-Control' => $cachePublic && $ttl > 0
+                'Cache-Control' => $allowCacheEntry && $ttl > 0
                     ? 'public, max-age=' . $ttl
                     : 'no-cache, must-revalidate',
                 'X-Content-Type-Options' => 'nosniff',
                 'Referrer-Policy' => 'strict-origin-when-cross-origin',
-                'X-PapiHost-Mode' => 'zip_site',
+                'X-PapiHost-Mode' => $isPluginSite ? 'plugin_site' : 'zip_site',
                 'X-PapiHost-Cache' => 'MISS',
             ];
 
@@ -248,12 +258,13 @@ final class ZipSiteHandler implements FrontSiteHandlerInterface
             }
 
             // Materialize exact file and directory-index matches into Tier-1 PublicPageCache
-            // Skip materialization on SPA fallback routes to avoid file-vs-directory collisions
+            // Skip materialization on SPA fallback routes or uncached plugin_site HTML to prevent
+            // bypassing dynamic HTML filters or causing file-vs-directory cache collisions.
             $cachedPath = null;
             $queryString = trim((string) ($server['QUERY_STRING'] ?? ''));
             $shouldWarmCache = $this->cacheConfig->enabled
                 && $this->cacheConfig->publicBypassEnabled
-                && $cachePublic
+                && $allowCacheEntry
                 && $queryString === ''
                 && !$isSpaFallback
                 && $reportedSize <= $this->cacheConfig->maxSingleEntryBytes;
@@ -597,12 +608,42 @@ final class ZipSiteHandler implements FrontSiteHandlerInterface
     }
 
     /**
-     * Resolves and strictly confines the domain's `site.zip` inside `storage/domains/<primaryHost>/`.
+     * Resolves and strictly confines the domain's `site.zip`:
+     *  - For `zip_site`: strictly inside `storage/domains/<primaryHost>/site.zip`.
+     *  - For `plugin_site`: strictly inside `storage/plugins/installed/<slug>/<version>/site.zip`.
      *
      * @param array<string, mixed> $domainConfig
      */
     private function resolveConfinedZipFile(array $domainConfig, string $primaryHost): ?string
     {
+        $mode = strtolower(trim((string) ($domainConfig['mode'] ?? 'zip_site')));
+        if ($mode === 'plugin_site') {
+            $slug = strtolower(trim((string) ($domainConfig['plugin_slug'] ?? '')));
+            $version = trim((string) ($domainConfig['plugin_version'] ?? ''));
+            if (
+                preg_match('/^[a-z0-9][a-z0-9-]{1,47}$/', $slug) !== 1
+                || preg_match('/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/', $version) !== 1
+            ) {
+                return null;
+            }
+            $realInstalled = realpath($this->pluginsInstalledDir);
+            if ($realInstalled === false || !is_dir($realInstalled)) {
+                return null;
+            }
+            $candidate = $realInstalled
+                . DIRECTORY_SEPARATOR . $slug
+                . DIRECTORY_SEPARATOR . $version
+                . DIRECTORY_SEPARATOR . 'site.zip';
+            if (is_link($candidate) || !is_file($candidate) || !is_readable($candidate)) {
+                return null;
+            }
+            $realCandidate = realpath($candidate);
+            if ($realCandidate === false || !str_starts_with($realCandidate, $realInstalled . DIRECTORY_SEPARATOR)) {
+                return null;
+            }
+            return $realCandidate;
+        }
+
         $explicit = is_string($domainConfig['zip_file'] ?? null) ? $domainConfig['zip_file'] : null;
         return AtomicFileStore::resolveConfinedFile($this->domainsStorageDir, $primaryHost, $explicit, 'site.zip');
     }

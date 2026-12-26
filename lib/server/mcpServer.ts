@@ -726,18 +726,18 @@ export const MCP_TOOLS = [
   {
     name: 'papihost_domains_list',
     description:
-      'List dynamically managed multi-domain configurations served by a PHP shared host (single_html, proxy, and zip_site modes).',
+      'List dynamically managed multi-domain configurations served by a PHP shared host (single_html, proxy, zip_site, and plugin_site modes).',
     inputSchema: {
       type: 'object',
       properties: {
         host_id: { type: 'string', description: 'Target host ID.' },
         search: {
           type: 'string',
-          description: 'Optional hostname, alias, docroot, source URL, or target URL filter.',
+          description: 'Optional hostname, alias, docroot, source URL, plugin slug, or target URL filter.',
         },
         mode: {
           type: 'string',
-          enum: ['single_html', 'proxy', 'zip_site', ''],
+          enum: ['single_html', 'proxy', 'zip_site', 'plugin_site', ''],
           description: 'Optional domain hosting mode filter.',
         },
       },
@@ -765,14 +765,14 @@ export const MCP_TOOLS = [
   {
     name: 'papihost_domains_upsert',
     description:
-      'Create or update a managed domain in single_html, proxy, or zip_site mode, compile the OPcache registry, and purge stale cache.',
+      'Create or update a managed domain in single_html, proxy, zip_site, or plugin_site mode, compile the OPcache registry, and purge stale cache.',
     inputSchema: {
       type: 'object',
       required: ['host', 'mode'],
       properties: {
         host_id: { type: 'string', description: 'Target host ID.' },
         host: { type: 'string', description: 'Primary domain hostname.' },
-        mode: { type: 'string', enum: ['single_html', 'proxy', 'zip_site'] },
+        mode: { type: 'string', enum: ['single_html', 'proxy', 'zip_site', 'plugin_site'] },
         enabled: { type: 'boolean' },
         aliases: { type: 'array', items: { type: 'string' } },
         canonical_redirect: {
@@ -796,7 +796,36 @@ export const MCP_TOOLS = [
         proxy_max_bytes: { type: 'integer', minimum: 1024, maximum: 10485760 },
         zip_spa_fallback: {
           type: 'boolean',
-          description: 'Fallback extensionless 404 routes to <zip_docroot>/index.html in zip_site mode.',
+          description: 'Fallback extensionless 404 routes to <zip_docroot>/index.html in zip_site or plugin_site mode.',
+        },
+        plugin_slug: {
+          type: 'string',
+          description: 'Installed Site App plugin slug for plugin_site mode.',
+        },
+        plugin_version: {
+          type: 'string',
+          description: 'Optional pinned SemVer version of the Site App plugin.',
+        },
+        plugin_mount_prefix: {
+          type: 'string',
+          description: 'Clean API route mount prefix on the domain (default "/api").',
+        },
+        plugin_dynamic_fallback: {
+          type: 'boolean',
+          description: 'Invoke plugin front_site.not_found hook when static files do not match.',
+        },
+        plugin_cache_html: {
+          type: 'boolean',
+          description: 'Opt in to Tier-1 Apache caching for static HTML pages in plugin_site mode (default false).',
+        },
+        plugin_isolated_storage: {
+          type: 'string',
+          enum: ['per_domain', 'shared'],
+          description: 'Storage isolation mode (default "per_domain").',
+        },
+        plugin_safe_mode_static_fallback: {
+          type: 'boolean',
+          description: 'Serve static site.zip assets if plugin safe mode or circuit breaker trips (default false -> 503).',
         },
         notes: { type: 'string' },
       },
@@ -993,6 +1022,86 @@ export const MCP_TOOLS = [
           description: 'New relative folder inside site.zip to serve as document root (empty string for archive root).',
         },
         zip_spa_fallback: { type: 'boolean', description: 'Optional SPA fallback toggle update.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_plugin_site_deploy',
+    description:
+      'Deploy a Site App plugin ZIP (upload_id, zip_base64, url, or git_url) directly to a managed domain in plugin_site mode with static-first 1-inode site.zip serving, clean /api/* mount, per-domain SQLite isolation, and pre-upgrade snapshots.',
+    inputSchema: {
+      type: 'object',
+      required: ['host'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Primary domain hostname (e.g. app.example.com).' },
+        upload_id: { type: 'string', description: 'Staged plugin upload ID (pzip_...).' },
+        zip_base64: { type: 'string', description: 'Base64-encoded Site App plugin ZIP archive.' },
+        url: { type: 'string', description: 'Direct HTTPS .zip URL.' },
+        git_url: { type: 'string', description: 'HTTPS Git repository URL (GitHub/GitLab/Bitbucket/Codeberg).' },
+        ref: { type: 'string', description: 'Optional Git branch or tag.' },
+        subpath: { type: 'string', description: 'Optional subdirectory inside repository containing plugin.json.' },
+        sha256: { type: 'string', description: 'Optional 64-char hex SHA-256 checksum.' },
+        credential_id: { type: 'string', description: 'Optional server-side Git credential profile ID.' },
+        signature: { type: 'string', description: 'Optional detached Ed25519 signature.' },
+        signature_key_id: { type: 'string', description: 'Optional Ed25519 public key ID.' },
+        mount_prefix: { type: 'string', description: 'Clean API route mount prefix (default from manifest or "/api").' },
+        dynamic_fallback: { type: 'boolean', description: 'Enable opt-in front_site.not_found SSR fallback.' },
+        cache_html: { type: 'boolean', description: 'Allow Tier-1 Apache caching for static HTML (default false).' },
+        isolated_storage: { type: 'string', enum: ['per_domain', 'shared'], description: 'Storage isolation mode.' },
+        safe_mode_static_fallback: { type: 'boolean', description: 'Serve static assets if safe mode triggers (default false).' },
+        spa_fallback: { type: 'boolean', description: 'Serve index.html on extensionless 404 routes.' },
+        enabled: { type: 'boolean' },
+        aliases: { type: 'array', items: { type: 'string' } },
+        canonical_redirect: { type: 'boolean' },
+        cache_public: { type: 'boolean' },
+        cache_ttl_sec: { type: 'integer', minimum: 0, maximum: 2592000 },
+        seo_allow_bots: { type: 'boolean' },
+        notes: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_plugin_site_bind',
+    description:
+      'Bind a managed domain in plugin_site mode to an already-installed Site App plugin (and optional pinned SemVer version) with isolated per-domain storage and pre-upgrade SQLite snapshots.',
+    inputSchema: {
+      type: 'object',
+      required: ['host', 'plugin_slug'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Primary domain hostname.' },
+        plugin_slug: { type: 'string', description: 'Installed Site App plugin slug.' },
+        plugin_version: { type: 'string', description: 'Optional pinned SemVer version (defaults to installed version).' },
+        mount_prefix: { type: 'string', description: 'Clean API route mount prefix (default "/api").' },
+        dynamic_fallback: { type: 'boolean', description: 'Enable opt-in front_site.not_found SSR fallback.' },
+        cache_html: { type: 'boolean', description: 'Allow Tier-1 Apache caching for static HTML (default false).' },
+        isolated_storage: { type: 'string', enum: ['per_domain', 'shared'] },
+        safe_mode_static_fallback: { type: 'boolean' },
+        spa_fallback: { type: 'boolean' },
+        enabled: { type: 'boolean' },
+        aliases: { type: 'array', items: { type: 'string' } },
+        canonical_redirect: { type: 'boolean' },
+        cache_public: { type: 'boolean' },
+        cache_ttl_sec: { type: 'integer', minimum: 0, maximum: 2592000 },
+        seo_allow_bots: { type: 'boolean' },
+        notes: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_domains_plugin_site_rollback',
+    description:
+      'Atomically roll back a plugin_site domain to its previously pinned plugin version, purge public caches, and recompile DomainRegistry.',
+    inputSchema: {
+      type: 'object',
+      required: ['host'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        host: { type: 'string', description: 'Managed plugin_site domain hostname.' },
       },
       additionalProperties: false,
     },
@@ -2000,6 +2109,23 @@ async function executeTool(
       if (typeof args.zip_spa_fallback === 'boolean') {
         payload.zip_spa_fallback = args.zip_spa_fallback;
       }
+      if (typeof args.plugin_slug === 'string') payload.plugin_slug = args.plugin_slug;
+      if (typeof args.plugin_version === 'string') payload.plugin_version = args.plugin_version;
+      if (typeof args.plugin_mount_prefix === 'string') {
+        payload.plugin_mount_prefix = args.plugin_mount_prefix;
+      }
+      if (typeof args.plugin_dynamic_fallback === 'boolean') {
+        payload.plugin_dynamic_fallback = args.plugin_dynamic_fallback;
+      }
+      if (typeof args.plugin_cache_html === 'boolean') {
+        payload.plugin_cache_html = args.plugin_cache_html;
+      }
+      if (typeof args.plugin_isolated_storage === 'string') {
+        payload.plugin_isolated_storage = args.plugin_isolated_storage;
+      }
+      if (typeof args.plugin_safe_mode_static_fallback === 'boolean') {
+        payload.plugin_safe_mode_static_fallback = args.plugin_safe_mode_static_fallback;
+      }
       if (typeof args.notes === 'string') payload.notes = args.notes;
       return invokeHostAction(invokeAgent, hostId, 'domains.upsert', payload, actor);
     }
@@ -2122,6 +2248,90 @@ async function executeTool(
         payload.zip_spa_fallback = args.zip_spa_fallback;
       }
       return invokeHostAction(invokeAgent, hostId, 'domains.zip.docroot', payload, actor);
+    }
+
+    if (name === 'papihost_domains_plugin_site_deploy') {
+      const payload: Record<string, unknown> = {
+        host: typeof args.host === 'string' ? args.host : '',
+        actor,
+      };
+      for (const k of [
+        'upload_id',
+        'zip_base64',
+        'url',
+        'git_url',
+        'ref',
+        'subpath',
+        'sha256',
+        'credential_id',
+        'signature',
+        'signature_key_id',
+        'mount_prefix',
+        'isolated_storage',
+        'notes',
+      ] as const) {
+        if (typeof args[k] === 'string' && args[k].trim()) {
+          payload[k] = args[k];
+        }
+      }
+      for (const b of [
+        'dynamic_fallback',
+        'cache_html',
+        'safe_mode_static_fallback',
+        'spa_fallback',
+        'enabled',
+        'canonical_redirect',
+        'cache_public',
+        'seo_allow_bots',
+      ] as const) {
+        if (typeof args[b] === 'boolean') payload[b] = args[b];
+      }
+      if (Array.isArray(args.aliases)) {
+        payload.aliases = args.aliases.filter((a): a is string => typeof a === 'string');
+      }
+      if (typeof args.cache_ttl_sec === 'number') payload.cache_ttl_sec = args.cache_ttl_sec;
+      return invokeHostAction(invokeAgent, hostId, 'domains.plugin_site.deploy', payload, actor);
+    }
+
+    if (name === 'papihost_domains_plugin_site_bind') {
+      const payload: Record<string, unknown> = {
+        host: typeof args.host === 'string' ? args.host : '',
+        plugin_slug: typeof args.plugin_slug === 'string' ? args.plugin_slug : '',
+        actor,
+      };
+      for (const k of ['plugin_version', 'mount_prefix', 'isolated_storage', 'notes'] as const) {
+        if (typeof args[k] === 'string' && args[k].trim()) payload[k] = args[k];
+      }
+      for (const b of [
+        'dynamic_fallback',
+        'cache_html',
+        'safe_mode_static_fallback',
+        'spa_fallback',
+        'enabled',
+        'canonical_redirect',
+        'cache_public',
+        'seo_allow_bots',
+      ] as const) {
+        if (typeof args[b] === 'boolean') payload[b] = args[b];
+      }
+      if (Array.isArray(args.aliases)) {
+        payload.aliases = args.aliases.filter((a): a is string => typeof a === 'string');
+      }
+      if (typeof args.cache_ttl_sec === 'number') payload.cache_ttl_sec = args.cache_ttl_sec;
+      return invokeHostAction(invokeAgent, hostId, 'domains.plugin_site.bind', payload, actor);
+    }
+
+    if (name === 'papihost_domains_plugin_site_rollback') {
+      return invokeHostAction(
+        invokeAgent,
+        hostId,
+        'domains.plugin_site.rollback',
+        {
+          host: typeof args.host === 'string' ? args.host : '',
+          actor,
+        },
+        actor
+      );
     }
 
     return toolResult({ error: `Unknown domain MCP tool: ${name}` }, true);
@@ -2650,7 +2860,7 @@ export async function handleMcpJsonRpc(
       const instructions =
         scope.kind === 'member'
           ? `Authenticated as member "${scope.memberId}" on host "${scope.hostId}". You may inspect and mutate your isolated SQLite databases and ZIP virtual filesystem${scope.allowEmail ? ', and send permitted outbound emails' : ''}.`
-          : 'Use papihost_list_hosts to discover registered PHP shared hosting servers, then inspect health, manage files, deploy atomic bundles, query PDO databases, send emails, manage members, operate member SQLite & ZIP virtual workspaces, manage multi-domain hosting (single_html, proxy, zip_site), or manage domain forms and submissions.';
+          : 'Use papihost_list_hosts to discover registered PHP shared hosting servers, then inspect health, manage files, deploy atomic bundles, query PDO databases, send emails, manage members, operate member SQLite & ZIP virtual workspaces, manage multi-domain hosting (single_html, proxy, zip_site, plugin_site Site Apps), or manage domain forms and submissions.';
 
       return {
         jsonrpc: '2.0',
@@ -2719,8 +2929,7 @@ export async function handleMcpJsonRpc(
         {
           uri: 'papihost://plugins/examples',
           name: 'Bundled Example PHP Plugins',
-          description:
-            'Catalog of 4 downloadable, schema-validated example PHP plugins (security-headers, maintenance-banner, seo-redirects, webhook-audit).',
+          description: `Catalog of ${EXAMPLE_PLUGINS.length} downloadable, schema-validated example PHP plugins (including Site App starter and scale plugins).`,
           mimeType: 'application/json',
         },
         {

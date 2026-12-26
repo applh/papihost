@@ -1,4 +1,14 @@
 export const PLUGIN_SCHEMA_VERSION = '1.0' as const;
+export const SUPPORTED_PLUGIN_SCHEMA_VERSIONS = ['1.0', '1.1'] as const;
+export type PluginSchemaVersion = (typeof SUPPORTED_PLUGIN_SCHEMA_VERSIONS)[number];
+
+export const RESERVED_SITE_MOUNT_PREFIXES = [
+  '/_forms',
+  '/_plugins',
+  '/mcp',
+  '/workspace',
+  '/forms-builder',
+] as const;
 
 export const ALLOWED_PLUGIN_CAPABILITIES = [
   'http_headers',
@@ -13,6 +23,7 @@ export const ALLOWED_PLUGIN_CAPABILITIES = [
   'mail_send',
   'http_outbound',
   'secret_ref',
+  'site_app',
 ] as const;
 
 export type PluginCapability = (typeof ALLOWED_PLUGIN_CAPABILITIES)[number];
@@ -27,6 +38,7 @@ export const ALLOWED_PLUGIN_HOOKS = [
   'seo.robots_txt',
   'cron.tick',
   'plugin.installed',
+  'plugin.upgraded',
   'plugin.enabled',
   'plugin.disabled',
   'plugin.uninstalled',
@@ -39,6 +51,19 @@ export const ALLOWED_PLUGIN_HOOKS = [
 export type PluginHookName = (typeof ALLOWED_PLUGIN_HOOKS)[number];
 
 export type PluginSettingType = 'string' | 'boolean' | 'number' | 'select' | 'json';
+export type PluginSiteIsolatedStorage = 'per_domain' | 'shared';
+
+export interface PluginSiteConfig {
+  docroot: string;
+  spa_fallback: boolean;
+  mount_prefix: string;
+  dynamic_fallback: boolean;
+  cache_html: boolean;
+  cacheable_paths: string[];
+  dynamic_paths: string[];
+  isolated_storage: PluginSiteIsolatedStorage;
+  safe_mode_static_fallback: boolean;
+}
 
 export interface PluginSettingField {
   key: string;
@@ -63,7 +88,7 @@ export interface PluginMcpToolDescriptor {
 }
 
 export interface PluginManifest {
-  schema_version: '1.0';
+  schema_version: PluginSchemaVersion;
   slug: string;
   name: string;
   version: string;
@@ -79,6 +104,7 @@ export interface PluginManifest {
   mcp_tools: PluginMcpToolDescriptor[];
   settings_schema: PluginSettingField[];
   default_settings: Record<string, unknown>;
+  site?: PluginSiteConfig;
 }
 
 export interface ManifestValidationResult {
@@ -158,6 +184,158 @@ export const STARTER_PLUGIN_MANIFEST: PluginManifest = {
   },
 };
 
+export const SITE_APP_STARTER_MANIFEST: PluginManifest = {
+  schema_version: '1.1',
+  slug: 'site-app-starter',
+  name: 'Domain Notes & Changelog Site App',
+  version: '1.0.0',
+  description:
+    'Static-first domain Site App combining a bundled frontend in site/ with a clean /api/* backend, per-domain SQLite storage, dynamic /note/<id> SSR fallback, and MCP tools.',
+  author: 'PapiHost Core',
+  license: 'MIT',
+  min_php: '8.1',
+  entry: 'plugin.php',
+  capabilities: ['site_app', 'http_routes', 'hooks', 'storage', 'storage_sqlite', 'mcp_tools'],
+  hooks: ['plugin.installed', 'plugin.upgraded', 'front_site.not_found'],
+  routes: [
+    { method: 'GET', path: '/items', public: true },
+    { method: 'POST', path: '/items', public: true },
+    { method: 'DELETE', path: '/items/:id', public: true },
+  ],
+  mcp_tools: [
+    {
+      name: 'plugin_site_app_starter_list_items',
+      description: 'List published notes/changelog items stored in this domain SQLite database.',
+      read_only: true,
+    },
+    {
+      name: 'plugin_site_app_starter_add_item',
+      description: 'Add a new note or changelog entry to this Site App domain database.',
+      read_only: false,
+    },
+  ],
+  settings_schema: [
+    {
+      key: 'site_title',
+      label: 'Site Title',
+      type: 'string',
+      description: 'Heading displayed in dynamic SSR pages and API metadata.',
+      default: 'Domain Notes & Changelog',
+    },
+    {
+      key: 'allow_public_post',
+      label: 'Allow Public Submissions',
+      type: 'boolean',
+      description: 'Allow visitors to create entries via POST /api/items.',
+      default: true,
+    },
+  ],
+  default_settings: {
+    site_title: 'Domain Notes & Changelog',
+    allow_public_post: true,
+  },
+  site: {
+    docroot: 'site',
+    spa_fallback: false,
+    mount_prefix: '/api',
+    dynamic_fallback: true,
+    cache_html: false,
+    cacheable_paths: ['/assets/*'],
+    dynamic_paths: ['/api/*', '/note/*'],
+    isolated_storage: 'per_domain',
+    safe_mode_static_fallback: false,
+  },
+};
+
+export function normalizeSiteMountPrefix(
+  raw: string
+): { ok: true; normalized: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return { ok: true, normalized: '/api' };
+  }
+  const normalized = '/' + trimmed.replace(/^\/+|\/+$/g, '');
+  if (normalized === '/' || normalized.length > 64) {
+    return {
+      ok: false,
+      error: 'site.mount_prefix must be a non-root path between 2 and 64 characters (e.g. "/api").',
+    };
+  }
+  if (!/^\/[a-zA-Z0-9/_-]+$/.test(normalized) || normalized.includes('//') || normalized.includes('..')) {
+    return {
+      ok: false,
+      error: 'site.mount_prefix may only contain letters, digits, "/", "_", and "-".',
+    };
+  }
+  const lower = normalized.toLowerCase();
+  for (const reserved of RESERVED_SITE_MOUNT_PREFIXES) {
+    if (lower === reserved || lower.startsWith(`${reserved}/`)) {
+      return {
+        ok: false,
+        error: `site.mount_prefix "${normalized}" collides with reserved PapiHost prefix "${reserved}".`,
+      };
+    }
+  }
+  return { ok: true, normalized };
+}
+
+function normalizeSiteDocrootField(
+  raw: string
+): { ok: true; normalized: string } | { ok: false; error: string } {
+  const trimmed = raw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (trimmed === '' || trimmed === '.') {
+    return {
+      ok: false,
+      error: 'site.docroot must be a non-empty relative directory (e.g. "site" or "site/dist") separate from PHP code.',
+    };
+  }
+  if (trimmed.length > 160 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    return {
+      ok: false,
+      error: 'site.docroot exceeds length limit or contains invalid control characters.',
+    };
+  }
+  const segments = trimmed.split('/');
+  for (const seg of segments) {
+    if (seg === '' || seg === '.' || seg === '..' || seg.startsWith('.') || seg === '__MACOSX') {
+      return {
+        ok: false,
+        error: `site.docroot contains invalid path segment "${seg}".`,
+      };
+    }
+  }
+  return { ok: true, normalized: segments.join('/') };
+}
+
+function isPathInsideDirectory(filePath: string, dirPath: string): boolean {
+  const f = filePath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+  const d = dirPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+  if (!d) return false;
+  return f === d || f.startsWith(`${d}/`);
+}
+
+function validateSitePathPatterns(
+  rawList: unknown,
+  fieldName: string,
+  errors: string[]
+): string[] {
+  if (rawList === undefined) return [];
+  if (!Array.isArray(rawList)) {
+    errors.push(`${fieldName} must be an array of URL path patterns.`);
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const val = String(rawList[i] ?? '').trim();
+    if (!val.startsWith('/') || val.includes('..') || val.length > 128 || /[\x00-\x1f\x7f]/.test(val)) {
+      errors.push(`${fieldName}[${i}] must start with "/" and not contain ".." or control characters.`);
+      continue;
+    }
+    if (!out.includes(val)) out.push(val);
+  }
+  return out;
+}
+
 export function validatePluginManifest(input: unknown): ManifestValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -186,9 +364,11 @@ export function validatePluginManifest(input: unknown): ManifestValidationResult
 
   const raw = input as Record<string, unknown>;
 
-  const schemaVersion = String(raw.schema_version ?? '').trim();
-  if (schemaVersion !== PLUGIN_SCHEMA_VERSION) {
-    errors.push(`schema_version must be "${PLUGIN_SCHEMA_VERSION}".`);
+  const schemaVersion = String(raw.schema_version ?? '').trim() as PluginSchemaVersion;
+  if (!SUPPORTED_PLUGIN_SCHEMA_VERSIONS.includes(schemaVersion)) {
+    errors.push(
+      `schema_version must be one of ${SUPPORTED_PLUGIN_SCHEMA_VERSIONS.map((v) => `"${v}"`).join(', ')}.`
+    );
   }
 
   const slug = String(raw.slug ?? '').trim().toLowerCase();
@@ -401,12 +581,89 @@ export function validatePluginManifest(input: unknown): ManifestValidationResult
     }
   }
 
+  // Optional Site App (plugin_site) block
+  let siteConfig: PluginSiteConfig | undefined;
+  if (raw.site !== undefined && raw.site !== null) {
+    if (typeof raw.site !== 'object' || Array.isArray(raw.site)) {
+      errors.push('site must be a JSON object when provided.');
+    } else {
+      const s = raw.site as Record<string, unknown>;
+      if (!capabilities.includes('site_app')) {
+        errors.push('Declaring a "site" block requires the "site_app" capability.');
+      }
+
+      const docrootCheck = normalizeSiteDocrootField(String(s.docroot ?? ''));
+      let docroot = '';
+      if (!docrootCheck.ok) {
+        errors.push(docrootCheck.error);
+      } else {
+        docroot = docrootCheck.normalized;
+        if (entry && isPathInsideDirectory(entry, docroot)) {
+          errors.push(
+            `entry ("${entry}") must live outside site.docroot ("${docroot}") to maintain strict PHP/static separation.`
+          );
+        }
+      }
+
+      const mountCheck = normalizeSiteMountPrefix(
+        s.mount_prefix !== undefined ? String(s.mount_prefix) : '/api'
+      );
+      let mountPrefix = '/api';
+      if (!mountCheck.ok) {
+        errors.push(mountCheck.error);
+      } else {
+        mountPrefix = mountCheck.normalized;
+      }
+
+      const isolatedRaw = String(s.isolated_storage ?? 'per_domain').trim();
+      if (isolatedRaw !== 'per_domain' && isolatedRaw !== 'shared') {
+        errors.push('site.isolated_storage must be "per_domain" or "shared".');
+      }
+
+      const dynamicFallback = Boolean(s.dynamic_fallback ?? false);
+      if (dynamicFallback && !hooks.includes('front_site.not_found')) {
+        warnings.push(
+          'site.dynamic_fallback is true, but "front_site.not_found" is not listed in hooks.'
+        );
+      }
+
+      const cacheablePaths = validateSitePathPatterns(
+        s.cacheable_paths,
+        'site.cacheable_paths',
+        errors
+      );
+      const dynamicPaths = validateSitePathPatterns(
+        s.dynamic_paths,
+        'site.dynamic_paths',
+        errors
+      );
+
+      if (schemaVersion === '1.0') {
+        warnings.push('Prefer schema_version "1.1" for Site App plugins declaring a "site" block.');
+      }
+
+      siteConfig = {
+        docroot,
+        spa_fallback: Boolean(s.spa_fallback ?? false),
+        mount_prefix: mountPrefix,
+        dynamic_fallback: dynamicFallback,
+        cache_html: Boolean(s.cache_html ?? false),
+        cacheable_paths: cacheablePaths,
+        dynamic_paths: dynamicPaths,
+        isolated_storage: isolatedRaw === 'shared' ? 'shared' : 'per_domain',
+        safe_mode_static_fallback: Boolean(s.safe_mode_static_fallback ?? false),
+      };
+    }
+  } else if (capabilities.includes('site_app')) {
+    errors.push('Capability "site_app" requires a "site" configuration object in plugin.json.');
+  }
+
   if (errors.length > 0) {
     return { ok: false, errors, warnings, normalized: null };
   }
 
   const normalized: PluginManifest = {
-    schema_version: '1.0',
+    schema_version: schemaVersion,
     slug,
     name,
     version,
@@ -422,9 +679,157 @@ export function validatePluginManifest(input: unknown): ManifestValidationResult
     mcp_tools: mcpTools,
     settings_schema: settingsSchema,
     default_settings: defaultSettings,
+    ...(siteConfig ? { site: siteConfig } : {}),
   };
 
   return { ok: true, errors: [], warnings, normalized };
+}
+
+export interface SiteAppArchiveValidationResult {
+  ok: boolean;
+  errors: string[];
+  warnings: string[];
+  staticFilesCount: number;
+  detectedForms: string[];
+}
+
+const SITE_DOCROOT_FORBIDDEN_EXTS = new Set([
+  'php',
+  'phtml',
+  'phar',
+  'php3',
+  'php4',
+  'php5',
+  'php7',
+  'php8',
+  'phps',
+  'inc',
+  'cgi',
+  'pl',
+  'py',
+  'rb',
+  'sh',
+  'bash',
+  'zsh',
+  'bat',
+  'cmd',
+  'com',
+  'exe',
+  'dll',
+  'so',
+  'dylib',
+  'msi',
+  'asp',
+  'aspx',
+  'jsp',
+  'jspx',
+  'cfm',
+]);
+
+const SITE_DOCROOT_FORBIDDEN_NAMES = new Set([
+  '.htaccess',
+  '.htpasswd',
+  '.user.ini',
+  'php.ini',
+  '.env',
+  'web.config',
+]);
+
+/**
+ * Validates that a Site App archive enforces strict PHP/static separation:
+ * - entry PHP file exists outside site.docroot
+ * - site.docroot contains at least 1 static asset
+ * - zero PHP/executable/server-config files or dotfiles exist inside site.docroot
+ *   (except declarative .papihost/forms/<id>.json files)
+ */
+export function validateSiteAppArchiveFiles(
+  manifest: PluginManifest,
+  filePaths: string[]
+): SiteAppArchiveValidationResult {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const detectedForms: string[] = [];
+  let staticFilesCount = 0;
+
+  if (!manifest.site || !manifest.site.docroot) {
+    return {
+      ok: false,
+      errors: ['Manifest does not declare a valid site.docroot configuration.'],
+      warnings,
+      staticFilesCount: 0,
+      detectedForms,
+    };
+  }
+
+  const docroot = manifest.site.docroot.replace(/^\/+|\/+$/g, '');
+  const docPrefix = `${docroot}/`;
+  const normalizedPaths = filePaths
+    .map((p) => p.replace(/\\/g, '/').replace(/^\/+/, ''))
+    .filter((p) => p !== '' && !p.endsWith('/'));
+
+  const entryNormalized = manifest.entry.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!normalizedPaths.includes(entryNormalized)) {
+    errors.push(`Declared PHP entry "${entryNormalized}" was not found in the archive.`);
+  }
+
+  for (const rel of normalizedPaths) {
+    if (!rel.startsWith(docPrefix)) continue;
+    const inner = rel.slice(docPrefix.length);
+    const segments = inner.split('/');
+    const leaf = (segments[segments.length - 1] ?? '').toLowerCase();
+
+    // Allow declarative PapiHost form specs inside site.docroot/.papihost/forms/<id>.json
+    if (
+      segments.length === 3 &&
+      segments[0] === '.papihost' &&
+      segments[1] === 'forms' &&
+      /^[a-z0-9][a-z0-9_-]{0,63}\.json$/.test(segments[2])
+    ) {
+      detectedForms.push(segments[2].replace(/\.json$/, ''));
+      continue;
+    }
+
+    if (segments.some((s) => s.startsWith('.'))) {
+      errors.push(`Hidden dotfile/dot-directory "${rel}" is forbidden inside site.docroot "${docroot}".`);
+      continue;
+    }
+
+    if (SITE_DOCROOT_FORBIDDEN_NAMES.has(leaf) || leaf.startsWith('.env.')) {
+      errors.push(`Server-config or secret file "${rel}" is forbidden inside site.docroot "${docroot}".`);
+      continue;
+    }
+
+    const dotParts = leaf.split('.');
+    const ext = dotParts.length >= 2 ? dotParts[dotParts.length - 1] : '';
+    let hasDoublePhp = false;
+    for (let i = 1; i < dotParts.length - 1; i++) {
+      if (dotParts[i] === 'php' || dotParts[i] === 'phtml' || dotParts[i] === 'phar' || /^php[3-8]$/.test(dotParts[i])) {
+        hasDoublePhp = true;
+        break;
+      }
+    }
+
+    if (SITE_DOCROOT_FORBIDDEN_EXTS.has(ext) || hasDoublePhp) {
+      errors.push(
+        `Executable or PHP file "${rel}" is forbidden inside static site.docroot "${docroot}". Move server code outside "${docroot}/".`
+      );
+      continue;
+    }
+
+    staticFilesCount++;
+  }
+
+  if (staticFilesCount === 0) {
+    errors.push(`Static site.docroot "${docroot}" must contain at least one servable static file (e.g. "${docroot}/index.html").`);
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    staticFilesCount,
+    detectedForms,
+  };
 }
 
 /**

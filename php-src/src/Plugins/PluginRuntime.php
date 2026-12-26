@@ -22,6 +22,8 @@ final class PluginRuntime
     private array $contexts = [];
     /** @var array<string, array<string, mixed>> */
     private array $records = [];
+    /** @var array<string, PluginContext> */
+    private array $pinnedContexts = [];
 
     /**
      * @param array<string, mixed> $config
@@ -54,6 +56,7 @@ final class PluginRuntime
         $this->booted = false;
         $this->contexts = [];
         $this->records = [];
+        $this->pinnedContexts = [];
     }
 
     /**
@@ -167,6 +170,112 @@ final class PluginRuntime
 
         $bootstrap($ctx);
         return $ctx;
+    }
+
+    /**
+     * Loads a specific installed version of a plugin (for per-domain version pinning on `plugin_site` domains)
+     * with merged per-domain settings and explicit storage isolation flag.
+     */
+    public function loadPluginVersion(
+        string $slug,
+        string $version,
+        ?string $domain = null,
+        ?bool $isolatedStorage = null
+    ): PluginContext {
+        $cleanSlug = strtolower(trim($slug));
+        $cleanVersion = trim($version);
+        $cleanDomain = $domain !== null ? PluginStore::normalizeDomain($domain) : '';
+        $isoKey = $isolatedStorage === null ? 'auto' : ($isolatedStorage ? '1' : '0');
+        $cacheKey = $cleanSlug . '@' . $cleanVersion . '@' . $cleanDomain . '@' . $isoKey;
+        if (isset($this->pinnedContexts[$cacheKey])) {
+            return $this->pinnedContexts[$cacheKey];
+        }
+
+        $record = $this->store->getPlugin($cleanSlug);
+        if ($record === null) {
+            throw new \RuntimeException(sprintf("Plugin '%s' is not installed.", $cleanSlug));
+        }
+
+        $targetVersion = $cleanVersion !== '' ? $cleanVersion : (string) $record['active_version'];
+        $versionDir = $this->archives->getInstalledVersionDir($cleanSlug, $targetVersion);
+        $realDir = realpath($versionDir);
+        if ($realDir === false || !is_dir($realDir)) {
+            throw new \RuntimeException(sprintf("Pinned plugin '%s' version '%s' is missing on disk.", $cleanSlug, $targetVersion));
+        }
+
+        $manifestFile = $realDir . DIRECTORY_SEPARATOR . 'plugin.json';
+        $manifest = is_array($record['manifest'] ?? null) ? $record['manifest'] : [];
+        if (is_file($manifestFile) && !is_link($manifestFile)) {
+            $decoded = json_decode((string) @file_get_contents($manifestFile), true);
+            if (is_array($decoded)) {
+                $val = PluginManifestValidator::validate($decoded);
+                if ($val['ok'] && is_array($val['normalized'])) {
+                    $manifest = $val['normalized'];
+                }
+            }
+        }
+
+        $entryRel = (string) ($manifest['entry'] ?? 'plugin.php');
+        $entryPath = realpath($realDir . DIRECTORY_SEPARATOR . $entryRel);
+        if ($entryPath === false || !str_starts_with($entryPath, $realDir . DIRECTORY_SEPARATOR)) {
+            throw new \RuntimeException(sprintf("Plugin '%s@%s' entry file '%s' could not be resolved safely.", $cleanSlug, $targetVersion, $entryRel));
+        }
+
+        $hostSettings = is_array($record['settings'] ?? null) ? $record['settings'] : [];
+        $mergedSettings = $hostSettings;
+        if ($cleanDomain !== '') {
+            $overrides = is_array($record['domain_overrides'] ?? null) ? $record['domain_overrides'] : [];
+            $ov = is_array($overrides[$cleanDomain] ?? null) ? $overrides[$cleanDomain] : null;
+            if ($ov !== null && is_array($ov['settings'] ?? null)) {
+                $mergedSettings = array_merge($hostSettings, $ov['settings']);
+            }
+        }
+
+        $ctx = new PluginContext(
+            $cleanSlug,
+            $targetVersion,
+            $manifest,
+            $mergedSettings,
+            $this->store,
+            $cleanDomain !== '' ? $cleanDomain : null,
+            $this->config,
+            $isolatedStorage
+        );
+        $bootstrap = (static function (string $file) {
+            return require $file;
+        })($entryPath);
+
+        if (!is_callable($bootstrap)) {
+            throw new \RuntimeException(sprintf("Plugin '%s@%s' entry file must return a callable(PluginContext).", $cleanSlug, $targetVersion));
+        }
+
+        $bootstrap($ctx);
+        $this->pinnedContexts[$cacheKey] = $ctx;
+        return $ctx;
+    }
+
+    /**
+     * Checks whether a plugin is enabled and healthy (not disabled by admin or circuit breaker)
+     * for a specific `plugin_site` domain.
+     */
+    public function isPluginHealthyForDomain(string $slug, string $domain): bool
+    {
+        if (!$this->isEnabled() || $this->isSafeMode()) {
+            return false;
+        }
+        $record = $this->store->getPlugin(strtolower(trim($slug)));
+        if ($record === null || empty($record['enabled'])) {
+            return false;
+        }
+        $cleanDomain = PluginStore::normalizeDomain($domain);
+        if ($cleanDomain !== '') {
+            $overrides = is_array($record['domain_overrides'] ?? null) ? $record['domain_overrides'] : [];
+            $ov = is_array($overrides[$cleanDomain] ?? null) ? $overrides[$cleanDomain] : null;
+            if ($ov !== null && array_key_exists('enabled', $ov) && $ov['enabled'] === false) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -535,7 +644,8 @@ final class PluginRuntime
         $cleanPath = '/' . ltrim(trim($subpath), '/');
 
         foreach ($ctx->getRegisteredRoutes() as $route) {
-            if ($route['path'] !== $cleanPath) {
+            $params = self::matchRoutePattern($route['path'], $cleanPath);
+            if ($params === null) {
                 continue;
             }
             if ($route['method'] !== 'ANY' && $route['method'] !== $cleanMethod) {
@@ -550,19 +660,9 @@ final class PluginRuntime
             }
 
             try {
-                $res = ($route['handler'])($request, $scopedCtx);
-                if (is_array($res) && isset($res['status'])) {
-                    return [
-                        'status' => (int) $res['status'],
-                        'headers' => is_array($res['headers'] ?? null) ? $res['headers'] : ['Content-Type' => 'application/json; charset=utf-8'],
-                        'body' => is_string($res['body'] ?? null) ? $res['body'] : (json_encode($res['body'] ?? $res, JSON_UNESCAPED_SLASHES) ?: '{}'),
-                    ];
-                }
-                return [
-                    'status' => 200,
-                    'headers' => ['Content-Type' => 'application/json; charset=utf-8'],
-                    'body' => json_encode($res, JSON_UNESCAPED_SLASHES) ?: '{}',
-                ];
+                $reqWithParams = array_merge($request, ['params' => $params]);
+                $res = ($route['handler'])($reqWithParams, $scopedCtx);
+                return self::normalizeRouteResult($res);
             } catch (\Throwable $e) {
                 $this->store->recordRuntimeError($slug, sprintf('Route %s %s: %s', $cleanMethod, $cleanPath, $e->getMessage()));
                 return [
@@ -574,6 +674,238 @@ final class PluginRuntime
         }
 
         return null;
+    }
+
+    /**
+     * Dispatches a clean domain-mounted route (e.g., `/api/*`) directly to the pinned plugin
+     * bound to a `plugin_site` domain, with per-domain isolated storage and no-store cache headers.
+     *
+     * @param array<string, mixed> $request
+     * @return ?array{status: int, headers: array<string, string>, body: string}
+     */
+    public function dispatchDomainRoute(
+        string $slug,
+        ?string $pinnedVersion,
+        string $host,
+        string $method,
+        string $subpath,
+        array $request,
+        bool $isolatedStorage = true
+    ): ?array {
+        if (!$this->isPluginHealthyForDomain($slug, $host)) {
+            return null;
+        }
+
+        $cleanSlug = strtolower(trim($slug));
+        $cleanMethod = strtoupper(trim($method));
+        $cleanPath = '/' . ltrim(trim($subpath), '/');
+        if ($cleanPath !== '/' && str_ends_with($cleanPath, '/')) {
+            $cleanPath = rtrim($cleanPath, '/');
+        }
+
+        try {
+            $ctx = $this->loadPluginVersion($cleanSlug, (string) ($pinnedVersion ?? ''), $host, $isolatedStorage);
+        } catch (\Throwable $e) {
+            $this->store->recordRuntimeError($cleanSlug, sprintf('Domain boot (%s): %s', $host, $e->getMessage()));
+            return [
+                'status' => 503,
+                'headers' => [
+                    'Content-Type' => 'application/json; charset=utf-8',
+                    'Cache-Control' => 'no-store, max-age=0',
+                ],
+                'body' => json_encode(['ok' => false, 'error' => 'Site App runtime unavailable.']) ?: '{}',
+            ];
+        }
+
+        foreach ($ctx->getRegisteredRoutes() as $route) {
+            $params = self::matchRoutePattern($route['path'], $cleanPath);
+            if ($params === null) {
+                continue;
+            }
+            if ($route['method'] !== 'ANY' && $route['method'] !== $cleanMethod) {
+                continue;
+            }
+            if (!$route['public'] && empty($request['is_admin'])) {
+                return [
+                    'status' => 403,
+                    'headers' => [
+                        'Content-Type' => 'application/json; charset=utf-8',
+                        'Cache-Control' => 'no-store, max-age=0',
+                    ],
+                    'body' => json_encode(['ok' => false, 'error' => 'Plugin route requires admin authentication.']) ?: '{}',
+                ];
+            }
+
+            try {
+                $reqWithParams = array_merge($request, ['params' => $params]);
+                $res = ($route['handler'])($reqWithParams, $ctx);
+                $normalized = self::normalizeRouteResult($res);
+                if (!self::hasHeader($normalized['headers'], 'Cache-Control')) {
+                    $normalized['headers']['Cache-Control'] = 'no-store, max-age=0';
+                }
+                return $normalized;
+            } catch (\Throwable $e) {
+                $this->store->recordRuntimeError($cleanSlug, sprintf('SiteApp route %s %s (%s): %s', $cleanMethod, $cleanPath, $host, $e->getMessage()));
+                return [
+                    'status' => 500,
+                    'headers' => [
+                        'Content-Type' => 'application/json; charset=utf-8',
+                        'Cache-Control' => 'no-store, max-age=0',
+                    ],
+                    'body' => json_encode(['ok' => false, 'error' => 'Site App route execution failed.']) ?: '{}',
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Dispatches dynamic fallback (`front_site.not_found` hooks on the bound pinned plugin)
+     * when static asset resolution in `site.zip` misses on a `plugin_site` domain with
+     * `dynamic_fallback = true`.
+     *
+     * @param array<string, mixed> $request
+     * @return ?array{status: int, headers: array<string, string>, body: string}
+     */
+    public function runDomainDynamicFallback(
+        string $slug,
+        ?string $pinnedVersion,
+        string $host,
+        array $request,
+        bool $isolatedStorage = true
+    ): ?array {
+        if (!$this->isPluginHealthyForDomain($slug, $host)) {
+            return null;
+        }
+
+        $cleanSlug = strtolower(trim($slug));
+        try {
+            $ctx = $this->loadPluginVersion($cleanSlug, (string) ($pinnedVersion ?? ''), $host, $isolatedStorage);
+        } catch (\Throwable $e) {
+            $this->store->recordRuntimeError($cleanSlug, sprintf('SiteApp fallback boot (%s): %s', $host, $e->getMessage()));
+            return null;
+        }
+
+        $callbacks = $ctx->getRegisteredHooks()['front_site.not_found'] ?? [];
+        foreach ($callbacks as $cb) {
+            try {
+                $result = $cb($request, $ctx);
+                if (is_array($result) && isset($result['status'])) {
+                    $headers = is_array($result['headers'] ?? null) ? $result['headers'] : [];
+                    if (!self::hasHeader($headers, 'Cache-Control')) {
+                        $headers['Cache-Control'] = 'no-store, max-age=0';
+                    }
+                    return [
+                        'status' => (int) $result['status'],
+                        'headers' => $headers,
+                        'body' => (string) ($result['body'] ?? ''),
+                    ];
+                }
+            } catch (\Throwable $e) {
+                $this->store->recordRuntimeError($cleanSlug, sprintf('SiteApp dynamic_fallback (%s): %s', $host, $e->getMessage()));
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Emits the `plugin.upgraded` lifecycle hook directly on a newly upgraded plugin version
+     * (per bound domain when per-domain isolated, or globally when unbound).
+     *
+     * @param string[] $boundDomains
+     */
+    public function emitUpgradedEvent(string $slug, string $fromVersion, string $toVersion, array $boundDomains = []): void
+    {
+        if (!$this->isEnabled() || $this->isSafeMode()) {
+            return;
+        }
+        $cleanSlug = strtolower(trim($slug));
+        $targets = $boundDomains !== [] ? array_values(array_unique($boundDomains)) : [null];
+        foreach ($targets as $domain) {
+            try {
+                $ctx = $this->loadPluginVersion($cleanSlug, $toVersion, is_string($domain) ? $domain : null);
+                $callbacks = $ctx->getRegisteredHooks()['plugin.upgraded'] ?? [];
+                foreach ($callbacks as $cb) {
+                    $cb([
+                        'slug' => $cleanSlug,
+                        'from_version' => $fromVersion,
+                        'to_version' => $toVersion,
+                        'domain' => $domain,
+                    ], $ctx);
+                }
+            } catch (\Throwable $e) {
+                $this->store->recordRuntimeError($cleanSlug, sprintf('Hook plugin.upgraded (%s): %s', (string) ($domain ?? 'global'), $e->getMessage()));
+            }
+        }
+    }
+
+    /**
+     * Matches an exact path or `:param` segment pattern (e.g. `/items/:id` against `/items/42`).
+     *
+     * @return ?array<string, string>
+     */
+    private static function matchRoutePattern(string $pattern, string $path): ?array
+    {
+        $cleanPattern = $pattern !== '/' ? rtrim($pattern, '/') : '/';
+        $cleanPath = $path !== '/' ? rtrim($path, '/') : '/';
+        if ($cleanPattern === $cleanPath) {
+            return [];
+        }
+        if (!str_contains($cleanPattern, ':')) {
+            return null;
+        }
+
+        $pSegs = explode('/', ltrim($cleanPattern, '/'));
+        $rSegs = explode('/', ltrim($cleanPath, '/'));
+        if (count($pSegs) !== count($rSegs)) {
+            return null;
+        }
+
+        $params = [];
+        foreach ($pSegs as $idx => $pSeg) {
+            $rSeg = $rSegs[$idx];
+            if (str_starts_with($pSeg, ':') && strlen($pSeg) > 1) {
+                $params[substr($pSeg, 1)] = rawurldecode($rSeg);
+            } elseif ($pSeg !== $rSeg) {
+                return null;
+            }
+        }
+
+        return $params;
+    }
+
+    /**
+     * @return array{status: int, headers: array<string, string>, body: string}
+     */
+    private static function normalizeRouteResult(mixed $res): array
+    {
+        if (is_array($res) && isset($res['status'])) {
+            return [
+                'status' => (int) $res['status'],
+                'headers' => is_array($res['headers'] ?? null) ? $res['headers'] : ['Content-Type' => 'application/json; charset=utf-8'],
+                'body' => is_string($res['body'] ?? null) ? $res['body'] : (json_encode($res['body'] ?? $res, JSON_UNESCAPED_SLASHES) ?: '{}'),
+            ];
+        }
+        return [
+            'status' => 200,
+            'headers' => ['Content-Type' => 'application/json; charset=utf-8'],
+            'body' => json_encode($res, JSON_UNESCAPED_SLASHES) ?: '{}',
+        ];
+    }
+
+    /**
+     * @param array<string, string> $headers
+     */
+    private static function hasHeader(array $headers, string $needle): bool
+    {
+        foreach (array_keys($headers) as $k) {
+            if (strcasecmp((string) $k, $needle) === 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

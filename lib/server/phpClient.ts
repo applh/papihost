@@ -72,6 +72,9 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'domains.zip.inspect',
   'domains.zip.publish',
   'domains.zip.docroot',
+  'domains.plugin_site.deploy',
+  'domains.plugin_site.bind',
+  'domains.plugin_site.rollback',
   'domains.forms.schema',
   'domains.forms.capabilities',
   'domains.forms.validate',
@@ -135,6 +138,9 @@ const WRITE_ACTIONS = new Set([
   'domains.zip.fetch_url',
   'domains.zip.publish',
   'domains.zip.docroot',
+  'domains.plugin_site.deploy',
+  'domains.plugin_site.bind',
+  'domains.plugin_site.rollback',
   'domains.forms.upsert',
   'domains.forms.delete',
   'domains.forms.sync',
@@ -197,6 +203,7 @@ export async function callPhpAgentByCredentials(
     action === 'workspace.vfs.import' ||
     action === 'workspace.vfs.export' ||
     action.startsWith('domains.zip.') ||
+    action.startsWith('domains.plugin_site.') ||
     action.startsWith('plugins.');
   const timeoutMs = isLongRunning ? 60000 : 15000;
 

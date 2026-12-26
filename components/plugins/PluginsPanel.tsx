@@ -34,10 +34,13 @@ import {
 import {
   resolveRemotePluginUrl,
   scanPhpPluginFiles,
+  SITE_APP_STARTER_MANIFEST,
   STARTER_PLUGIN_MANIFEST,
   validatePluginManifest,
+  validateSiteAppArchiveFiles,
   type ManifestValidationResult,
   type PhpSecurityScanResult,
+  type SiteAppArchiveValidationResult,
 } from '@/lib/pluginManifest';
 import {
   isUpdateAvailable,
@@ -138,6 +141,11 @@ const BEST_PRACTICES = [
     detail:
       'The runtime circuit breaker auto-disables crashing plugins after 5 errors. For immediate global isolation, set plugins.safe_mode = true or PAPIHOST_PLUGINS_SAFE_MODE=1.',
   },
+  {
+    title: 'Separate Static Site Assets from PHP in Site App ZIPs (v1.1)',
+    detail:
+      'For domain Site Apps (plugin_site), keep HTML/CSS/JS inside site.docroot (packed into 1-inode site.zip) and PHP outside it. Use isolated_storage: per_domain so every domain gets its own SQLite database and pre-upgrade snapshots.',
+  },
 ];
 
 function uint8ToBase64(bytes: Uint8Array): string {
@@ -171,6 +179,9 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
   const [overrideDomain, setOverrideDomain] = useState('');
   const [overrideEnabled, setOverrideEnabled] = useState<'inherit' | 'true' | 'false'>('inherit');
   const [overrideSettingsJson, setOverrideSettingsJson] = useState('{}');
+  const [bindingDomainSlug, setBindingDomainSlug] = useState<string | null>(null);
+  const [bindDomainHost, setBindDomainHost] = useState('');
+  const [bindMountPrefix, setBindMountPrefix] = useState('/api');
   const [testOutput, setTestOutput] = useState<{ slug: string; data: unknown } | null>(null);
   const [purgeOnUninstall, setPurgeOnUninstall] = useState(false);
 
@@ -192,6 +203,7 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
   const [zipPreflight, setZipPreflight] = useState<{
     fileCount: number;
     manifestValidation: ManifestValidationResult | null;
+    siteAppValidation: SiteAppArchiveValidationResult | null;
     securityScan: PhpSecurityScanResult | null;
     error?: string;
   } | null>(null);
@@ -219,7 +231,7 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
   const [examples, setExamples] = useState<ExamplePluginItem[]>([]);
   const [examplesLoading, setExamplesLoading] = useState(true);
   const [previewExampleId, setPreviewExampleId] = useState<string | null>(null);
-  const [previewFileTab, setPreviewFileTab] = useState<'plugin.json' | 'plugin.php' | 'README.md'>('plugin.json');
+  const [previewFileTab, setPreviewFileTab] = useState<string>('plugin.json');
   const [installingExampleId, setInstallingExampleId] = useState<string | null>(null);
 
   // Validator workbench state
@@ -423,14 +435,22 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
     try {
       const zip = await JSZip.loadAsync(file);
       const entries = Object.values(zip.files).filter((e) => !e.dir);
+      const filePaths: string[] = [];
       const phpFiles: Record<string, string> = {};
       let manifestRaw: string | null = null;
+      let manifestPrefix = '';
 
       for (const entry of entries) {
         const cleanName = entry.name.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!cleanName) continue;
+        filePaths.push(cleanName);
         if (cleanName === 'plugin.json' || cleanName.endsWith('/plugin.json')) {
           if (manifestRaw === null || cleanName === 'plugin.json') {
             manifestRaw = await entry.async('string');
+            manifestPrefix =
+              cleanName === 'plugin.json'
+                ? ''
+                : cleanName.slice(0, cleanName.length - 'plugin.json'.length);
           }
         }
         if (/\.(php|phtml|inc)$/i.test(cleanName)) {
@@ -442,21 +462,36 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
         setZipPreflight({
           fileCount: entries.length,
           manifestValidation: null,
+          siteAppValidation: null,
           securityScan: scanPhpPluginFiles(phpFiles),
           error: 'No plugin.json manifest found inside ZIP archive.',
         });
         return;
       }
 
+      const manifestValidation = validatePluginManifest(manifestRaw);
+      const relativePaths = manifestPrefix
+        ? filePaths
+            .filter((p) => p.startsWith(manifestPrefix))
+            .map((p) => p.slice(manifestPrefix.length))
+            .filter(Boolean)
+        : filePaths;
+      const siteAppValidation =
+        manifestValidation.ok && manifestValidation.normalized?.site
+          ? validateSiteAppArchiveFiles(manifestValidation.normalized, relativePaths)
+          : null;
+
       setZipPreflight({
         fileCount: entries.length,
-        manifestValidation: validatePluginManifest(manifestRaw),
+        manifestValidation,
+        siteAppValidation,
         securityScan: scanPhpPluginFiles(phpFiles),
       });
     } catch (err) {
       setZipPreflight({
         fileCount: 0,
         manifestValidation: null,
+        siteAppValidation: null,
         securityScan: null,
         error: err instanceof Error ? err.message : 'Unable to parse ZIP archive.',
       });
@@ -727,6 +762,43 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
       await loadHostPlugins();
     } catch (err) {
       setNotice({ kind: 'error', message: err instanceof Error ? err.message : 'Saving domain override failed.' });
+    } finally {
+      setBusySlug(null);
+    }
+  }
+
+  async function handleBindSiteAppToDomain(plugin: InstalledPluginRecord) {
+    const cleanHost = bindDomainHost.trim().toLowerCase();
+    if (!cleanHost) {
+      setNotice({ kind: 'error', message: 'Enter a target domain hostname to bind this Site App.' });
+      return;
+    }
+    setBusySlug(plugin.slug);
+    setNotice(null);
+    try {
+      const siteCfg = plugin.manifest?.site;
+      await proxyCall('domains.plugin_site.bind', {
+        host: cleanHost,
+        plugin_slug: plugin.slug,
+        plugin_version: plugin.active_version || undefined,
+        mount_prefix: bindMountPrefix.trim() || siteCfg?.mount_prefix || '/api',
+        isolated_storage: siteCfg?.isolated_storage || 'per_domain',
+        dynamic_fallback: Boolean(siteCfg?.dynamic_fallback),
+        cache_html: Boolean(siteCfg?.cache_html),
+        zip_spa_fallback: Boolean(siteCfg?.spa_fallback),
+        enabled: true,
+      });
+      setNotice({
+        kind: 'success',
+        message: `Bound Site App "${plugin.slug}@${plugin.active_version}" to ${cleanHost}. Manage routing in the Domains tab.`,
+      });
+      setBindingDomainSlug(null);
+      setBindDomainHost('');
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Failed to bind Site App to domain.',
+      });
     } finally {
       setBusySlug(null);
     }
@@ -1057,7 +1129,7 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                     {plugins.length === 0 ? 'No plugins installed on this host yet' : 'No plugins match your filter'}
                   </div>
                   <p className="text-xs text-slate-600 max-w-md mx-auto">
-                    Upload a plugin ZIP, fetch one from a Git repo or HTTPS URL, or try one of the 4 bundled Example Plugins.
+                    Upload a plugin or Site App ZIP, fetch one from a Git repo or HTTPS URL, or try one of the bundled Example Plugins.
                   </p>
                   <div className="flex items-center justify-center gap-2 pt-1">
                     <button
@@ -1125,6 +1197,11 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                                   : 'All Domains'}
                                 {overrides.length > 0 ? ` · ${overrides.length} override(s)` : ''}
                               </span>
+                              {plugin.manifest?.site && (
+                                <span className="text-xs font-medium px-2 py-0.5 rounded border bg-violet-50 border-violet-200 text-violet-800">
+                                  Site App · /{plugin.manifest.site.docroot} · {plugin.manifest.site.mount_prefix || '/api'}
+                                </span>
+                              )}
                               {plugin.error_count > 0 && (
                                 <span className="text-xs font-medium px-2 py-0.5 rounded border bg-red-50 border-red-200 text-red-700">
                                   {plugin.error_count} runtime error(s)
@@ -1179,6 +1256,26 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                               Test Boot
                             </button>
 
+                            {plugin.manifest?.site && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (bindingDomainSlug === plugin.slug) {
+                                    setBindingDomainSlug(null);
+                                  } else {
+                                    setBindingDomainSlug(plugin.slug);
+                                    setEditingScopeSlug(null);
+                                    setEditingSettingsSlug(null);
+                                    setBindMountPrefix(plugin.manifest?.site?.mount_prefix || '/api');
+                                  }
+                                }}
+                                className="h-8 px-3 bg-violet-50 hover:bg-violet-100 border border-violet-300 text-violet-800 rounded-lg text-xs font-medium inline-flex items-center gap-1.5"
+                              >
+                                <Globe className="w-3.5 h-3.5" />
+                                Bind to Domain
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               onClick={() => {
@@ -1187,6 +1284,7 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                                 } else {
                                   setEditingScopeSlug(plugin.slug);
                                   setEditingSettingsSlug(null);
+                                  setBindingDomainSlug(null);
                                   setScopeModeDraft(plugin.domain_scope_mode || 'all');
                                   setScopedDomainsText((plugin.scoped_domains || []).join(', '));
                                 }
@@ -1206,6 +1304,7 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                                   } else {
                                     setEditingSettingsSlug(plugin.slug);
                                     setEditingScopeSlug(null);
+                                    setBindingDomainSlug(null);
                                     setSettingsDraft({ ...(plugin.settings || {}) });
                                   }
                                 }}
@@ -1239,6 +1338,74 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                             </button>
                           </div>
                         </div>
+
+                        {/* Inline Site App Bind-to-Domain Drawer */}
+                        {bindingDomainSlug === plugin.slug && plugin.manifest?.site && (
+                          <div className="border-t border-slate-200 pt-4 space-y-3">
+                            <div className="flex items-center justify-between">
+                              <div className="text-xs font-semibold text-violet-900 uppercase tracking-wide">
+                                Bind Site App to Domain ({plugin.slug}@{plugin.active_version || plugin.manifest?.version || 'latest'})
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setBindingDomainSlug(null)}
+                                className="text-xs text-slate-500 hover:text-slate-800"
+                              >
+                                Close
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                              <div>
+                                <label className="block text-xs font-medium text-slate-700 mb-1">
+                                  Target Domain Hostname
+                                </label>
+                                <input
+                                  type="text"
+                                  value={bindDomainHost}
+                                  onChange={(e) => setBindDomainHost(e.target.value)}
+                                  placeholder="notes.example.com"
+                                  className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs font-medium text-slate-700 mb-1">
+                                  API Mount Prefix
+                                </label>
+                                <input
+                                  type="text"
+                                  value={bindMountPrefix}
+                                  onChange={(e) => setBindMountPrefix(e.target.value)}
+                                  placeholder="/api"
+                                  className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                                />
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={isBusy || !bindDomainHost.trim()}
+                                  onClick={() => handleBindSiteAppToDomain(plugin)}
+                                  className="h-9 px-3.5 bg-violet-700 hover:bg-violet-800 disabled:opacity-50 text-white text-xs font-medium rounded-lg whitespace-nowrap"
+                                >
+                                  Bind Domain
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onNavigate('domains')}
+                                  className="h-9 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg whitespace-nowrap"
+                                >
+                                  Open Domains
+                                </button>
+                              </div>
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              Storage mode:{' '}
+                              <code className="font-mono">
+                                {plugin.manifest.site.isolated_storage || 'per_domain'}
+                              </code>{' '}
+                              · Static bundle: <code className="font-mono">/{plugin.manifest.site.docroot}</code>
+                            </p>
+                          </div>
+                        )}
 
                         {/* Inline Per-Domain Scoping & Overrides Drawer */}
                         {isEditingScope && (
@@ -1676,6 +1843,17 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                           : `Manifest errors: ${zipPreflight.manifestValidation.errors.join(' ')}`}
                       </div>
                     )}
+                    {zipPreflight.siteAppValidation && (
+                      <div
+                        className={
+                          zipPreflight.siteAppValidation.ok ? 'text-violet-800' : 'text-red-700 font-medium'
+                        }
+                      >
+                        {zipPreflight.siteAppValidation.ok
+                          ? `Site App v1.1 verified: ${zipPreflight.siteAppValidation.staticFilesCount} static asset(s) under /${zipPreflight.manifestValidation?.normalized?.site?.docroot ?? 'site'} (PHP strictly separated)`
+                          : `Site App bundle errors: ${zipPreflight.siteAppValidation.errors.join(' ')}`}
+                      </div>
+                    )}
                     {zipPreflight.securityScan && (
                       <div
                         className={
@@ -1755,7 +1933,8 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                       !selectedZipFile ||
                       !activeHost ||
                       installing ||
-                      Boolean(zipPreflight?.securityScan?.blocked)
+                      Boolean(zipPreflight?.securityScan?.blocked) ||
+                      Boolean(zipPreflight?.siteAppValidation && !zipPreflight.siteAppValidation.ok)
                     }
                     onClick={() => handleUploadZipInstall(false)}
                     className="h-9 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5"
@@ -2039,6 +2218,7 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                   className="h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700"
                 >
                   <option value="all">All categories</option>
+                  <option value="site-app">Site Apps (plugin_site)</option>
                   <option value="security">Security</option>
                   <option value="frontend">Frontend</option>
                   <option value="seo">SEO</option>
@@ -2100,7 +2280,10 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
               {filteredRegistryPlugins.map((entry) => {
                 const installed = installedBySlug.get(entry.slug);
                 const hasUpdate = installed
-                  ? isUpdateAvailable(installed.active_version, entry.version)
+                  ? isUpdateAvailable(
+                      installed.active_version || installed.manifest?.version || '',
+                      entry.version
+                    )
                   : false;
 
                 return (
@@ -2232,13 +2415,13 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                 </div>
               </div>
 
-              <div className="flex items-center gap-1 border-b border-slate-200">
-                {(['plugin.json', 'plugin.php', 'README.md'] as const).map((fname) => (
+              <div className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto">
+                {Object.keys(previewExample.files).map((fname) => (
                   <button
                     key={fname}
                     type="button"
                     onClick={() => setPreviewFileTab(fname)}
-                    className={`px-3 py-1.5 text-xs font-mono border-b-2 transition-colors ${
+                    className={`px-3 py-1.5 text-xs font-mono border-b-2 transition-colors whitespace-nowrap ${
                       previewFileTab === fname
                         ? 'border-blue-600 text-blue-700 font-semibold'
                         : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -2272,9 +2455,16 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                           {ex.slug}@{ex.version}
                         </code>
                       </div>
-                      <span className="text-[11px] font-medium uppercase tracking-wide text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded">
-                        {ex.category}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {ex.manifest?.site && (
+                          <span className="text-[11px] font-medium text-violet-800 bg-violet-50 border border-violet-200 px-2 py-0.5 rounded">
+                            Site App v1.1
+                          </span>
+                        )}
+                        <span className="text-[11px] font-medium uppercase tracking-wide text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded">
+                          {ex.category}
+                        </span>
+                      </div>
                     </div>
 
                     <p className="text-xs text-slate-600 leading-relaxed">{ex.summary}</p>
@@ -2357,7 +2547,7 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                   Manifest & Static PHP Security Workbench
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  Validate <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">plugin.json</code> Schema v1.0 and scan <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">plugin.php</code> for blocked PHP primitives before packaging a <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">.zip</code> archive.
+                  Validate <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">plugin.json</code> Schema v1.0 / v1.1 (including Site App <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">site</code> blocks) and scan <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">plugin.php</code> for blocked PHP primitives before packaging a <code className="font-mono bg-slate-100 px-1 py-0.5 rounded">.zip</code> archive.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -2371,6 +2561,17 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                   className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg"
                 >
                   Load Starter
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManifestText(JSON.stringify(SITE_APP_STARTER_MANIFEST, null, 2));
+                    setPhpCodeText(STARTER_PHP_CODE);
+                    setServerValidateResult(null);
+                  }}
+                  className="h-8 px-3 bg-violet-50 hover:bg-violet-100 border border-violet-300 text-violet-800 text-xs font-medium rounded-lg"
+                >
+                  Load Site App v1.1
                 </button>
                 <button
                   type="button"
@@ -2436,7 +2637,8 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                     <AlertTriangle className="w-4 h-4 text-red-700" />
                   )}
                   <span>
-                    Manifest Schema v1.0: {localValidation.ok ? 'Valid' : `${localValidation.errors.length} Error(s)`}
+                    Manifest Schema {localValidation.normalized?.schema_version || 'v1.0 / v1.1'}:{' '}
+                    {localValidation.ok ? 'Valid' : `${localValidation.errors.length} Error(s)`}
                   </span>
                 </div>
                 {localValidation.errors.length > 0 && (
@@ -2454,10 +2656,19 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                   </ul>
                 )}
                 {localValidation.ok && localValidation.normalized && (
-                  <div className="text-emerald-800">
-                    Normalized slug <code className="font-mono">{localValidation.normalized.slug}</code> · PHP{' '}
-                    {localValidation.normalized.min_php}+ ·{' '}
-                    {localValidation.normalized.capabilities.length} capability(s)
+                  <div className="space-y-1 text-emerald-800">
+                    <div>
+                      Normalized slug <code className="font-mono">{localValidation.normalized.slug}</code> · PHP{' '}
+                      {localValidation.normalized.min_php}+ ·{' '}
+                      {localValidation.normalized.capabilities.length} capability(s)
+                    </div>
+                    {localValidation.normalized.site && (
+                      <div className="text-violet-900 font-mono text-[11px]">
+                        Site App: docroot=/{localValidation.normalized.site.docroot} · mount=
+                        {localValidation.normalized.site.mount_prefix || '/api'} · storage=
+                        {localValidation.normalized.site.isolated_storage || 'per_domain'}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

@@ -11,6 +11,7 @@ final class DomainRecord
     public const MODE_SINGLE_HTML = 'single_html';
     public const MODE_PROXY = 'proxy';
     public const MODE_ZIP_SITE = 'zip_site';
+    public const MODE_PLUGIN_SITE = 'plugin_site';
 
     public const PATH_MODE_PASSTHROUGH = 'passthrough';
     public const PATH_MODE_ROOT_ONLY = 'root_only';
@@ -24,6 +25,7 @@ final class DomainRecord
         self::MODE_SINGLE_HTML,
         self::MODE_PROXY,
         self::MODE_ZIP_SITE,
+        self::MODE_PLUGIN_SITE,
     ];
 
     /** @var string[] */
@@ -69,7 +71,15 @@ final class DomainRecord
         public readonly ?string $zipUpdatedAt = null,
         public readonly bool $zipSpaFallback = false,
         public readonly string $zipSourceType = self::ZIP_SOURCE_UPLOAD,
-        public readonly ?string $zipSourceUrl = null
+        public readonly ?string $zipSourceUrl = null,
+        public readonly ?string $pluginSlug = null,
+        public readonly ?string $pluginVersion = null,
+        public readonly ?string $pluginPreviousVersion = null,
+        public readonly string $pluginMountPrefix = '/api',
+        public readonly bool $pluginDynamicFallback = false,
+        public readonly bool $pluginCacheHtml = false,
+        public readonly string $pluginIsolatedStorage = 'per_domain',
+        public readonly bool $pluginSafeModeStaticFallback = false
     ) {
     }
 
@@ -136,6 +146,27 @@ final class DomainRecord
             ? trim($row['zip_source_url'])
             : null;
 
+        $pluginSlug = isset($row['plugin_slug']) && is_string($row['plugin_slug']) && trim($row['plugin_slug']) !== ''
+            ? strtolower(trim($row['plugin_slug']))
+            : null;
+
+        $pluginVersion = isset($row['plugin_version']) && is_string($row['plugin_version']) && trim($row['plugin_version']) !== ''
+            ? trim($row['plugin_version'])
+            : null;
+
+        $pluginPreviousVersion = isset($row['plugin_previous_version']) && is_string($row['plugin_previous_version']) && trim($row['plugin_previous_version']) !== ''
+            ? trim($row['plugin_previous_version'])
+            : null;
+
+        $pluginMountPrefix = array_key_exists('plugin_mount_prefix', $row) && is_string($row['plugin_mount_prefix'])
+            ? trim($row['plugin_mount_prefix'])
+            : '/api';
+
+        $pluginIsolatedStorage = strtolower(trim((string) ($row['plugin_isolated_storage'] ?? 'per_domain')));
+        if ($pluginIsolatedStorage !== 'shared' && $pluginIsolatedStorage !== 'per_domain') {
+            $pluginIsolatedStorage = 'per_domain';
+        }
+
         return new self(
             host: strtolower(trim((string) ($row['host'] ?? ''))),
             enabled: (int) ($row['enabled'] ?? 1) === 1,
@@ -163,7 +194,15 @@ final class DomainRecord
             zipUpdatedAt: $zipUpdatedAt,
             zipSpaFallback: (int) ($row['zip_spa_fallback'] ?? 0) === 1,
             zipSourceType: $zipSourceType,
-            zipSourceUrl: $zipSourceUrl
+            zipSourceUrl: $zipSourceUrl,
+            pluginSlug: $pluginSlug,
+            pluginVersion: $pluginVersion,
+            pluginPreviousVersion: $pluginPreviousVersion,
+            pluginMountPrefix: $pluginMountPrefix,
+            pluginDynamicFallback: (int) ($row['plugin_dynamic_fallback'] ?? 0) === 1,
+            pluginCacheHtml: (int) ($row['plugin_cache_html'] ?? 0) === 1,
+            pluginIsolatedStorage: $pluginIsolatedStorage,
+            pluginSafeModeStaticFallback: (int) ($row['plugin_safe_mode_static_fallback'] ?? 0) === 1
         );
     }
 
@@ -199,6 +238,14 @@ final class DomainRecord
             'zip_spa_fallback' => $this->zipSpaFallback,
             'zip_source_type' => $this->zipSourceType,
             'zip_source_url' => $this->zipSourceUrl,
+            'plugin_slug' => $this->pluginSlug,
+            'plugin_version' => $this->pluginVersion,
+            'plugin_previous_version' => $this->pluginPreviousVersion,
+            'plugin_mount_prefix' => $this->pluginMountPrefix,
+            'plugin_dynamic_fallback' => $this->pluginDynamicFallback,
+            'plugin_cache_html' => $this->pluginCacheHtml,
+            'plugin_isolated_storage' => $this->pluginIsolatedStorage,
+            'plugin_safe_mode_static_fallback' => $this->pluginSafeModeStaticFallback,
             'notes' => $this->notes,
             'created_at' => $this->createdAt,
             'updated_at' => $this->updatedAt,
@@ -210,8 +257,13 @@ final class DomainRecord
      *
      * @return array<string, mixed>
      */
-    public function toRegistryEntry(?string $htmlFilePath, ?string $zipFilePath = null): array
+    public function toRegistryEntry(?string $htmlFilePath, ?string $zipFilePath = null, ?string $pluginSiteZipPath = null): array
     {
+        $isZipLike = $this->mode === self::MODE_ZIP_SITE || $this->mode === self::MODE_PLUGIN_SITE;
+        $resolvedZipFile = $this->mode === self::MODE_PLUGIN_SITE
+            ? $pluginSiteZipPath
+            : ($this->mode === self::MODE_ZIP_SITE ? $zipFilePath : null);
+
         return [
             'app' => $this->mode,
             'mode' => $this->mode,
@@ -228,10 +280,18 @@ final class DomainRecord
             'proxy_rewrite_redirects' => $this->proxyRewriteRedirects,
             'proxy_timeout_sec' => $this->proxyTimeoutSec,
             'proxy_max_bytes' => $this->proxyMaxBytes,
-            'zip_file' => $this->mode === self::MODE_ZIP_SITE ? $zipFilePath : null,
-            'zip_docroot' => $this->mode === self::MODE_ZIP_SITE ? $this->zipDocroot : '',
-            'zip_sha256' => $this->mode === self::MODE_ZIP_SITE ? $this->zipSha256 : null,
-            'zip_spa_fallback' => $this->mode === self::MODE_ZIP_SITE ? $this->zipSpaFallback : false,
+            'zip_file' => $resolvedZipFile,
+            'zip_docroot' => $isZipLike ? $this->zipDocroot : '',
+            'zip_sha256' => $isZipLike ? $this->zipSha256 : null,
+            'zip_spa_fallback' => $isZipLike ? $this->zipSpaFallback : false,
+            'plugin_slug' => $this->mode === self::MODE_PLUGIN_SITE ? $this->pluginSlug : null,
+            'plugin_version' => $this->mode === self::MODE_PLUGIN_SITE ? $this->pluginVersion : null,
+            'plugin_previous_version' => $this->mode === self::MODE_PLUGIN_SITE ? $this->pluginPreviousVersion : null,
+            'plugin_mount_prefix' => $this->mode === self::MODE_PLUGIN_SITE ? $this->pluginMountPrefix : '/api',
+            'plugin_dynamic_fallback' => $this->mode === self::MODE_PLUGIN_SITE ? $this->pluginDynamicFallback : false,
+            'plugin_cache_html' => $this->mode === self::MODE_PLUGIN_SITE ? $this->pluginCacheHtml : false,
+            'plugin_isolated_storage' => $this->mode === self::MODE_PLUGIN_SITE ? $this->pluginIsolatedStorage : 'per_domain',
+            'plugin_safe_mode_static_fallback' => $this->mode === self::MODE_PLUGIN_SITE ? $this->pluginSafeModeStaticFallback : false,
             'public_root' => null,
             'workspace_member_id' => null,
             'source' => 'dynamic',

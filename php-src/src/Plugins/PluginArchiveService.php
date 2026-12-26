@@ -107,6 +107,11 @@ final class PluginArchiveService
         return $this->installedDir . '/' . $slug . '/' . $version;
     }
 
+    public function getInstalledSiteZipPath(string $slug, string $version): string
+    {
+        return $this->getInstalledVersionDir($slug, $version) . '/site.zip';
+    }
+
     public function getPluginRootDir(string $slug): string
     {
         $this->assertSafeSlug($slug);
@@ -623,11 +628,79 @@ final class PluginArchiveService
             $validation = PluginManifestValidator::validate($decodedManifest);
             $normalized = $validation['normalized'];
 
+            $siteInspection = null;
             if ($validation['ok'] && is_array($normalized)) {
                 $entryFile = (string) $normalized['entry'];
                 if (!isset($mappedFiles[$entryFile])) {
                     $validation['ok'] = false;
                     $validation['errors'][] = sprintf("Declared entry file '%s' is missing from the archive.", $entryFile);
+                }
+
+                if (is_array($normalized['site'] ?? null)) {
+                    $siteCfg = $normalized['site'];
+                    $docroot = (string) ($siteCfg['docroot'] ?? '');
+                    $docrootPrefix = $docroot . '/';
+                    $staticCount = 0;
+                    $hasIndexHtml = false;
+                    $forbiddenInDocroot = [];
+
+                    foreach (array_keys($mappedFiles) as $relPath) {
+                        if (!str_starts_with($relPath, $docrootPrefix)) {
+                            continue;
+                        }
+                        $inner = substr($relPath, strlen($docrootPrefix));
+                        if ($inner === '') {
+                            continue;
+                        }
+                        $lowerInner = strtolower($inner);
+                        $leaf = strtolower(basename($inner));
+                        $ext = strtolower((string) pathinfo($leaf, PATHINFO_EXTENSION));
+                        $hasDotSegment = false;
+                        foreach (explode('/', $inner) as $seg) {
+                            if (str_starts_with($seg, '.')) {
+                                $hasDotSegment = true;
+                                break;
+                            }
+                        }
+                        if (
+                            $hasDotSegment
+                            || in_array($leaf, ['.htaccess', '.htpasswd', '.env', 'php.ini', '.user.ini', 'web.config'], true)
+                            || in_array($ext, ['php', 'phtml', 'phar', 'cgi', 'pl', 'py', 'sh', 'bash', 'exe', 'dll', 'so'], true)
+                        ) {
+                            $forbiddenInDocroot[] = $relPath;
+                            continue;
+                        }
+                        $staticCount++;
+                        if ($lowerInner === 'index.html' || $lowerInner === 'index.htm') {
+                            $hasIndexHtml = true;
+                        }
+                    }
+
+                    if ($forbiddenInDocroot !== []) {
+                        $validation['ok'] = false;
+                        $validation['errors'][] = sprintf(
+                            "site.docroot '%s' must contain static assets only; forbidden files detected: %s.",
+                            $docroot,
+                            implode(', ', array_slice($forbiddenInDocroot, 0, 5))
+                        );
+                    }
+                    if ($staticCount < 1) {
+                        $validation['ok'] = false;
+                        $validation['errors'][] = sprintf(
+                            "site.docroot '%s' contains no servable static files inside the archive.",
+                            $docroot
+                        );
+                    }
+
+                    $siteInspection = [
+                        'is_site_app' => true,
+                        'docroot' => $docroot,
+                        'static_file_count' => $staticCount,
+                        'has_index_html' => $hasIndexHtml,
+                        'mount_prefix' => (string) ($siteCfg['mount_prefix'] ?? '/api'),
+                        'dynamic_fallback' => (bool) ($siteCfg['dynamic_fallback'] ?? false),
+                        'isolated_storage' => (string) ($siteCfg['isolated_storage'] ?? 'per_domain'),
+                    ];
                 }
             }
 
@@ -654,6 +727,7 @@ final class PluginArchiveService
                 'files' => array_keys($mappedFiles),
                 'manifest_validation' => $validation,
                 'manifest' => $normalized,
+                'site_inspection' => $siteInspection,
                 'security_scan' => $scan,
             ];
         } finally {
@@ -664,23 +738,32 @@ final class PluginArchiveService
     /**
      * Atomically extracts a validated staged ZIP into storage/plugins/installed/<slug>/<version>/
      * and invalidates OPcache for extracted PHP files.
+     * When `$siteConfig` is present (Site App ZIP), static files under `site.docroot` are packed
+     * into an immutable 1-inode `site.zip` inside the version directory rather than unpacked to disk.
+     *
+     * @param ?array<string, mixed> $siteConfig
      */
     public function extractStagedToVersionDir(
         string $uploadId,
         string $slug,
         string $version,
-        string $strippedPrefix
+        string $strippedPrefix,
+        ?array $siteConfig = null
     ): string {
         $id = $this->validateUploadId($uploadId);
         $zipPath = $this->stagingPathFor($id);
-        return $this->extractZipFileToVersionDir($zipPath, $slug, $version, $strippedPrefix);
+        return $this->extractZipFileToVersionDir($zipPath, $slug, $version, $strippedPrefix, $siteConfig);
     }
 
+    /**
+     * @param ?array<string, mixed> $siteConfig
+     */
     public function extractZipFileToVersionDir(
         string $zipPath,
         string $slug,
         string $version,
-        string $strippedPrefix
+        string $strippedPrefix,
+        ?array $siteConfig = null
     ): string {
         $this->ensureDirs();
         $this->assertSafeSlug($slug);
@@ -701,6 +784,19 @@ final class PluginArchiveService
         if ($zip->open($zipPath) !== true) {
             $this->removeDirectoryRecursive($tmpDir);
             throw new \RuntimeException('Unable to open staged plugin ZIP for extraction.');
+        }
+
+        $siteDocroot = is_array($siteConfig) ? trim(str_replace('\\', '/', (string) ($siteConfig['docroot'] ?? '')), '/') : '';
+        $siteDocrootPrefix = $siteDocroot !== '' ? $siteDocroot . '/' : '';
+        $siteZip = null;
+        $siteZipPath = $tmpDir . '/site.zip';
+        if ($siteDocrootPrefix !== '') {
+            $siteZip = new \ZipArchive();
+            if ($siteZip->open($siteZipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+                $zip->close();
+                $this->removeDirectoryRecursive($tmpDir);
+                throw new \RuntimeException('Failed to create immutable site.zip bundle for Site App plugin.');
+            }
         }
 
         $extractedPhp = [];
@@ -729,16 +825,28 @@ final class PluginArchiveService
                     continue;
                 }
 
+                $contents = $zip->getFromIndex($i);
+                if (!is_string($contents)) {
+                    continue;
+                }
+
+                // Pack Site App static docroot files into 1-inode site.zip instead of extracting onto disk
+                if ($siteZip !== null && str_starts_with($rel, $siteDocrootPrefix)) {
+                    $siteZip->addFromString($rel, $contents);
+                    continue;
+                }
+
+                // Also mirror optional .papihost/forms/*.json into site.zip for Domain Forms auto-discovery
+                if ($siteZip !== null && str_starts_with($rel, '.papihost/forms/') && str_ends_with(strtolower($rel), '.json')) {
+                    $siteZip->addFromString($rel, $contents);
+                }
+
                 $dest = $tmpDir . '/' . $rel;
                 $parent = dirname($dest);
                 if (!is_dir($parent) && !@mkdir($parent, 0750, true) && !is_dir($parent)) {
                     throw new \RuntimeException('Failed to create nested plugin directory.');
                 }
 
-                $contents = $zip->getFromIndex($i);
-                if (!is_string($contents)) {
-                    continue;
-                }
                 if (@file_put_contents($dest, $contents) === false) {
                     throw new \RuntimeException(sprintf("Failed to write plugin file '%s'.", $rel));
                 }
@@ -748,9 +856,16 @@ final class PluginArchiveService
                 }
             }
         } catch (\Throwable $e) {
+            if ($siteZip !== null) {
+                $siteZip->close();
+            }
             $zip->close();
             $this->removeDirectoryRecursive($tmpDir);
             throw $e;
+        }
+        if ($siteZip !== null) {
+            $siteZip->close();
+            @chmod($siteZipPath, 0640);
         }
         $zip->close();
 

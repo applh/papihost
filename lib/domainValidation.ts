@@ -1,6 +1,9 @@
-export type ManagedDomainMode = 'single_html' | 'proxy' | 'zip_site';
+import { normalizeSiteMountPrefix } from './pluginManifest';
+
+export type ManagedDomainMode = 'single_html' | 'proxy' | 'zip_site' | 'plugin_site';
 export type ProxyPathMode = 'passthrough' | 'root_only';
 export type ZipSourceType = 'upload' | 'github' | 'url';
+export type PluginSiteIsolatedStorageMode = 'per_domain' | 'shared';
 
 export interface DomainFormInput {
   host: string;
@@ -21,6 +24,13 @@ export interface DomainFormInput {
   zipSpaFallback?: boolean;
   zipSourceType?: ZipSourceType;
   zipSourceUrl?: string;
+  pluginSlug?: string;
+  pluginVersion?: string;
+  pluginMountPrefix?: string;
+  pluginDynamicFallback?: boolean;
+  pluginCacheHtml?: boolean;
+  pluginIsolatedStorage?: PluginSiteIsolatedStorageMode;
+  pluginSafeModeStaticFallback?: boolean;
   notes: string;
 }
 
@@ -31,6 +41,8 @@ export interface DomainValidationResult {
   normalizedAliases: string[];
   normalizedProxyUrl: string | null;
   normalizedZipDocroot: string;
+  normalizedPluginSlug: string;
+  normalizedPluginMountPrefix: string;
   htmlByteLength: number;
 }
 
@@ -924,6 +936,9 @@ export function utf8ByteLength(text: string): number {
   return new TextEncoder().encode(text).length;
 }
 
+const PLUGIN_SLUG_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const PLUGIN_SEMVER_REGEX = /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/;
+
 export function validateDomainForm(
   input: DomainFormInput,
   options?: {
@@ -931,12 +946,14 @@ export function validateDomainForm(
     requireHtml?: boolean;
     requireZipArchive?: boolean;
     hasZipArchive?: boolean;
+    requirePluginSlug?: boolean;
   }
 ): DomainValidationResult {
   const maxHtmlBytes = options?.maxHtmlBytes ?? DEFAULT_MAX_HTML_BYTES;
   const requireHtml = options?.requireHtml ?? false;
   const requireZipArchive = options?.requireZipArchive ?? false;
   const hasZipArchive = options?.hasZipArchive ?? false;
+  const requirePluginSlug = options?.requirePluginSlug ?? true;
   const errors: string[] = [];
 
   const normalizedHost = normalizeHostname(input.host);
@@ -958,6 +975,8 @@ export function validateDomainForm(
   const htmlByteLength = utf8ByteLength(input.html);
   let normalizedProxyUrl: string | null = null;
   let normalizedZipDocroot = '';
+  let normalizedPluginSlug = '';
+  let normalizedPluginMountPrefix = '/api';
 
   if (input.mode === 'single_html') {
     if (requireHtml && htmlByteLength === 0) {
@@ -994,6 +1013,33 @@ export function validateDomainForm(
     if (requireZipArchive && !hasZipArchive) {
       errors.push('Upload a .zip archive or fetch one from a GitHub repo / direct HTTPS URL first.');
     }
+  } else if (input.mode === 'plugin_site') {
+    normalizedPluginSlug = (input.pluginSlug ?? '').trim().toLowerCase();
+    if (requirePluginSlug && !normalizedPluginSlug) {
+      errors.push('Select or enter a Site App plugin slug (e.g. "site-app-starter").');
+    } else if (normalizedPluginSlug && !PLUGIN_SLUG_REGEX.test(normalizedPluginSlug)) {
+      errors.push('Plugin slug must be lowercase alphanumeric with hyphens (2-64 chars).');
+    }
+
+    const version = (input.pluginVersion ?? '').trim();
+    if (version && !PLUGIN_SEMVER_REGEX.test(version)) {
+      errors.push('Pinned plugin version must follow SemVer (e.g. "1.0.0").');
+    }
+
+    const mountCheck = normalizeSiteMountPrefix(input.pluginMountPrefix ?? '/api');
+    if (!mountCheck.ok) {
+      errors.push(mountCheck.error);
+    } else {
+      normalizedPluginMountPrefix = mountCheck.normalized;
+    }
+
+    if (
+      input.pluginIsolatedStorage &&
+      input.pluginIsolatedStorage !== 'per_domain' &&
+      input.pluginIsolatedStorage !== 'shared'
+    ) {
+      errors.push('Isolated storage mode must be "per_domain" or "shared".');
+    }
   }
 
   if (input.cacheTtlSec < 0 || input.cacheTtlSec > 86400 * 30) {
@@ -1007,6 +1053,8 @@ export function validateDomainForm(
     normalizedAliases,
     normalizedProxyUrl,
     normalizedZipDocroot,
+    normalizedPluginSlug,
+    normalizedPluginMountPrefix,
     htmlByteLength,
   };
 }
@@ -1019,6 +1067,8 @@ export function filterDomainsList<
     proxy_target_url?: string | null;
     zip_docroot?: string | null;
     zip_source_url?: string | null;
+    plugin_slug?: string | null;
+    plugin_version?: string | null;
     notes?: string;
   }
 >(domains: T[], search: string, modeFilter: 'all' | ManagedDomainMode): T[] {
@@ -1034,6 +1084,8 @@ export function filterDomainsList<
       (d.proxy_target_url ?? '').toLowerCase().includes(q) ||
       (d.zip_docroot ?? '').toLowerCase().includes(q) ||
       (d.zip_source_url ?? '').toLowerCase().includes(q) ||
+      (d.plugin_slug ?? '').toLowerCase().includes(q) ||
+      (d.plugin_version ?? '').toLowerCase().includes(q) ||
       (d.notes ?? '').toLowerCase().includes(q)
     );
   });

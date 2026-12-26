@@ -304,3 +304,74 @@ test('buildZipFolderTree recognizes .papihost/forms/*.json as detected_forms wit
   assert.equal(tree.skipped_dotfiles_count, 1);
 });
 
+test('validateDomainForm validates plugin_site mode (slug, semver, reserved mount prefix, and deploy mode)', () => {
+  const base = {
+    host: 'notes.example.com',
+    mode: 'plugin_site' as const,
+    enabled: true,
+    aliasesText: 'www.notes.example.com',
+    canonicalRedirect: true,
+    cachePublic: true,
+    cacheTtlSec: 3600,
+    seoAllowBots: true,
+    html: '',
+    proxyTargetUrl: '',
+    proxyPathMode: 'passthrough' as const,
+    proxyRewriteRedirects: true,
+    proxyTimeoutSec: 8,
+    proxyMaxBytes: 5 * 1024 * 1024,
+    notes: 'Site App domain',
+  };
+
+  const okBind = validateDomainForm({
+    ...base,
+    pluginSlug: 'Site-App-Starter',
+    pluginVersion: '1.0.0',
+    pluginMountPrefix: '/api/',
+    pluginIsolatedStorage: 'per_domain',
+    pluginDynamicFallback: true,
+  });
+  assert.equal(okBind.ok, true, `Unexpected errors: ${okBind.errors.join('; ')}`);
+  assert.equal(okBind.normalizedPluginSlug, 'site-app-starter');
+  assert.equal(okBind.normalizedPluginMountPrefix, '/api');
+
+  const badBind = validateDomainForm({
+    ...base,
+    pluginSlug: 'BAD_SLUG!',
+    pluginVersion: 'not-semver',
+    pluginMountPrefix: '/mcp',
+  });
+  assert.equal(badBind.ok, false);
+  assert.ok(badBind.errors.some((e) => /plugin slug/i.test(e)));
+  assert.ok(badBind.errors.some((e) => e.includes('SemVer')));
+  assert.ok(badBind.errors.some((e) => e.includes('reserved')));
+
+  // Deploy mode allows empty pluginSlug because slug comes from uploaded ZIP manifest
+  const okDeploy = validateDomainForm(
+    {
+      ...base,
+      pluginSlug: '',
+      pluginMountPrefix: '/api',
+    },
+    { requirePluginSlug: false }
+  );
+  assert.equal(okDeploy.ok, true, `Unexpected deploy errors: ${okDeploy.errors.join('; ')}`);
+
+  // filterDomainsList matches plugin_site mode and plugin_slug search
+  const list = [
+    {
+      host: 'notes.example.com',
+      aliases: [],
+      mode: 'plugin_site' as const,
+      proxy_target_url: null,
+      plugin_slug: 'site-app-starter',
+      plugin_version: '1.0.0',
+      notes: 'Notes app',
+    },
+  ];
+  assert.equal(filterDomainsList(list, '', 'plugin_site').length, 1);
+  assert.equal(filterDomainsList(list, 'site-app-starter', 'all').length, 1);
+  assert.equal(filterDomainsList(list, '', 'zip_site').length, 0);
+});
+
+

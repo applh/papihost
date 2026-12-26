@@ -12,6 +12,9 @@ use PapiHost\Core\AgentConfig;
 use PapiHost\Core\AtomicFileStore;
 use PapiHost\Forms\FormManager;
 use PapiHost\Forms\FormStore;
+use PapiHost\Plugins\PluginContext;
+use PapiHost\Plugins\PluginManager;
+use PapiHost\Plugins\PluginManifestValidator;
 use PapiHost\Security;
 
 /**
@@ -108,6 +111,7 @@ final class DomainManager
         $singleHtmlCount = 0;
         $proxyCount = 0;
         $zipSiteCount = 0;
+        $pluginSiteCount = 0;
         $enabledCount = 0;
 
         foreach ($records as $record) {
@@ -117,6 +121,8 @@ final class DomainManager
                 $proxyCount++;
             } elseif ($record->mode === DomainRecord::MODE_ZIP_SITE) {
                 $zipSiteCount++;
+            } elseif ($record->mode === DomainRecord::MODE_PLUGIN_SITE) {
+                $pluginSiteCount++;
             }
             if ($record->enabled) {
                 $enabledCount++;
@@ -128,7 +134,9 @@ final class DomainManager
                 : false;
             $arr['zip_present'] = $record->mode === DomainRecord::MODE_ZIP_SITE
                 ? $this->hasZipFile($record->host)
-                : false;
+                : ($record->mode === DomainRecord::MODE_PLUGIN_SITE
+                    ? $this->hasPluginSiteZip($record->pluginSlug, $record->pluginVersion)
+                    : false);
             $items[] = $arr;
         }
 
@@ -140,6 +148,7 @@ final class DomainManager
                 'single_html' => $singleHtmlCount,
                 'proxy' => $proxyCount,
                 'zip_site' => $zipSiteCount,
+                'plugin_site' => $pluginSiteCount,
                 'max_html_bytes' => $this->maxHtmlBytes,
                 'max_zip_bytes' => $this->zipService->maxZipBytes(),
                 'max_zip_uncompressed_bytes' => $this->zipService->maxUncompressedBytes(),
@@ -170,7 +179,9 @@ final class DomainManager
             : false;
         $result['zip_present'] = $record->mode === DomainRecord::MODE_ZIP_SITE
             ? $this->hasZipFile($record->host)
-            : false;
+            : ($record->mode === DomainRecord::MODE_PLUGIN_SITE
+                ? $this->hasPluginSiteZip($record->pluginSlug, $record->pluginVersion)
+                : false);
 
         if ($includeHtml && $record->mode === DomainRecord::MODE_SINGLE_HTML) {
             $result['html'] = $this->readHtmlContent($record->host);
@@ -197,7 +208,7 @@ final class DomainManager
         $mode = strtolower(trim((string) ($input['mode'] ?? ($existing?->mode ?? DomainRecord::MODE_SINGLE_HTML))));
         if (!in_array($mode, DomainRecord::ALLOWED_MODES, true)) {
             throw new \InvalidArgumentException(
-                sprintf("Invalid domain mode '%s'. Allowed modes: single_html, proxy, zip_site.", $mode)
+                sprintf("Invalid domain mode '%s'. Allowed modes: single_html, proxy, zip_site, plugin_site.", $mode)
             );
         }
 
@@ -288,6 +299,41 @@ final class DomainManager
         $zipSourceType = $existing?->zipSourceType ?? DomainRecord::ZIP_SOURCE_UPLOAD;
         $zipSourceUrl = $existing?->zipSourceUrl;
 
+        $pluginSlug = array_key_exists('plugin_slug', $input)
+            ? (trim((string) $input['plugin_slug']) !== '' ? strtolower(trim((string) $input['plugin_slug'])) : null)
+            : $existing?->pluginSlug;
+        $pluginVersion = array_key_exists('plugin_version', $input)
+            ? (trim((string) $input['plugin_version']) !== '' ? trim((string) $input['plugin_version']) : null)
+            : $existing?->pluginVersion;
+        $pluginPreviousVersion = $existing?->pluginPreviousVersion;
+        $pluginMountPrefix = array_key_exists('plugin_mount_prefix', $input)
+            ? $this->normalizePluginMountPrefix((string) $input['plugin_mount_prefix'])
+            : ($existing?->pluginMountPrefix ?? '/api');
+        $pluginDynamicFallback = array_key_exists('plugin_dynamic_fallback', $input)
+            ? (bool) $input['plugin_dynamic_fallback']
+            : ($existing?->pluginDynamicFallback ?? false);
+        $pluginCacheHtml = array_key_exists('plugin_cache_html', $input)
+            ? (bool) $input['plugin_cache_html']
+            : ($existing?->pluginCacheHtml ?? false);
+        $pluginIsolatedStorage = array_key_exists('plugin_isolated_storage', $input)
+            ? (strtolower(trim((string) $input['plugin_isolated_storage'])) === 'shared' ? 'shared' : 'per_domain')
+            : ($existing?->pluginIsolatedStorage ?? 'per_domain');
+        $pluginSafeModeStaticFallback = array_key_exists('plugin_safe_mode_static_fallback', $input)
+            ? (bool) $input['plugin_safe_mode_static_fallback']
+            : ($existing?->pluginSafeModeStaticFallback ?? false);
+
+        if ($mode === DomainRecord::MODE_PLUGIN_SITE) {
+            if ($pluginSlug === null || preg_match(PluginManifestValidator::SLUG_REGEX, $pluginSlug) !== 1) {
+                throw new \InvalidArgumentException('plugin_slug must be a valid installed plugin slug in plugin_site mode.');
+            }
+            if ($pluginVersion !== null && preg_match(PluginManifestValidator::SEMVER_REGEX, $pluginVersion) !== 1) {
+                throw new \InvalidArgumentException('plugin_version must be a valid semantic version (e.g., 1.0.0).');
+            }
+            if (array_key_exists('zip_docroot', $input)) {
+                $zipDocroot = trim(str_replace('\\', '/', trim((string) $input['zip_docroot'])), '/');
+            }
+        }
+
         $record = new DomainRecord(
             host: $host,
             enabled: $enabled,
@@ -315,7 +361,15 @@ final class DomainManager
             zipUpdatedAt: $zipUpdatedAt,
             zipSpaFallback: $zipSpaFallback,
             zipSourceType: $zipSourceType,
-            zipSourceUrl: $zipSourceUrl
+            zipSourceUrl: $zipSourceUrl,
+            pluginSlug: $pluginSlug,
+            pluginVersion: $pluginVersion,
+            pluginPreviousVersion: $pluginPreviousVersion,
+            pluginMountPrefix: $pluginMountPrefix,
+            pluginDynamicFallback: $pluginDynamicFallback,
+            pluginCacheHtml: $pluginCacheHtml,
+            pluginIsolatedStorage: $pluginIsolatedStorage,
+            pluginSafeModeStaticFallback: $pluginSafeModeStaticFallback
         );
 
         $saved = $this->store->upsert($record);
@@ -334,7 +388,9 @@ final class DomainManager
             : false;
         $out['zip_present'] = $saved->mode === DomainRecord::MODE_ZIP_SITE
             ? $this->hasZipFile($saved->host)
-            : false;
+            : ($saved->mode === DomainRecord::MODE_PLUGIN_SITE
+                ? $this->hasPluginSiteZip($saved->pluginSlug, $saved->pluginVersion)
+                : false);
 
         return [
             'created' => $existing === null,
@@ -692,6 +748,303 @@ final class DomainManager
     }
 
     /**
+     * Binds an installed Site App plugin (and pinned version) to a managed domain in `plugin_site` mode.
+     * Supports both 1-to-1 bespoke apps and 1-to-many reusable App Plugins with per-domain version pinning,
+     * isolated storage, and automatic pre-upgrade SQLite snapshots.
+     *
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public function bindPluginSite(array $input, PluginManager $plugins, string $actor = 'admin'): array
+    {
+        $this->assertWritable();
+
+        $host = $this->sanitizeHostOrFail((string) ($input['host'] ?? ''), 'host');
+        $slug = strtolower(trim((string) ($input['plugin_slug'] ?? $input['slug'] ?? '')));
+        if (preg_match(PluginManifestValidator::SLUG_REGEX, $slug) !== 1) {
+            throw new \InvalidArgumentException('plugin_slug must be a valid installed plugin slug.');
+        }
+
+        $pluginRecord = $plugins->store()->getPlugin($slug);
+        if ($pluginRecord === null) {
+            throw new \InvalidArgumentException(sprintf("Plugin '%s' is not installed.", $slug));
+        }
+
+        $version = trim((string) ($input['plugin_version'] ?? $input['version'] ?? $pluginRecord['active_version']));
+        if (preg_match(PluginManifestValidator::SEMVER_REGEX, $version) !== 1) {
+            throw new \InvalidArgumentException('plugin_version must be a valid semantic version.');
+        }
+
+        $versionManifest = $plugins->resolveInstalledVersionManifest($slug, $version);
+        $siteCfg = is_array($versionManifest['site'] ?? null) ? $versionManifest['site'] : null;
+        if ($siteCfg === null) {
+            throw new \InvalidArgumentException(
+                sprintf("Plugin '%s@%s' does not declare a 'site' block in plugin.json.", $slug, $version)
+            );
+        }
+
+        $siteZipPath = $plugins->archives()->getInstalledSiteZipPath($slug, $version);
+        if (!is_file($siteZipPath) || is_link($siteZipPath)) {
+            throw new \RuntimeException(sprintf("Immutable site.zip bundle for '%s@%s' is missing on disk.", $slug, $version));
+        }
+
+        $existing = $this->store->findByHost($host);
+        $now = gmdate('c');
+
+        // Snapshot per-domain SQLite database before upgrading an existing plugin_site domain version
+        $previousVersion = $existing?->pluginPreviousVersion;
+        $sqliteSnapshot = null;
+        if (
+            $existing !== null
+            && $existing->mode === DomainRecord::MODE_PLUGIN_SITE
+            && $existing->pluginSlug === $slug
+            && $existing->pluginVersion !== null
+            && $existing->pluginVersion !== $version
+        ) {
+            $previousVersion = $existing->pluginVersion;
+            $sqliteSnapshot = PluginContext::snapshotDomainSqlite($this->config, $host, $slug, 2);
+        }
+
+        $enabled = array_key_exists('enabled', $input)
+            ? (bool) $input['enabled']
+            : ($existing?->enabled ?? true);
+        $canonicalRedirect = array_key_exists('canonical_redirect', $input)
+            ? (bool) $input['canonical_redirect']
+            : ($existing?->canonicalRedirect ?? true);
+        $cachePublic = array_key_exists('cache_public', $input)
+            ? (bool) $input['cache_public']
+            : ($existing?->cachePublic ?? true);
+        $cacheTtlSec = array_key_exists('cache_ttl_sec', $input)
+            ? max(0, min(86400 * 30, (int) $input['cache_ttl_sec']))
+            : ($existing?->cacheTtlSec ?? 3600);
+        $seoAllowBots = array_key_exists('seo_allow_bots', $input)
+            ? (bool) $input['seo_allow_bots']
+            : ($existing?->seoAllowBots ?? false);
+        $aliases = array_key_exists('aliases', $input)
+            ? $this->normalizeAliases($input['aliases'], $host)
+            : ($existing?->aliases ?? []);
+        $this->assertNoHostCollisions($host, $aliases);
+
+        $notes = array_key_exists('notes', $input)
+            ? mb_substr(trim((string) $input['notes']), 0, 500)
+            : ($existing?->notes ?? '');
+
+        $mountPrefix = array_key_exists('plugin_mount_prefix', $input)
+            ? $this->normalizePluginMountPrefix((string) $input['plugin_mount_prefix'])
+            : (string) ($siteCfg['mount_prefix'] ?? '/api');
+        $dynamicFallback = array_key_exists('plugin_dynamic_fallback', $input)
+            ? (bool) $input['plugin_dynamic_fallback']
+            : (bool) ($siteCfg['dynamic_fallback'] ?? false);
+        $cacheHtml = array_key_exists('plugin_cache_html', $input)
+            ? (bool) $input['plugin_cache_html']
+            : (bool) ($siteCfg['cache_html'] ?? false);
+        $isolatedStorage = array_key_exists('plugin_isolated_storage', $input)
+            ? (strtolower(trim((string) $input['plugin_isolated_storage'])) === 'shared' ? 'shared' : 'per_domain')
+            : (string) ($siteCfg['isolated_storage'] ?? 'per_domain');
+        $safeModeStaticFallback = array_key_exists('plugin_safe_mode_static_fallback', $input)
+            ? (bool) $input['plugin_safe_mode_static_fallback']
+            : (bool) ($siteCfg['safe_mode_static_fallback'] ?? false);
+        $spaFallback = array_key_exists('zip_spa_fallback', $input)
+            ? (bool) $input['zip_spa_fallback']
+            : (bool) ($siteCfg['spa_fallback'] ?? false);
+
+        $zipSize = (int) (@filesize($siteZipPath) ?: 0);
+        $zipSha = (string) (@hash_file('sha256', $siteZipPath) ?: '');
+        $zipFileCount = 0;
+        if (class_exists(\ZipArchive::class)) {
+            $z = new \ZipArchive();
+            if ($z->open($siteZipPath, \ZipArchive::RDONLY) === true) {
+                $zipFileCount = $z->numFiles;
+                $z->close();
+            }
+        }
+
+        // Ensure allowlist-scoped plugins explicitly include this domain
+        if (($pluginRecord['domain_scope_mode'] ?? 'all') === 'allowlist') {
+            $scoped = is_array($pluginRecord['scoped_domains'] ?? null) ? $pluginRecord['scoped_domains'] : [];
+            if (!in_array($host, $scoped, true)) {
+                $scoped[] = $host;
+                $plugins->store()->updateDomainScope($slug, 'allowlist', $scoped);
+            }
+        }
+
+        $record = new DomainRecord(
+            host: $host,
+            enabled: $enabled,
+            mode: DomainRecord::MODE_PLUGIN_SITE,
+            aliases: $aliases,
+            canonicalRedirect: $canonicalRedirect,
+            cachePublic: $cachePublic,
+            cacheTtlSec: $cacheTtlSec,
+            seoAllowBots: $seoAllowBots,
+            htmlSha256: $existing?->htmlSha256,
+            htmlSizeBytes: $existing?->htmlSizeBytes ?? 0,
+            htmlUpdatedAt: $existing?->htmlUpdatedAt,
+            proxyTargetUrl: $existing?->proxyTargetUrl,
+            proxyPathMode: $existing?->proxyPathMode ?? DomainRecord::PATH_MODE_PASSTHROUGH,
+            proxyRewriteRedirects: $existing?->proxyRewriteRedirects ?? true,
+            proxyTimeoutSec: $existing?->proxyTimeoutSec ?? 12,
+            proxyMaxBytes: $existing?->proxyMaxBytes ?? (5 * 1024 * 1024),
+            notes: $notes,
+            createdAt: $existing?->createdAt ?? $now,
+            updatedAt: $now,
+            zipDocroot: (string) ($siteCfg['docroot'] ?? 'site'),
+            zipSha256: $zipSha !== '' ? $zipSha : null,
+            zipSizeBytes: $zipSize,
+            zipFileCount: $zipFileCount,
+            zipUpdatedAt: $now,
+            zipSpaFallback: $spaFallback,
+            zipSourceType: DomainRecord::ZIP_SOURCE_UPLOAD,
+            zipSourceUrl: null,
+            pluginSlug: $slug,
+            pluginVersion: $version,
+            pluginPreviousVersion: $previousVersion,
+            pluginMountPrefix: $mountPrefix,
+            pluginDynamicFallback: $dynamicFallback,
+            pluginCacheHtml: $cacheHtml,
+            pluginIsolatedStorage: $isolatedStorage,
+            pluginSafeModeStaticFallback: $safeModeStaticFallback
+        );
+
+        $saved = $this->store->upsert($record);
+
+        $plugins->store()->appendEvent($slug, 'domain_bound', $actor, [
+            'host' => $host,
+            'version' => $version,
+            'previous_version' => $previousVersion,
+            'mount_prefix' => $mountPrefix,
+            'isolated_storage' => $isolatedStorage,
+            'sqlite_snapshot' => $sqliteSnapshot !== null ? basename($sqliteSnapshot) : null,
+        ]);
+
+        $hostsToPurge = array_values(array_unique(array_merge(
+            [$host],
+            $aliases,
+            $existing?->aliases ?? []
+        )));
+        $purgedFiles = $this->purgeHostsCache($hostsToPurge);
+        $compiledCount = $this->rebuildRegistry();
+
+        $out = $saved->toArray();
+        $out['html_present'] = false;
+        $out['zip_present'] = true;
+
+        return [
+            'ok' => true,
+            'created' => $existing === null,
+            'domain' => $out,
+            'plugin_slug' => $slug,
+            'plugin_version' => $version,
+            'previous_version' => $previousVersion,
+            'sqlite_snapshot' => $sqliteSnapshot !== null ? basename($sqliteSnapshot) : null,
+            'purged_cache_files' => $purgedFiles,
+            'compiled_hosts' => $compiledCount,
+        ];
+    }
+
+    /**
+     * Atomically rolls back a `plugin_site` domain to its `plugin_previous_version`,
+     * purges public caches, and recompiles DomainRegistry.
+     *
+     * @return array<string, mixed>
+     */
+    public function rollbackPluginSite(string $rawHost, PluginManager $plugins, string $actor = 'admin'): array
+    {
+        $this->assertWritable();
+
+        $host = $this->sanitizeHostOrFail($rawHost, 'host');
+        $record = $this->store->findByHost($host);
+        if ($record === null) {
+            throw new \InvalidArgumentException(sprintf("Domain '%s' was not found.", $host));
+        }
+        if ($record->mode !== DomainRecord::MODE_PLUGIN_SITE || $record->pluginSlug === null) {
+            throw new \InvalidArgumentException(sprintf("Domain '%s' is not in plugin_site mode.", $host));
+        }
+        if ($record->pluginPreviousVersion === null || $record->pluginPreviousVersion === '') {
+            throw new \InvalidArgumentException(sprintf("Domain '%s' has no previous plugin version to roll back to.", $host));
+        }
+
+        $targetVersion = $record->pluginPreviousVersion;
+        $currentVersion = $record->pluginVersion;
+        $slug = $record->pluginSlug;
+
+        $manifest = $plugins->resolveInstalledVersionManifest($slug, $targetVersion);
+        $siteCfg = is_array($manifest['site'] ?? null) ? $manifest['site'] : null;
+        if ($siteCfg === null) {
+            throw new \RuntimeException(sprintf("Previous version '%s@%s' lacks a valid site manifest.", $slug, $targetVersion));
+        }
+        $siteZipPath = $plugins->archives()->getInstalledSiteZipPath($slug, $targetVersion);
+        if (!is_file($siteZipPath) || is_link($siteZipPath)) {
+            throw new \RuntimeException(sprintf("Previous version '%s@%s' site.zip is missing on disk.", $slug, $targetVersion));
+        }
+
+        $now = gmdate('c');
+        $updatedRecord = new DomainRecord(
+            host: $record->host,
+            enabled: $record->enabled,
+            mode: DomainRecord::MODE_PLUGIN_SITE,
+            aliases: $record->aliases,
+            canonicalRedirect: $record->canonicalRedirect,
+            cachePublic: $record->cachePublic,
+            cacheTtlSec: $record->cacheTtlSec,
+            seoAllowBots: $record->seoAllowBots,
+            htmlSha256: $record->htmlSha256,
+            htmlSizeBytes: $record->htmlSizeBytes,
+            htmlUpdatedAt: $record->htmlUpdatedAt,
+            proxyTargetUrl: $record->proxyTargetUrl,
+            proxyPathMode: $record->proxyPathMode,
+            proxyRewriteRedirects: $record->proxyRewriteRedirects,
+            proxyTimeoutSec: $record->proxyTimeoutSec,
+            proxyMaxBytes: $record->proxyMaxBytes,
+            notes: $record->notes,
+            createdAt: $record->createdAt,
+            updatedAt: $now,
+            zipDocroot: (string) ($siteCfg['docroot'] ?? $record->zipDocroot),
+            zipSha256: (string) (@hash_file('sha256', $siteZipPath) ?: $record->zipSha256),
+            zipSizeBytes: (int) (@filesize($siteZipPath) ?: $record->zipSizeBytes),
+            zipFileCount: $record->zipFileCount,
+            zipUpdatedAt: $now,
+            zipSpaFallback: $record->zipSpaFallback,
+            zipSourceType: $record->zipSourceType,
+            zipSourceUrl: $record->zipSourceUrl,
+            pluginSlug: $slug,
+            pluginVersion: $targetVersion,
+            pluginPreviousVersion: $currentVersion,
+            pluginMountPrefix: $record->pluginMountPrefix,
+            pluginDynamicFallback: $record->pluginDynamicFallback,
+            pluginCacheHtml: $record->pluginCacheHtml,
+            pluginIsolatedStorage: $record->pluginIsolatedStorage,
+            pluginSafeModeStaticFallback: $record->pluginSafeModeStaticFallback
+        );
+
+        $saved = $this->store->upsert($updatedRecord);
+        $plugins->store()->appendEvent($slug, 'domain_rolled_back', $actor, [
+            'host' => $host,
+            'from_version' => $currentVersion,
+            'to_version' => $targetVersion,
+        ]);
+
+        $hostsToPurge = array_values(array_unique(array_merge([$host], $record->aliases)));
+        $purgedFiles = $this->purgeHostsCache($hostsToPurge);
+        $compiledCount = $this->rebuildRegistry();
+
+        $out = $saved->toArray();
+        $out['html_present'] = false;
+        $out['zip_present'] = true;
+
+        return [
+            'ok' => true,
+            'host' => $host,
+            'plugin_slug' => $slug,
+            'from_version' => $currentVersion,
+            'plugin_version' => $targetVersion,
+            'domain' => $out,
+            'purged_cache_files' => $purgedFiles,
+            'compiled_hosts' => $compiledCount,
+        ];
+    }
+
+    /**
      * Deletes a managed domain, removes its stored HTML and ZIP files, purges its public cache,
      * and recompiles the OPcache DomainRegistry.
      *
@@ -777,11 +1130,56 @@ final class DomainManager
             $zipFilePath = $record->mode === DomainRecord::MODE_ZIP_SITE
                 ? $this->resolveZipFilePath($record->host)
                 : null;
-            $merged[$record->host] = $record->toRegistryEntry($htmlFilePath, $zipFilePath);
+            $pluginSiteZipPath = $record->mode === DomainRecord::MODE_PLUGIN_SITE
+                ? $this->resolvePluginSiteZipPath($record->pluginSlug, $record->pluginVersion)
+                : null;
+            $merged[$record->host] = $record->toRegistryEntry($htmlFilePath, $zipFilePath, $pluginSiteZipPath);
         }
 
         $this->registry->rebuild($merged);
         return count($this->registry->all());
+    }
+
+    public function resolvePluginSiteZipPath(?string $slug, ?string $version): ?string
+    {
+        if (
+            $slug === null
+            || $version === null
+            || preg_match(PluginManifestValidator::SLUG_REGEX, $slug) !== 1
+            || preg_match(PluginManifestValidator::SEMVER_REGEX, $version) !== 1
+        ) {
+            return null;
+        }
+        $pluginCfg = is_array($this->config['plugins'] ?? null) ? $this->config['plugins'] : [];
+        $baseStorage = rtrim((string) ($pluginCfg['storage_dir'] ?? (dirname(__DIR__, 2) . '/storage/plugins')), '/\\');
+        return $baseStorage . '/installed/' . $slug . '/' . $version . '/site.zip';
+    }
+
+    public function hasPluginSiteZip(?string $slug, ?string $version): bool
+    {
+        $path = $this->resolvePluginSiteZipPath($slug, $version);
+        if ($path === null) {
+            return false;
+        }
+        clearstatcache(true, $path);
+        return !is_link($path) && is_file($path) && is_readable($path);
+    }
+
+    private function normalizePluginMountPrefix(string $raw): string
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '') {
+            return '';
+        }
+        $normalized = '/' . trim($trimmed, '/');
+        if (
+            preg_match('/^\/[a-z0-9][a-z0-9_-]{0,47}$/', $normalized) !== 1
+            || in_array(strtolower($normalized), PluginManifestValidator::RESERVED_SITE_MOUNT_PREFIXES, true)
+            || str_starts_with($normalized, '/_')
+        ) {
+            throw new \InvalidArgumentException(sprintf("Invalid or reserved plugin_mount_prefix '%s'.", $raw));
+        }
+        return $normalized;
     }
 
     /**
