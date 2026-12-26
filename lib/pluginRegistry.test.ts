@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import test from 'node:test';
+import { buildExamplePluginZip } from './examplePlugins';
 import {
   compareSemver,
   isUpdateAvailable,
@@ -72,7 +74,22 @@ test('buildDefaultRegistryFeed produces a schema-valid feed with real SHA-256 ha
   for (const item of feed.plugins) {
     assert.match(item.sha256, /^[a-f0-9]{64}$/);
     assert.ok(item.download_url.startsWith('/api/plugins/examples/'));
+
+    // Freshly built ZIP must produce the exact same SHA-256 as the registry entry
+    const freshZip = await buildExamplePluginZip(item.slug);
+    const freshSha256 = crypto.createHash('sha256').update(freshZip).digest('hex');
+    assert.equal(
+      freshSha256,
+      item.sha256,
+      `Registry SHA-256 mismatch for "${item.slug}"`
+    );
   }
+
+  // Wait > 2 seconds (past DOS 2-second ZIP timestamp granularity) to prove deterministic output
+  const firstZip = await buildExamplePluginZip('privacy-analytics');
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  const secondZip = await buildExamplePluginZip('privacy-analytics');
+  assert.equal(Buffer.compare(firstZip, secondZip), 0, 'Example plugin ZIP bytes must be deterministic across time');
 });
 
 test('validatePluginRegistry rejects non-HTTPS URLs, bad semver, duplicate slugs, and malformed signatures', () => {

@@ -665,14 +665,19 @@ export function getExamplePluginById(id: string): ExamplePluginDefinition | unde
   return EXAMPLE_PLUGINS.find((p) => p.id === clean || p.slug === clean);
 }
 
+const DETERMINISTIC_PLUGIN_ZIP_DATE = new Date('2026-01-15T00:00:00.000Z');
+
 export async function buildExamplePluginZip(id: string): Promise<Buffer> {
   const plugin = getExamplePluginById(id);
   if (!plugin) {
     throw new Error(`Unknown example plugin: ${id}`);
   }
   const zip = new JSZip();
-  for (const [relativePath, content] of Object.entries(plugin.files)) {
-    zip.file(relativePath, content);
+  const sortedPaths = Object.keys(plugin.files).sort();
+  for (const relativePath of sortedPaths) {
+    zip.file(relativePath, plugin.files[relativePath], {
+      date: DETERMINISTIC_PLUGIN_ZIP_DATE,
+    });
   }
   return zip.generateAsync({
     type: 'nodebuffer',

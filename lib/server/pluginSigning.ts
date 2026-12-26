@@ -90,7 +90,7 @@ let cachedRegistryFeed: PluginRegistryFeed | null = null;
 
 /**
  * Builds the live built-in `papihost.plugin_registry/v1` JSON catalog
- * from the 4 bundled example PHP plugins with real computed SHA-256 digests.
+ * from all bundled example PHP plugins with deterministic SHA-256 digests.
  */
 export async function buildDefaultRegistryFeed(): Promise<PluginRegistryFeed> {
   if (cachedRegistryFeed) {
