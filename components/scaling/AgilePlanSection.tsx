@@ -29,9 +29,10 @@ import {
   type AgileStepTrack,
 } from '@/lib/agileImplementationPlan';
 
-const STORAGE_KEY = 'papihost_agile_plan_done_v1';
+const STORAGE_KEY = 'papihost_agile_plan_done_v2';
 const STORAGE_CHANGE_EVENT = 'papihost-agile-plan-storage-change';
 const VALID_STEP_IDS = new Set(ALL_AGILE_STEPS.map((s) => s.id));
+const DEFAULT_COMPLETED_JSON = JSON.stringify(ALL_AGILE_STEPS.map((s) => s.id));
 
 function subscribeCompletedStore(callback: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
@@ -45,16 +46,16 @@ function subscribeCompletedStore(callback: () => void): () => void {
 }
 
 function getCompletedRawSnapshot(): string {
-  if (typeof window === 'undefined') return '[]';
+  if (typeof window === 'undefined') return DEFAULT_COMPLETED_JSON;
   try {
-    return window.localStorage.getItem(STORAGE_KEY) ?? '[]';
+    return window.localStorage.getItem(STORAGE_KEY) ?? DEFAULT_COMPLETED_JSON;
   } catch {
-    return '[]';
+    return DEFAULT_COMPLETED_JSON;
   }
 }
 
 function getCompletedServerSnapshot(): string {
-  return '[]';
+  return DEFAULT_COMPLETED_JSON;
 }
 
 function writeCompletedStepIds(nextIds: string[]): void {

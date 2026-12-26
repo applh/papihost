@@ -7,6 +7,12 @@ export const ALLOWED_PLUGIN_CAPABILITIES = [
   'hooks',
   'mcp_tools',
   'storage',
+  'storage_sqlite',
+  'domain_zip_manifest',
+  'cache_purge_path',
+  'mail_send',
+  'http_outbound',
+  'secret_ref',
 ] as const;
 
 export type PluginCapability = (typeof ALLOWED_PLUGIN_CAPABILITIES)[number];
@@ -16,12 +22,17 @@ export const ALLOWED_PLUGIN_HOOKS = [
   'front_site.before_render',
   'front_site.after_render',
   'front_site.html_filter',
+  'front_site.not_found',
+  'seo.sitemap_urls',
+  'seo.robots_txt',
+  'cron.tick',
   'plugin.installed',
   'plugin.enabled',
   'plugin.disabled',
   'plugin.uninstalled',
   'plugin.settings_updated',
   'domain.published',
+  'form.before_submit',
   'form.submitted',
 ] as const;
 
@@ -539,6 +550,12 @@ export function scanPhpPluginFiles(files: Record<string, string>): PhpSecuritySc
         p.regex.lastIndex = 0;
         let match: RegExpExecArray | null;
         while ((match = p.regex.exec(stripped)) !== null) {
+          if (p.rule !== 'php.backtick' && p.rule !== 'php.dynamic_include') {
+            const prefix = stripped.slice(Math.max(0, match.index - 24), match.index);
+            if (/(?:->|\?->|::|\bfunction\s+)\s*$/.test(prefix)) {
+              continue;
+            }
+          }
           findings.push({
             file: filePath,
             line: computeLineNumber(stripped, match.index),

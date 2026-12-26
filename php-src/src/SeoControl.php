@@ -94,44 +94,128 @@ final class SeoControl
      *
      * @param array<string, mixed>|null $domainConfig
      */
-    public function buildRobotsTxt(?array $domainConfig = null, ?string $requestHost = null): string
-    {
+    public function buildRobotsTxt(
+        ?array $domainConfig = null,
+        ?string $requestHost = null,
+        ?Plugins\PluginRuntime $pluginRuntime = null
+    ): string {
         if (!$this->isEnabledForDomain($domainConfig)) {
-            return "User-agent: *\nDisallow: /\n";
+            $base = "User-agent: *\nDisallow: /\n";
+        } else {
+            $host = $this->resolvePublicHost($domainConfig, $requestHost);
+            $base = "User-agent: *\nAllow: /\nDisallow: /api\nDisallow: /api/\nDisallow: /mcp\n\nSitemap: https://{$host}/sitemap.xml\n";
         }
 
-        $host = $this->resolvePublicHost($domainConfig, $requestHost);
-        return "User-agent: *\nAllow: /\nDisallow: /api\nDisallow: /api/\nDisallow: /mcp\n\nSitemap: https://{$host}/sitemap.xml\n";
+        if ($pluginRuntime !== null) {
+            $host = $this->resolvePublicHost($domainConfig, $requestHost);
+            return $pluginRuntime->runSeoRobotsTxt($base, [
+                'host' => $host,
+                'domain' => $domainConfig,
+                'allow_bots' => $this->isEnabledForDomain($domainConfig),
+            ]);
+        }
+
+        return $base;
     }
 
     /**
      * Builds sitemap.xml body deterministically for a domain and host.
+     * Dispatches `seo.sitemap_urls` plugin hooks when a PluginRuntime is supplied.
      *
      * @param array<string, mixed>|null $domainConfig
      */
-    public function buildSitemapXml(?array $domainConfig = null, ?string $requestHost = null): string
-    {
+    public function buildSitemapXml(
+        ?array $domainConfig = null,
+        ?string $requestHost = null,
+        ?Plugins\PluginRuntime $pluginRuntime = null
+    ): string {
         if (!$this->isEnabledForDomain($domainConfig)) {
             return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                 . "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"></urlset>\n";
         }
 
-        $host = htmlspecialchars($this->resolvePublicHost($domainConfig, $requestHost), ENT_XML1 | ENT_QUOTES, 'UTF-8');
-        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-            . "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
-            . "  <url>\n"
-            . "    <loc>https://{$host}/</loc>\n"
-            . "    <changefreq>weekly</changefreq>\n"
-            . "    <priority>1.0</priority>\n"
-            . "  </url>\n"
-            . "</urlset>\n";
+        $rawHost = $this->resolvePublicHost($domainConfig, $requestHost);
+        $entries = [
+            [
+                'loc' => 'https://' . $rawHost . '/',
+                'changefreq' => 'weekly',
+                'priority' => '1.0',
+            ],
+        ];
+
+        if ($pluginRuntime !== null) {
+            $entries = $pluginRuntime->runSeoSitemapUrls($entries, [
+                'host' => $rawHost,
+                'domain' => $domainConfig,
+            ]);
+        }
+
+        $hasAlternates = false;
+        foreach ($entries as $entry) {
+            if (is_array($entry) && !empty($entry['alternates']) && is_array($entry['alternates'])) {
+                $hasAlternates = true;
+                break;
+            }
+        }
+
+        $xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+        $xml .= $hasAlternates
+            ? "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" xmlns:xhtml=\"http://www.w3.org/1999/xhtml\">\n"
+            : "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
+
+        $seenLocs = [];
+        foreach ($entries as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $loc = trim((string) ($entry['loc'] ?? ''));
+            if ($loc === '') {
+                continue;
+            }
+            if (str_starts_with($loc, '/')) {
+                $loc = 'https://' . $rawHost . $loc;
+            }
+            if (!preg_match('/^https?:\/\//i', $loc) || isset($seenLocs[$loc])) {
+                continue;
+            }
+            $seenLocs[$loc] = true;
+
+            $xml .= "  <url>\n";
+            $xml .= '    <loc>' . htmlspecialchars($loc, ENT_XML1 | ENT_QUOTES, 'UTF-8') . "</loc>\n";
+            if (!empty($entry['lastmod'])) {
+                $xml .= '    <lastmod>' . htmlspecialchars(trim((string) $entry['lastmod']), ENT_XML1 | ENT_QUOTES, 'UTF-8') . "</lastmod>\n";
+            }
+            if (!empty($entry['changefreq'])) {
+                $xml .= '    <changefreq>' . htmlspecialchars(trim((string) $entry['changefreq']), ENT_XML1 | ENT_QUOTES, 'UTF-8') . "</changefreq>\n";
+            }
+            if (isset($entry['priority']) && $entry['priority'] !== '') {
+                $xml .= '    <priority>' . htmlspecialchars(trim((string) $entry['priority']), ENT_XML1 | ENT_QUOTES, 'UTF-8') . "</priority>\n";
+            }
+            if (!empty($entry['alternates']) && is_array($entry['alternates'])) {
+                foreach ($entry['alternates'] as $alt) {
+                    if (!is_array($alt) || empty($alt['hreflang']) || empty($alt['href'])) {
+                        continue;
+                    }
+                    $hl = htmlspecialchars(trim((string) $alt['hreflang']), ENT_XML1 | ENT_QUOTES, 'UTF-8');
+                    $hr = htmlspecialchars(trim((string) $alt['href']), ENT_XML1 | ENT_QUOTES, 'UTF-8');
+                    $xml .= "    <xhtml:link rel=\"alternate\" hreflang=\"{$hl}\" href=\"{$hr}\" />\n";
+                }
+            }
+            $xml .= "  </url>\n";
+        }
+
+        $xml .= "</urlset>\n";
+        return $xml;
     }
 
     /**
      * @param array<string, mixed>|null $domainConfig
      */
-    public function sendRobotsTxt(?array $domainConfig = null, ?string $requestHost = null): never
-    {
+    public function sendRobotsTxt(
+        ?array $domainConfig = null,
+        ?string $requestHost = null,
+        ?Plugins\PluginRuntime $pluginRuntime = null
+    ): never {
         header('Content-Type: text/plain; charset=utf-8');
         header('X-Content-Type-Options: nosniff');
         header('Cache-Control: no-cache, must-revalidate');
@@ -140,15 +224,18 @@ final class SeoControl
             header('X-Robots-Tag: noindex, nofollow, noarchive');
         }
 
-        echo $this->buildRobotsTxt($domainConfig, $requestHost);
+        echo $this->buildRobotsTxt($domainConfig, $requestHost, $pluginRuntime);
         exit;
     }
 
     /**
      * @param array<string, mixed>|null $domainConfig
      */
-    public function sendSitemapXml(?array $domainConfig = null, ?string $requestHost = null): never
-    {
+    public function sendSitemapXml(
+        ?array $domainConfig = null,
+        ?string $requestHost = null,
+        ?Plugins\PluginRuntime $pluginRuntime = null
+    ): never {
         header('Content-Type: application/xml; charset=utf-8');
         header('X-Content-Type-Options: nosniff');
         header('Cache-Control: no-cache, must-revalidate');
@@ -157,7 +244,7 @@ final class SeoControl
             header('X-Robots-Tag: noindex, nofollow, noarchive');
         }
 
-        echo $this->buildSitemapXml($domainConfig, $requestHost);
+        echo $this->buildSitemapXml($domainConfig, $requestHost, $pluginRuntime);
         exit;
     }
 

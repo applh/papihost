@@ -11,8 +11,8 @@ import {
   sanitizeSampleCustomization,
 } from './sampleSites.ts';
 
-test('all 4 SAMPLE_SITES build clean ZIP archives with valid v1.0 forms and zero filter warnings', async () => {
-  assert.equal(SAMPLE_SITES.length, 4);
+test('all 6 SAMPLE_SITES build clean ZIP archives with valid v1.0 forms and zero filter warnings', async () => {
+  assert.equal(SAMPLE_SITES.length, 6);
 
   for (const sample of SAMPLE_SITES) {
     const { built, bytes } = await generateSampleSiteZipUint8Array(sample.id);
@@ -111,5 +111,22 @@ test('event-rsvp sample configures PRG redirect to /thanks/ and support-hub bund
   assert.ok(supportBuilt.files['bugs/index.html'].includes('<papihost-form id="bug-report"></papihost-form>'));
   assert.ok(
     supportBuilt.files['ideas/index.html'].includes('<papihost-form id="feature-request"></papihost-form>')
+  );
+});
+
+test('high-scale starter kits (editorial-docs-hub and programmatic-directory-kit) include branded 404.html and plugin integration hooks', () => {
+  const docsBuilt = buildSampleSiteFiles('editorial-docs-hub');
+  assert.ok(docsBuilt.files['404.html'], 'editorial-docs-hub must include branded 404.html');
+  assert.ok(docsBuilt.files['docs/index.html'], 'editorial-docs-hub must include docs/index.html');
+  assert.ok(docsBuilt.files['blog/index.html'], 'editorial-docs-hub must include blog/index.html');
+  assert.ok(
+    docsBuilt.files['index.html'].includes('<papihost-form id="docs-feedback"></papihost-form>')
+  );
+
+  const dirBuilt = buildSampleSiteFiles('programmatic-directory-kit');
+  assert.ok(dirBuilt.files['404.html'], 'programmatic-directory-kit must include branded 404.html');
+  assert.ok(dirBuilt.files['directory/index.html'], 'programmatic-directory-kit must include directory/index.html');
+  assert.ok(
+    dirBuilt.files['submit/index.html'].includes('<papihost-form id="directory-listing"></papihost-form>')
   );
 });

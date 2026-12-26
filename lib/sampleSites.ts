@@ -9,7 +9,9 @@ export type SampleSiteId =
   | 'saas-waitlist'
   | 'agency-portfolio'
   | 'event-rsvp'
-  | 'support-hub';
+  | 'support-hub'
+  | 'editorial-docs-hub'
+  | 'programmatic-directory-kit';
 
 export interface SampleSiteCustomization {
   siteName?: string;
@@ -117,6 +119,52 @@ export const SAMPLE_SITES: SampleSiteDefinition[] = [
     pages: ['index.html', 'bugs/index.html', 'ideas/index.html'],
     formIds: ['bug-report', 'feature-request'],
     highlights: ['2 forms in 1 ZIP', 'Multi-form discovery', 'Per-form SQLite collections'],
+    recommendedSpaFallback: false,
+  },
+  {
+    id: 'editorial-docs-hub',
+    name: 'Editorial Blog & Docs Hub (100p Pattern)',
+    category: '100-Page Architecture',
+    summary:
+      'Multi-section documentation and editorial hub with nested clean URLs, custom 404.html, Cmd+K search hooks, comments container, and docs feedback form.',
+    defaultSiteName: 'Atlas Docs',
+    defaultTagline:
+      'Structured product documentation, release notes, and developer guides engineered for 100+ page scale.',
+    defaultAccentColor: '#2563eb',
+    themeMode: 'light',
+    pages: [
+      'index.html',
+      'docs/index.html',
+      'docs/getting-started/index.html',
+      'docs/api/index.html',
+      'blog/index.html',
+      '404.html',
+    ],
+    formIds: ['docs-feedback'],
+    highlights: ['Nested clean URLs + 404.html', 'Search & comments hooks', 'Sitemap & CMS ready'],
+    recommendedSpaFallback: false,
+  },
+  {
+    id: 'programmatic-directory-kit',
+    name: 'Programmatic Directory Kit (1,000p+ Pattern)',
+    category: '1,000+ Page Scale',
+    summary:
+      'High-scale directory & catalog starter pairing static landing shells with content-collections-cms, site-search-index, cache-warmer-edge, and listing submission form.',
+    defaultSiteName: 'CloudStack Index',
+    defaultTagline:
+      'Curated infrastructure directory built for 1,000+ dynamic SQLite collection routes, instant search, and granular prefix cache invalidation.',
+    defaultAccentColor: '#0f766e',
+    themeMode: 'light',
+    pages: [
+      'index.html',
+      'directory/index.html',
+      'directory/eu-cloud/index.html',
+      'directory/edge-cdn/index.html',
+      'submit/index.html',
+      '404.html',
+    ],
+    formIds: ['directory-listing'],
+    highlights: ['1,000p+ CMS + Search ready', 'Custom 404.html + comments', 'Listing submission form'],
     recommendedSpaFallback: false,
   },
 ];
@@ -1225,6 +1273,308 @@ footer { border-top: 1px solid var(--border); padding: 24px 0; font-size: 13px; 
   };
 }
 
+function buildEditorialDocsHubSite(
+  _sample: SampleSiteDefinition,
+  c: NormalizedSampleCustomization
+): { files: Record<string, string>; forms: DomainFormSpec[] } {
+  const safeName = escapeHtml(c.siteName);
+  const safeTagline = escapeHtml(c.tagline);
+  const actions: FormAction[] = [{ type: 'save_db', collection: 'docs_feedback' }];
+  if (c.enableEmail) {
+    actions.push({
+      type: 'send_email',
+      to_alias: c.emailAlias,
+      subject_template: `[${c.siteName}] Docs Feedback from {{name}}`,
+    });
+  }
+
+  const feedbackForm: DomainFormSpec = {
+    schema_version: '1.0',
+    id: 'docs-feedback',
+    public: {
+      title: 'Documentation Feedback',
+      description: 'Suggest a clarification, missing guide, or API example.',
+      submit_label: 'Send Feedback',
+      ui: {
+        layout: 'stacked',
+        theme: 'light',
+        accent_color: c.accentColor,
+      },
+      fields: [
+        { name: 'name', type: 'text', label: 'Your Name', required: true, max_length: 80 },
+        { name: 'email', type: 'email', label: 'Email (optional)', required: false },
+        {
+          name: 'section',
+          type: 'select',
+          label: 'Documentation Section',
+          required: true,
+          options: [
+            { value: 'getting-started', label: 'Getting Started' },
+            { value: 'api-reference', label: 'API Reference' },
+            { value: 'plugins', label: 'Plugins & Hooks' },
+            { value: 'deployment', label: 'Deployment & Caching' },
+          ],
+        },
+        {
+          name: 'details',
+          type: 'textarea',
+          label: 'How can we improve this page?',
+          required: true,
+          min_length: 10,
+          max_length: 2000,
+        },
+      ],
+    },
+    private: {
+      anti_spam: { honeypot: true, min_submit_sec: 2, require_token: true },
+      rate_limit: { max_requests: 8, window_sec: 300 },
+      response: {
+        mode: 'json',
+        success_message: 'Thanks! Your documentation feedback has been logged for our editorial team.',
+        success_redirect: '',
+      },
+      actions,
+    },
+  };
+
+  const css = `:root{--accent:${c.accentColor};--bg:#f8fafc;--card:#ffffff;--ink:#0f172a;--muted:#475569;--line:#e2e8f0}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--ink);line-height:1.6}
+header{background:var(--card);border-bottom:1px solid var(--line);padding:14px 24px}
+nav{max-width:960px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+nav a{color:var(--ink);text-decoration:none;font-size:14px;font-weight:500}
+nav a.brand{font-weight:700;font-size:16px;color:var(--accent)}
+.links{display:flex;gap:16px;align-items:center}
+main{max-width:960px;margin:32px auto;padding:0 24px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px;margin-bottom:20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin:20px 0}
+.kbd{font-size:12px;border:1px solid var(--line);border-radius:6px;padding:2px 6px;color:var(--muted);background:var(--bg)}
+footer{max-width:960px;margin:40px auto;padding:20px 24px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}`;
+
+  const nav = `<header><nav><a class="brand" href="/">${safeName}</a><div class="links"><a href="/docs/">Docs</a><a href="/docs/getting-started/">Quickstart</a><a href="/docs/api/">API</a><a href="/blog/">Blog</a><span class="kbd">⌘K Search</span></div></nav></header>`;
+  const footer = `<footer>${safeName} · Built for 100p+ ZIP + SQLite CMS &amp; Site Search scale.</footer>`;
+
+  const wrap = (title: string, body: string, withRuntime = false) => `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${escapeHtml(title)} — ${safeName}</title>
+  <link rel="stylesheet" href="/assets/styles.css" />${withRuntime ? '\n  <script defer src="/_forms/runtime.js"></script>' : ''}
+</head>
+<body>
+  ${nav}
+  <main>${body}</main>
+  ${footer}
+</body>
+</html>\n`;
+
+  const indexHtml = wrap(
+    'Home',
+    `<section class="card"><h1>${safeName}</h1><p>${safeTagline}</p><div class="grid">
+      <div class="card"><h2><a href="/docs/getting-started/">Getting Started</a></h2><p>Deploy a 100+ page docs hub in one 1-inode ZIP archive.</p></div>
+      <div class="card"><h2><a href="/docs/api/">API Reference</a></h2><p>Schema-validated endpoints, MCP tools, and webhook signatures.</p></div>
+      <div class="card"><h2><a href="/blog/">Editorial Blog</a></h2><p>Pair static pages with content-collections-cms and RSS 2.0 feeds.</p></div>
+    </div></section>
+    <section class="card"><h2>Docs Feedback</h2><papihost-form id="docs-feedback"></papihost-form></section>`,
+    true
+  );
+
+  const docsIndexHtml = wrap(
+    'Documentation',
+    `<article class="card"><h1>Documentation Hub</h1><p>Explore structured guides indexed automatically by <strong>sitemap-seo-suite</strong> and <strong>site-search-index</strong>.</p>
+      <ul><li><a href="/docs/getting-started/">Getting Started Guide</a></li><li><a href="/docs/api/">API &amp; Hooks Reference</a></li></ul></article>`
+  );
+
+  const gettingStartedHtml = wrap(
+    'Getting Started',
+    `<article class="card"><h1>Getting Started</h1><p>Upload your site ZIP, enable <code>sitemap-seo-suite</code> and <code>site-search-index</code>, and press ⌘K to search across every nested page.</p>
+      <div data-papihost-comments data-path="/docs/getting-started/"></div></article>`
+  );
+
+  const apiHtml = wrap(
+    'API Reference',
+    `<article class="card"><h1>API Reference</h1><p>All plugin routes are served under <code>/_plugins/&lt;slug&gt;/...</code> with strict capability isolation and circuit-breaker fault protection.</p>
+      <div data-papihost-comments data-path="/docs/api/"></div></article>`
+  );
+
+  const blogHtml = wrap(
+    'Blog',
+    `<article class="card"><h1>Engineering Blog</h1><p>Publish new posts dynamically without re-uploading ZIP archives using <strong>content-collections-cms</strong>.</p>
+      <p><a href="/_plugins/content-collections-cms/feed.xml">Subscribe via RSS 2.0</a></p></article>`
+  );
+
+  const notFoundHtml = wrap(
+    'Page Not Found',
+    `<section class="card"><h1>404 — Page Not Found</h1><p>The documentation page you requested could not be found. Try pressing ⌘K to search or return to the <a href="/docs/">documentation index</a>.</p></section>`
+  );
+
+  return {
+    files: {
+      'index.html': indexHtml,
+      'docs/index.html': docsIndexHtml,
+      'docs/getting-started/index.html': gettingStartedHtml,
+      'docs/api/index.html': apiHtml,
+      'blog/index.html': blogHtml,
+      '404.html': notFoundHtml,
+      'assets/styles.css': css,
+      '.papihost/forms/docs-feedback.json': JSON.stringify(feedbackForm, null, 2) + '\n',
+    },
+    forms: [feedbackForm],
+  };
+}
+
+function buildProgrammaticDirectoryKitSite(
+  _sample: SampleSiteDefinition,
+  c: NormalizedSampleCustomization
+): { files: Record<string, string>; forms: DomainFormSpec[] } {
+  const safeName = escapeHtml(c.siteName);
+  const safeTagline = escapeHtml(c.tagline);
+  const actions: FormAction[] = [{ type: 'save_db', collection: 'directory_submissions' }];
+  if (c.enableEmail) {
+    actions.push({
+      type: 'send_email',
+      to_alias: c.emailAlias,
+      subject_template: `[${c.siteName}] New Directory Listing: {{listing_name}}`,
+    });
+  }
+
+  const listingForm: DomainFormSpec = {
+    schema_version: '1.0',
+    id: 'directory-listing',
+    public: {
+      title: 'Submit a Directory Listing',
+      description: 'Propose a new entry for our 1,000+ page programmatic catalog.',
+      submit_label: 'Submit Listing',
+      ui: {
+        layout: 'two_column',
+        theme: 'light',
+        accent_color: c.accentColor,
+      },
+      fields: [
+        { name: 'listing_name', type: 'text', label: 'Listing Name', required: true, max_length: 100 },
+        { name: 'website_url', type: 'url', label: 'Website URL', required: true },
+        {
+          name: 'category',
+          type: 'select',
+          label: 'Directory Category',
+          required: true,
+          options: [
+            { value: 'eu-cloud', label: 'EU Cloud Hosting' },
+            { value: 'edge-cdn', label: 'Edge & CDN' },
+            { value: 'analytics', label: 'Privacy Analytics' },
+            { value: 'devtools', label: 'Developer Tools' },
+          ],
+        },
+        { name: 'contact_email', type: 'email', label: 'Maintainer Email', required: true },
+        {
+          name: 'summary',
+          type: 'textarea',
+          label: 'Short Description',
+          required: true,
+          min_length: 15,
+          max_length: 1200,
+        },
+      ],
+    },
+    private: {
+      anti_spam: { honeypot: true, min_submit_sec: 2, require_token: true },
+      rate_limit: { max_requests: 5, window_sec: 300 },
+      response: {
+        mode: 'json',
+        success_message: 'Listing submitted! Approved entries publish directly to SQLite collections.',
+        success_redirect: '',
+      },
+      actions,
+    },
+  };
+
+  const css = `:root{--accent:${c.accentColor};--bg:#f8fafc;--card:#ffffff;--ink:#0f172a;--muted:#475569;--line:#e2e8f0}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--ink);line-height:1.6}
+header{background:#0f172a;color:#f8fafc;padding:16px 24px}
+nav{max-width:1040px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+nav a{color:#e2e8f0;text-decoration:none;font-size:14px;font-weight:500}
+nav a.brand{font-weight:700;font-size:16px;color:#ffffff}
+.links{display:flex;gap:16px;align-items:center}
+main{max-width:1040px;margin:32px auto;padding:0 24px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px;margin-bottom:20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin:20px 0}
+.btn{display:inline-block;padding:10px 16px;border-radius:10px;background:var(--accent);color:#fff;text-decoration:none;font-weight:600;font-size:14px}
+footer{max-width:1040px;margin:40px auto;padding:20px 24px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}`;
+
+  const nav = `<header><nav><a class="brand" href="/">${safeName}</a><div class="links"><a href="/directory/">Browse Directory</a><a href="/directory/eu-cloud/">EU Cloud</a><a href="/directory/edge-cdn/">Edge &amp; CDN</a><a href="/submit/">Submit Listing</a></div></nav></header>`;
+  const footer = `<footer>${safeName} · Engineered for 1,000p+ SQLite collections, FTS search, and batched cache warming.</footer>`;
+
+  const wrap = (title: string, body: string, withRuntime = false) => `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${escapeHtml(title)} — ${safeName}</title>
+  <link rel="stylesheet" href="/assets/styles.css" />${withRuntime ? '\n  <script defer src="/_forms/runtime.js"></script>' : ''}
+</head>
+<body>
+  ${nav}
+  <main>${body}</main>
+  ${footer}
+</body>
+</html>\n`;
+
+  const indexHtml = wrap(
+    'Directory Home',
+    `<section class="card"><h1>${safeName}</h1><p>${safeTagline}</p>
+      <p><a class="btn" href="/directory/">Explore Directory</a> <a class="btn" style="background:#0f172a;margin-left:8px" href="/submit/">Submit a Listing</a></p></section>
+      <div class="grid">
+        <div class="card"><h2><a href="/directory/eu-cloud/">EU Cloud Hosting</a></h2><p>GDPR-aligned European hosting and shared PHP stacks.</p></div>
+        <div class="card"><h2><a href="/directory/edge-cdn/">Edge &amp; CDN</a></h2><p>Static page caching, prefix purges, and global POPs.</p></div>
+        <div class="card"><h2>1,000+ Dynamic Entries</h2><p>Use <code>plugin_content_collections_cms_upsert</code> to publish thousands of directory entries directly from SQLite.</p></div>
+      </div>`
+  );
+
+  const directoryHtml = wrap(
+    'All Categories',
+    `<section class="card"><h1>Directory Index</h1><p>Static category hubs paired with dynamic <code>/directory/&lt;slug&gt;/</code> pages rendered by <strong>content-collections-cms</strong> and warmed in batches by <strong>cache-warmer-edge</strong>.</p>
+      <ul><li><a href="/directory/eu-cloud/">EU Cloud Hosting</a></li><li><a href="/directory/edge-cdn/">Edge &amp; CDN</a></li></ul></section>`
+  );
+
+  const euCloudHtml = wrap(
+    'EU Cloud Hosting',
+    `<article class="card"><h1>EU Cloud Hosting</h1><p>Curated European hosting providers supporting PHP 8.1+, SQLite, and deterministic static page caching.</p>
+      <div data-papihost-comments data-path="/directory/eu-cloud/"></div></article>`
+  );
+
+  const edgeCdnHtml = wrap(
+    'Edge & CDN',
+    `<article class="card"><h1>Edge &amp; CDN</h1><p>High-throughput caching patterns with granular path/prefix invalidation via <code>cache_purge_path</code>.</p>
+      <div data-papihost-comments data-path="/directory/edge-cdn/"></div></article>`
+  );
+
+  const submitHtml = wrap(
+    'Submit Listing',
+    `<section class="card"><h1>Submit a Directory Listing</h1><p>Submissions are validated with anti-spam protection and optionally guarded by <strong>forms-attachments-captcha</strong>.</p>
+      <papihost-form id="directory-listing"></papihost-form></section>`,
+    true
+  );
+
+  const notFoundHtml = wrap(
+    'Listing Not Found',
+    `<section class="card"><h1>404 — Listing Not Found</h1><p>This directory listing does not exist or was archived. <a href="/directory/">Browse all categories</a> or press ⌘K to search.</p></section>`
+  );
+
+  return {
+    files: {
+      'index.html': indexHtml,
+      'directory/index.html': directoryHtml,
+      'directory/eu-cloud/index.html': euCloudHtml,
+      'directory/edge-cdn/index.html': edgeCdnHtml,
+      'submit/index.html': submitHtml,
+      '404.html': notFoundHtml,
+      'assets/styles.css': css,
+      '.papihost/forms/directory-listing.json': JSON.stringify(listingForm, null, 2) + '\n',
+    },
+    forms: [listingForm],
+  };
+}
+
 export function buildSampleSiteFiles(
   sampleId: SampleSiteId,
   customization?: SampleSiteCustomization
@@ -1249,6 +1599,12 @@ export function buildSampleSiteFiles(
       break;
     case 'support-hub':
       built = buildSupportHubSite(sample, normalized);
+      break;
+    case 'editorial-docs-hub':
+      built = buildEditorialDocsHubSite(sample, normalized);
+      break;
+    case 'programmatic-directory-kit':
+      built = buildProgrammaticDirectoryKitSite(sample, normalized);
       break;
   }
 

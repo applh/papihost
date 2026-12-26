@@ -127,11 +127,7 @@ final class SystemInspector
      */
     public function listCronJobs(): array
     {
-        $jobs = $this->config['cron_jobs'] ?? [];
-        if (!is_array($jobs)) {
-            return [];
-        }
-
+        $jobs = $this->resolveAllowlistedCronJobs();
         $list = [];
         foreach ($jobs as $id => $scriptPath) {
             $list[] = [
@@ -143,7 +139,7 @@ final class SystemInspector
     }
 
     /**
-     * Runs an allowlisted PHP cron script defined in config/config.php.
+     * Runs an allowlisted PHP cron script defined in config/config.php (or built-in plugin_cron).
      *
      * @return array<string, mixed>
      */
@@ -153,8 +149,8 @@ final class SystemInspector
             throw new \RuntimeException('Agent is running in read-only mode.');
         }
 
-        $jobs = $this->config['cron_jobs'] ?? [];
-        if (!is_array($jobs) || !array_key_exists($jobId, $jobs)) {
+        $jobs = $this->resolveAllowlistedCronJobs();
+        if (!array_key_exists($jobId, $jobs)) {
             throw new \RuntimeException('Cron job ID is not allowlisted in config/config.php.');
         }
 
@@ -177,5 +173,26 @@ final class SystemInspector
             'output' => substr($output, 0, 16384),
             'return_value' => is_scalar($result) || is_array($result) ? $result : null,
         ];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function resolveAllowlistedCronJobs(): array
+    {
+        $jobs = is_array($this->config['cron_jobs'] ?? null) ? $this->config['cron_jobs'] : [];
+        $resolved = [];
+        foreach ($jobs as $id => $path) {
+            if (is_string($path) && trim($path) !== '') {
+                $resolved[(string) $id] = $path;
+            }
+        }
+        if (!array_key_exists('plugin_cron', $resolved)) {
+            $defaultPluginCron = dirname(__DIR__) . '/bin/plugin_cron.php';
+            if (is_file($defaultPluginCron)) {
+                $resolved['plugin_cron'] = $defaultPluginCron;
+            }
+        }
+        return $resolved;
     }
 }

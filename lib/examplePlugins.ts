@@ -1,18 +1,22 @@
 import JSZip from 'jszip';
 import type { PluginManifest } from './pluginManifest';
+import {
+  type ExamplePluginCategory,
+  type ExamplePluginDefinition,
+} from './plugins/types';
+import { privacyAnalyticsPlugin } from './plugins/privacyAnalyticsPlugin';
+import { consentCompliancePlugin } from './plugins/consentCompliancePlugin';
+import { i18nLocaleRouterPlugin } from './plugins/i18nLocaleRouterPlugin';
+import { sitemapSeoSuitePlugin } from './plugins/sitemapSeoSuitePlugin';
+import { siteSearchIndexPlugin } from './plugins/siteSearchIndexPlugin';
+import { contentCollectionsCmsPlugin } from './plugins/contentCollectionsCmsPlugin';
+import { webappAuthGatePlugin } from './plugins/webappAuthGatePlugin';
+import { commerceCheckoutBridgePlugin } from './plugins/commerceCheckoutBridgePlugin';
+import { cacheWarmerEdgePlugin } from './plugins/cacheWarmerEdgePlugin';
+import { communityCommentsPlugin } from './plugins/communityCommentsPlugin';
+import { formsAttachmentsCaptchaPlugin } from './plugins/formsAttachmentsCaptchaPlugin';
 
-export interface ExamplePluginDefinition {
-  id: string;
-  slug: string;
-  name: string;
-  version: string;
-  category: 'security' | 'frontend' | 'seo' | 'observability';
-  summary: string;
-  highlights: string[];
-  testScenario: string;
-  manifest: PluginManifest;
-  files: Record<string, string>;
-}
+export type { ExamplePluginCategory, ExamplePluginDefinition };
 
 const securityHeadersManifest: PluginManifest = {
   schema_version: '1.0',
@@ -639,6 +643,21 @@ export const EXAMPLE_PLUGINS: ExamplePluginDefinition[] = [
     webhookAuditPhp,
     `# Lifecycle Audit Recorder\n\nCaptures \`plugin.*\`, \`domain.published\`, and \`form.submitted\` lifecycle hooks into an isolated SQLite KV ring buffer.\n\n## Routes\n- \`GET /_plugins/webhook-audit/recent\` (admin auth required)\n\n## MCP Tool\n- \`plugin_webhook_audit_tail\` (read-only)\n`
   ),
+  // Sprint 1 — Immediate Wins (1p & 10p Tiers)
+  privacyAnalyticsPlugin,
+  consentCompliancePlugin,
+  i18nLocaleRouterPlugin,
+  // Sprint 3 — Growth & Discovery (10p & 100p Tiers)
+  sitemapSeoSuitePlugin,
+  siteSearchIndexPlugin,
+  contentCollectionsCmsPlugin,
+  // Sprint 4 — WebApp Core, Commerce & 1,000p+ Operations
+  webappAuthGatePlugin,
+  commerceCheckoutBridgePlugin,
+  cacheWarmerEdgePlugin,
+  // Sprint 5 — Engagement & Hardened Forms
+  communityCommentsPlugin,
+  formsAttachmentsCaptchaPlugin,
 ];
 
 export function getExamplePluginById(id: string): ExamplePluginDefinition | undefined {

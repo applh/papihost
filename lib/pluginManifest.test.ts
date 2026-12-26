@@ -18,6 +18,50 @@ test('validatePluginManifest accepts STARTER_PLUGIN_MANIFEST and normalizes defa
   assert.deepEqual(res.normalized.default_settings, { header_value: 'hello-from-plugin' });
 });
 
+test('validatePluginManifest accepts all 6 Sprint 2 capabilities, 5 runtime hooks, and safe asset route paths', () => {
+  const res = validatePluginManifest({
+    schema_version: '1.0',
+    slug: 'scale-runtime-check',
+    name: 'Scale Runtime Check',
+    version: '1.0.0',
+    description: 'Verifies additive Sprint 2 runtime capabilities and hooks.',
+    entry: 'plugin.php',
+    capabilities: [
+      'http_routes',
+      'hooks',
+      'storage_sqlite',
+      'domain_zip_manifest',
+      'cache_purge_path',
+      'mail_send',
+      'http_outbound',
+      'secret_ref',
+    ],
+    hooks: [
+      'front_site.not_found',
+      'seo.sitemap_urls',
+      'seo.robots_txt',
+      'cron.tick',
+      'form.before_submit',
+    ],
+    routes: [{ method: 'GET', path: '/widget.js', auth: 'public' }],
+  });
+
+  assert.equal(res.ok, true, `Unexpected errors: ${res.errors.join('; ')}`);
+  assert.equal(res.errors.length, 0);
+
+  const traversalRoute = validatePluginManifest({
+    schema_version: '1.0',
+    slug: 'bad-route-check',
+    name: 'Bad Route Check',
+    version: '1.0.0',
+    description: 'Must reject .. path traversal in routes.',
+    entry: 'plugin.php',
+    capabilities: ['http_routes'],
+    routes: [{ method: 'GET', path: '/../secret.txt', auth: 'public' }],
+  });
+  assert.equal(traversalRoute.ok, false);
+});
+
 test('validatePluginManifest rejects invalid slug, unknown capability, mismatched MCP prefix, and missing http_routes capability', () => {
   const bad = validatePluginManifest({
     schema_version: '2.0',

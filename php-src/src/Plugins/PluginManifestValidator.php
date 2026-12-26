@@ -37,6 +37,12 @@ final class PluginManifestValidator
         'hooks',
         'mcp_tools',
         'storage',
+        'storage_sqlite',
+        'domain_zip_manifest',
+        'cache_purge_path',
+        'mail_send',
+        'http_outbound',
+        'secret_ref',
     ];
 
     /** @var string[] */
@@ -45,12 +51,17 @@ final class PluginManifestValidator
         'front_site.before_render',
         'front_site.after_render',
         'front_site.html_filter',
+        'front_site.not_found',
+        'seo.sitemap_urls',
+        'seo.robots_txt',
+        'cron.tick',
         'plugin.installed',
         'plugin.enabled',
         'plugin.disabled',
         'plugin.uninstalled',
         'plugin.settings_updated',
         'domain.published',
+        'form.before_submit',
         'form.submitted',
     ];
 
@@ -196,7 +207,7 @@ final class PluginManifestValidator
                     $errors[] = sprintf("routes[%d].method '%s' is invalid.", $idx, $method);
                 }
                 $path = trim((string) ($route['path'] ?? ''));
-                if ($path === '' || !str_starts_with($path, '/') || str_contains($path, '..') || preg_match('/^\/[A-Za-z0-9\/_-]{0,120}$/', $path) !== 1) {
+                if ($path === '' || !str_starts_with($path, '/') || str_contains($path, '..') || preg_match('/^\/[A-Za-z0-9\/_.-]{0,120}$/', $path) !== 1) {
                     $errors[] = sprintf("routes[%d].path '%s' must start with '/' and use safe URL characters.", $idx, $path);
                 }
                 $routes[] = [
@@ -230,7 +241,7 @@ final class PluginManifestValidator
                 $toolDesc = trim((string) ($tool['description'] ?? ''));
                 if ($slug !== '' && !str_starts_with($toolName, $expectedPrefix)) {
                     $errors[] = sprintf("mcp_tools[%d].name '%s' must start with '%s'.", $idx, $toolName, $expectedPrefix);
-                } elseif (preg_match('/^plugin_[a-z0-9_]{3,60}$/', $toolName) !== 1) {
+                } elseif (preg_match('/^plugin_[a-z0-9_]{3,80}$/', $toolName) !== 1) {
                     $errors[] = sprintf("mcp_tools[%d].name '%s' must contain only lowercase letters, numbers, and underscores.", $idx, $toolName);
                 }
                 if (strlen($toolDesc) < 4 || strlen($toolDesc) > 400) {

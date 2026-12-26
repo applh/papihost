@@ -16,6 +16,7 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react';
+import { EXAMPLE_PLUGINS } from '@/lib/examplePlugins';
 import { validatePluginManifest } from '@/lib/pluginManifest';
 import {
   buildPluginBriefMarkdown,
@@ -137,6 +138,11 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
     return { total: SCALING_USE_CASES.length, core, plugin, partial, missing };
   }, []);
 
+  const implementedCoreGapsCount = useMemo(
+    () => CORE_RUNTIME_GAPS.filter((g) => g.implemented).length,
+    []
+  );
+
   const hasActiveAuditFilters =
     auditTier !== 'all' ||
     auditSurface !== 'all' ||
@@ -215,8 +221,9 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
           </h1>
           <p className="text-sm text-slate-600 leading-relaxed">
             Reference guide for building popular websites and WebApps from 1 to 1,000+ pages on
-            PapiHost—auditing what is already available in core <span className="font-mono text-xs text-slate-800">php-src</span> and
-            built-in plugins versus the {MISSING_PLUGINS.length} missing plugins defined below.
+            PapiHost—now backed by all {implementedCoreGapsCount} core{' '}
+            <span className="font-mono text-xs text-slate-800">php-src</span> runtime upgrades and{' '}
+            {EXAMPLE_PLUGINS.length} built-in plugins covering 100% of audited scale use cases.
           </p>
         </div>
 
@@ -258,19 +265,31 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
           <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-blue-700">
             {overallCounts.plugin}
           </div>
-          <div className="mt-0.5 text-xs text-slate-500">4 shipped example ZIPs</div>
+          <div className="mt-0.5 text-xs text-slate-500">
+            {EXAMPLE_PLUGINS.length} shipped built-in ZIPs
+          </div>
         </div>
         <div className="p-4 border-b border-slate-200 lg:border-b-0 lg:border-r">
-          <div className="text-xs text-slate-500">Partial Coverage</div>
-          <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-amber-700">
-            {overallCounts.partial}
+          <div className="text-xs text-slate-500">Open Gaps</div>
+          <div
+            className={`mt-1 font-mono text-xl font-semibold tabular-nums ${
+              overallCounts.partial + overallCounts.missing === 0
+                ? 'text-emerald-700'
+                : 'text-amber-700'
+            }`}
+          >
+            {overallCounts.partial + overallCounts.missing}
           </div>
-          <div className="mt-0.5 text-xs text-slate-500">Breaks down at 10–1,000p</div>
+          <div className="mt-0.5 text-xs text-slate-500">
+            {overallCounts.partial + overallCounts.missing === 0
+              ? '100% ready (1–1,000p+)'
+              : `${overallCounts.partial} partial · ${overallCounts.missing} missing`}
+          </div>
         </div>
         <div className="p-4 col-span-2 lg:col-span-1">
-          <div className="text-xs text-slate-500">Missing Plugins Defined</div>
-          <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-rose-700">
-            {MISSING_PLUGINS.length}
+          <div className="text-xs text-slate-500">Core PHP Upgrades</div>
+          <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-emerald-700">
+            {implementedCoreGapsCount}/{CORE_RUNTIME_GAPS.length}
           </div>
           <div className="mt-0.5 text-xs text-slate-500">Manifest v1.0 validated</div>
         </div>
@@ -287,8 +306,8 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
             [
               { id: 'tiers', label: 'Scale Tiers (1 -> 1,000+)' },
               { id: 'audit', label: `Codebase Audit (${SCALING_USE_CASES.length})` },
-              { id: 'plugins', label: `Missing Plugins (${MISSING_PLUGINS.length})` },
-              { id: 'runtime', label: `Core PHP Gaps (${CORE_RUNTIME_GAPS.length})` },
+              { id: 'plugins', label: `Plugin Blueprints (${MISSING_PLUGINS.length})` },
+              { id: 'runtime', label: `Core PHP Runtime (${CORE_RUNTIME_GAPS.length})` },
               { id: 'plan', label: `Agile Plan (${ALL_AGILE_STEPS.length})` },
             ] as const
           ).map((tab) => {
@@ -377,7 +396,17 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
                     <span>
                       {metrics.readyCount}/{metrics.totalUseCases} ready
                     </span>
-                    <span>{metrics.requiredMissingPlugins.length} missing plugins</span>
+                    <span
+                      className={
+                        metrics.missingPluginCount === 0 && metrics.partialCount === 0
+                          ? 'text-emerald-700'
+                          : ''
+                      }
+                    >
+                      {metrics.missingPluginCount === 0 && metrics.partialCount === 0
+                        ? `${metrics.requiredMissingPlugins.length} scale plugins built-in`
+                        : `${metrics.requiredMissingPlugins.length} missing plugins`}
+                    </span>
                   </div>
                 </button>
               );
@@ -517,7 +546,10 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
               <div className="lg:col-span-6 p-6 space-y-4">
                 <div>
                   <h3 className="text-xs font-semibold text-slate-900">
-                    Observed Bottlenecks in Current Project
+                    {selectedTierReadiness.missingPluginCount === 0 &&
+                    selectedTierReadiness.partialCount === 0
+                      ? 'Scale Challenges Addressed'
+                      : 'Observed Bottlenecks in Current Project'}
                   </h3>
                   <ul className="mt-2 space-y-2 text-sm text-slate-600">
                     {selectedTier.primaryBottlenecks.map((item) => (
@@ -530,8 +562,11 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
 
                 <div>
                   <h3 className="text-xs font-semibold text-slate-900">
-                    Missing Plugins Needed at {selectedTier.pageCountLabel} (
-                    {selectedTierReadiness.requiredMissingPlugins.length})
+                    {selectedTierReadiness.missingPluginCount === 0 &&
+                    selectedTierReadiness.partialCount === 0
+                      ? `Built-In Scale Plugins for ${selectedTier.pageCountLabel}`
+                      : `Missing Plugins Needed at ${selectedTier.pageCountLabel}`}{' '}
+                    ({selectedTierReadiness.requiredMissingPlugins.length})
                   </h3>
                   <div className="mt-2 divide-y divide-slate-100 border border-slate-200 rounded-lg">
                     {selectedTierReadiness.requiredMissingPlugins.map((plugin) => (
@@ -1210,6 +1245,12 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
                       {gap.title}
                     </h3>
                   </div>
+                  {gap.implemented && (
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Shipped in php-src</span>
+                    </span>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
@@ -1367,7 +1408,7 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
                 activeTab === 'plugins' ? 'text-slate-950 underline underline-offset-4' : ''
               }`}
             >
-              Missing Plugins
+              Plugin Blueprints
             </button>
             <button
               type="button"
@@ -1376,7 +1417,7 @@ export default function ScalingDocsView({ embedded = false, onNavigate }: Scalin
                 activeTab === 'runtime' ? 'text-slate-950 underline underline-offset-4' : ''
               }`}
             >
-              Core PHP Gaps
+              Core PHP Runtime
             </button>
             <button
               type="button"

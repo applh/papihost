@@ -564,6 +564,22 @@ final class PluginManager
 
         $this->store->deletePlugin($cleanSlug, $purgeData);
         $this->archives->removePluginFiles($cleanSlug);
+
+        if ($purgeData && preg_match(PluginManifestValidator::SLUG_REGEX, $cleanSlug) === 1) {
+            $storageRoot = defined('PAPIHOST_STORAGE_DIR')
+                ? rtrim((string) PAPIHOST_STORAGE_DIR, '/\\')
+                : dirname(__DIR__, 2) . '/storage';
+            $dataDir = realpath($storageRoot . '/plugins/data');
+            if ($dataDir !== false && is_dir($dataDir)) {
+                foreach (['.sqlite', '.sqlite-wal', '.sqlite-shm', '.sqlite-journal'] as $suffix) {
+                    $dbFile = $dataDir . DIRECTORY_SEPARATOR . $cleanSlug . $suffix;
+                    if (is_file($dbFile) && !is_link($dbFile)) {
+                        @unlink($dbFile);
+                    }
+                }
+            }
+        }
+
         $this->store->appendEvent($cleanSlug, 'uninstalled', $actor, [
             'version' => $plugin['active_version'],
             'purge_data' => $purgeData,

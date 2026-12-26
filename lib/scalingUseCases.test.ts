@@ -44,13 +44,17 @@ test('every missing plugin blueprint has a valid Plugin Manifest v1.0', () => {
   }
 });
 
-test('every plugin slug referenced in use cases exists in either EXAMPLE_PLUGINS or MISSING_PLUGINS', () => {
+test('every plugin blueprint in MISSING_PLUGINS is now shipped in EXAMPLE_PLUGINS and all use cases map to valid slugs', () => {
   const existingSlugs = new Set(EXAMPLE_PLUGINS.map((p) => p.slug));
-  const missingSlugs = new Set(MISSING_PLUGINS.map((p) => p.slug));
+  const blueprintSlugs = new Set(MISSING_PLUGINS.map((p) => p.slug));
 
-  // No overlap between already-shipped example plugins and missing plugins
-  for (const slug of missingSlugs) {
-    assert.equal(existingSlugs.has(slug), false, `Duplicate plugin slug "${slug}"`);
+  // Every defined scale plugin blueprint is now shipped as a built-in plugin in EXAMPLE_PLUGINS
+  for (const slug of blueprintSlugs) {
+    assert.equal(
+      existingSlugs.has(slug),
+      true,
+      `Blueprint plugin "${slug}" must be implemented in EXAMPLE_PLUGINS`
+    );
   }
 
   for (const uc of SCALING_USE_CASES) {
@@ -73,13 +77,13 @@ test('every plugin slug referenced in use cases exists in either EXAMPLE_PLUGINS
         `Use case ${uc.id} marked ${uc.coverageStatus} must map to missingPluginSlugs`
       );
       for (const slug of uc.missingPluginSlugs) {
-        assert.equal(missingSlugs.has(slug), true, `Unknown missing plugin slug "${slug}"`);
+        assert.equal(blueprintSlugs.has(slug), true, `Unknown blueprint plugin slug "${slug}"`);
       }
     }
   }
 });
 
-test('every missing plugin resolves at least one documented use case and core runtime gaps map to valid slugs', () => {
+test('every plugin blueprint resolves at least one documented use case and all 6 core runtime upgrades are implemented', () => {
   const useCaseIds = new Set(SCALING_USE_CASES.map((u) => u.id));
   for (const plugin of MISSING_PLUGINS) {
     assert.ok(plugin.resolvesUseCaseIds.length > 0);
@@ -88,7 +92,9 @@ test('every missing plugin resolves at least one documented use case and core ru
     }
   }
 
+  assert.equal(CORE_RUNTIME_GAPS.length, 6);
   for (const gap of CORE_RUNTIME_GAPS) {
+    assert.equal(gap.implemented, true, `Core runtime upgrade ${gap.id} should be marked implemented`);
     assert.ok(gap.unblocksPlugins.length > 0);
     for (const slug of gap.unblocksPlugins) {
       assert.ok(getMissingPluginBySlug(slug), `Core gap ${gap.id} references unknown plugin ${slug}`);
@@ -96,7 +102,7 @@ test('every missing plugin resolves at least one documented use case and core ru
   }
 });
 
-test('tier readiness decreases realistically as scale grows from 1 page to 1,000+ pages', () => {
+test('all four scale tiers achieve 100% readiness after implementing core runtime upgrades and all 11 scale plugins', () => {
   const summaries = computeAllTierReadiness();
   assert.equal(summaries.length, 4);
 
@@ -105,8 +111,10 @@ test('tier readiness decreases realistically as scale grows from 1 page to 1,000
   const t100 = computeTierReadiness('100');
   const t1000 = computeTierReadiness('1000');
 
-  assert.ok(t1.readinessPercent > t100.readinessPercent, '1-page readiness should exceed 100-page readiness');
-  assert.ok(t10.readinessPercent >= t1000.readinessPercent, '10-page readiness should be >= 1000-page readiness');
+  assert.equal(t1.readinessPercent, 100);
+  assert.equal(t10.readinessPercent, 100);
+  assert.equal(t100.readinessPercent, 100);
+  assert.equal(t1000.readinessPercent, 100);
   assert.ok(t1000.totalUseCases >= t1.totalUseCases, '1000-page tier should require more use cases than 1-page tier');
   assert.ok(getMissingPluginsForTier('1000').length > getMissingPluginsForTier('1').length);
 
@@ -115,6 +123,8 @@ test('tier readiness decreases realistically as scale grows from 1 page to 1,000
       s.availableCoreCount + s.availablePluginCount + s.partialCount + s.missingPluginCount,
       s.totalUseCases
     );
+    assert.equal(s.partialCount, 0);
+    assert.equal(s.missingPluginCount, 0);
   }
 });
 
@@ -122,9 +132,12 @@ test('filterScalingUseCases filters accurately by tier, appType, status, categor
   const all = filterScalingUseCases();
   assert.equal(all.length, SCALING_USE_CASES.length);
 
+  const pluginCovered = filterScalingUseCases({ status: 'available_plugin' });
+  assert.ok(pluginCovered.length >= 15);
+  assert.ok(pluginCovered.every((u) => u.coverageStatus === 'available_plugin'));
+
   const missingOnly = filterScalingUseCases({ status: 'missing_plugin' });
-  assert.ok(missingOnly.length > 0);
-  assert.ok(missingOnly.every((u) => u.coverageStatus === 'missing_plugin'));
+  assert.equal(missingOnly.length, 0);
 
   const searchMatches = filterScalingUseCases({ tier: '1000', query: 'search' });
   assert.ok(searchMatches.some((u) => u.id === 'full-text-faceted-search'));

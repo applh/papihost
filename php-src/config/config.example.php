@@ -70,6 +70,7 @@ return [
     'cron_jobs' => [
         'cache_gc' => $baseDir . '/bin/jobs/cache_gc.php',
         'cache_stats' => $baseDir . '/bin/jobs/cache_stats.php',
+        'plugin_cron' => $baseDir . '/bin/plugin_cron.php',
     ],
 
     // Contact form routing for applh.com (reads server env vars or defaults to contact@applh.com)
@@ -244,6 +245,16 @@ return [
         'registries' => [],
         // Optional separate allowlist for registry.json feed hosts (defaults to allowed_zip_hosts when omitted)
         'allowed_registry_hosts' => [],
+        // Optional outbound host allowlist for plugins declaring `http_outbound` (empty = any public HTTPS host via ProxySecurityGuard)
+        'allowed_outbound_hosts' => [],
+        // Named server-side secrets referenced by plugins via $ctx->getSecret('alias') (never stored in plugin settings)
+        'plugin_secrets' => [
+            // 'auth_session_secret' => getenv('PAPIHOST_PLUGIN_SECRET_AUTH_SESSION_SECRET') ?: '',
+            // 'stripe_secret_key' => getenv('PAPIHOST_PLUGIN_SECRET_STRIPE_SECRET_KEY') ?: '',
+            // 'stripe_webhook_secret' => getenv('PAPIHOST_PLUGIN_SECRET_STRIPE_WEBHOOK_SECRET') ?: '',
+            // 'turnstile_secret' => getenv('PAPIHOST_PLUGIN_SECRET_TURNSTILE_SECRET') ?: '',
+            // 'hcaptcha_secret' => getenv('PAPIHOST_PLUGIN_SECRET_HCAPTCHA_SECRET') ?: '',
+        ],
     ],
 
     // Static multi-domain front-site registry (merged with dynamic domains.sqlite into config/domains.cache.php)

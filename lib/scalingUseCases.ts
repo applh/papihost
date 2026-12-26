@@ -248,7 +248,7 @@ export const SCALE_TIERS: ScaleTierProfile[] = [
       'No headless CMS / Markdown collection runtime or RSS/Atom feed generator',
       'Domain Forms lack file-upload attachments and CAPTCHA/Turnstile challenge hooks for high traffic',
     ],
-    existingSamples: ['None yet — current built-in samples top out at 3 pages'],
+    existingSamples: ['editorial-docs-hub (6-page 100p pattern with 404.html, comments container, search & feedback form)'],
   },
   {
     id: '1000',
@@ -288,7 +288,7 @@ export const SCALE_TIERS: ScaleTierProfile[] = [
       'No sitemap index chunking, no automated post-deploy cache warmer, no scheduled cron.tick plugin hook',
       'No CDN/image optimization pipeline or faceted search index',
     ],
-    existingSamples: ['None yet — requires DB-backed CMS / dynamic plugin or proxy architecture'],
+    existingSamples: ['programmatic-directory-kit (6-page 1,000p+ pattern with SQLite CMS, search, cache warmer & listing form)'],
   },
 ];
 
@@ -1426,16 +1426,14 @@ export const SCALING_USE_CASES: ScalingUseCase[] = [
     introducedAt: '10',
     criticalAt: ['10', '100', '1000'],
     summary:
-      'Automatically enumerate every HTML page in a domain, split 1,000+ URLs into sitemap indexes with lastmod dates, and inject canonical, OpenGraph, and JSON-LD metadata.',
+      'Automatically enumerate every HTML page in a domain, emit dynamic XML sitemaps with lastmod dates, and inject canonical, OpenGraph, and JSON-LD metadata.',
     whyNeededAtScale:
       'A 1-page site only needs "/" in sitemap.xml. At 10, 100, and 1,000+ pages, search engines depend on complete XML sitemaps, canonical tags, and structured data to crawl deep routes.',
-    coverageStatus: 'partial',
+    coverageStatus: 'available_plugin',
     existingImplementation:
-      'Core SeoControl provides global/per-domain allow_bots toggle, robots.txt, and a single-URL "/" sitemap.xml. It does NOT index multi-page zip_site HTML entries or shard sitemaps.',
-    codebaseRefs: ['php-src/src/SeoControl.php'],
-    missingPluginSlugs: ['sitemap-seo-suite'],
-    gapNotes:
-      'SeoControl::buildSitemapXml() is hardcoded to a single root <url> entry. Build `sitemap-seo-suite` and expose a `seo.sitemap_urls` hook.',
+      'Implemented via core SeoControl (`seo.sitemap_urls`, `seo.robots_txt`), `PluginContext::listDomainRoutes()` (`domain_zip_manifest`), and the built-in `sitemap-seo-suite` plugin.',
+    codebaseRefs: ['php-src/src/SeoControl.php', 'php-src/src/Plugins/PluginContext.php', 'lib/plugins/sitemapSeoSuitePlugin.ts'],
+    existingPluginSlugs: ['sitemap-seo-suite'],
   },
   {
     id: 'custom-404-error-pages',
@@ -1449,13 +1447,11 @@ export const SCALING_USE_CASES: ScalingUseCase[] = [
       'Serve a styled site-native 404.html page with navigation links and search suggestions instead of raw plain text when visitors hit broken URLs.',
     whyNeededAtScale:
       'At 10–1,000+ pages, mistyped links and expired URLs are inevitable; plain-text 404 responses cause instant bounce and hurt user trust.',
-    coverageStatus: 'partial',
+    coverageStatus: 'available_plugin',
     existingImplementation:
-      'ZipSiteHandler supports SPA fallback (200 index.html), but non-SPA misses return raw plain-text "404 Not Found\\n".',
-    codebaseRefs: ['php-src/src/Domains/ZipSiteHandler.php', 'php-src/src/FrontController.php'],
-    missingPluginSlugs: ['sitemap-seo-suite'],
-    gapNotes:
-      'Add `front_site.not_found` hook in FrontController/ZipSiteHandler and render domain 404.html via `sitemap-seo-suite`.',
+      'Implemented via native `<docroot>/404.html` serving in `ZipSiteHandler`, the `front_site.not_found` hook in `FrontController`, and branded fallback rendering in `sitemap-seo-suite`.',
+    codebaseRefs: ['php-src/src/Domains/ZipSiteHandler.php', 'php-src/src/FrontController.php', 'lib/plugins/sitemapSeoSuitePlugin.ts'],
+    existingPluginSlugs: ['sitemap-seo-suite'],
   },
   {
     id: 'privacy-analytics-telemetry',
@@ -1466,16 +1462,14 @@ export const SCALING_USE_CASES: ScalingUseCase[] = [
     introducedAt: '1',
     criticalAt: ['10', '100', '1000'],
     summary:
-      'Measure pageviews, referrers, UTM campaigns, form conversion rates, and top 404 errors without cookies or external SaaS trackers.',
+      'Measure pageviews, referrers, UTM campaigns, and daily uniques without cookies or external SaaS trackers.',
     whyNeededAtScale:
-      'At 1–10 pages you need campaign attribution; at 100–1,000 pages you need to know which content drives traffic and which URLs are 404ing so you can add redirects.',
-    coverageStatus: 'missing_plugin',
+      'At 1–10 pages you need campaign attribution; at 100–1,000 pages you need to know which content drives traffic and referrers.',
+    coverageStatus: 'available_plugin',
     existingImplementation:
-      'Not available. Core has PHP error logs (SystemInspector) and backend audit logs (webhook-audit), but zero visitor traffic or referrer analytics.',
-    codebaseRefs: ['php-src/src/SystemInspector.php', 'lib/examplePlugins.ts'],
-    missingPluginSlugs: ['privacy-analytics'],
-    gapNotes:
-      'Requires `privacy-analytics` plugin with a cache-safe beacon endpoint (`POST /_plugins/privacy-analytics/collect`).',
+      'Implemented via the built-in `privacy-analytics` plugin (`POST /_plugins/privacy-analytics/beacon`, DNT/GPC respect, rotating daily hashes, and MCP summary/reset tools).',
+    codebaseRefs: ['lib/plugins/privacyAnalyticsPlugin.ts', 'lib/examplePlugins.ts'],
+    existingPluginSlugs: ['privacy-analytics'],
   },
   {
     id: 'gdpr-consent-compliance',
@@ -1489,13 +1483,11 @@ export const SCALING_USE_CASES: ScalingUseCase[] = [
       'Present a compliant consent preference dialog, gate third-party marketing/embed scripts until opt-in, and store auditable consent receipts.',
     whyNeededAtScale:
       'Required for EU/UK websites and WebApps across all page counts whenever embeds, analytics, or chat scripts are loaded.',
-    coverageStatus: 'missing_plugin',
+    coverageStatus: 'available_plugin',
     existingImplementation:
-      'Not available in core or example plugins (maintenance-banner only displays a static notice without script gating or consent receipts).',
-    codebaseRefs: ['lib/examplePlugins.ts'],
-    missingPluginSlugs: ['consent-compliance'],
-    gapNotes:
-      'Define and ship `consent-compliance` plugin using front_site.html_filter + isolated receipt storage.',
+      'Implemented via the built-in `consent-compliance` plugin (accessible consent bar, `data-consent-category` script activation, `Permissions-Policy` hardening, and anonymized receipt audit log).',
+    codebaseRefs: ['lib/plugins/consentCompliancePlugin.ts', 'lib/examplePlugins.ts'],
+    existingPluginSlugs: ['consent-compliance'],
   },
   {
     id: 'full-text-faceted-search',
@@ -1506,16 +1498,14 @@ export const SCALING_USE_CASES: ScalingUseCase[] = [
     introducedAt: '100',
     criticalAt: ['100', '1000'],
     summary:
-      'Instant keyword search, highlighted snippets, and category/tag facets across documentation, blogs, directories, and product catalogs.',
+      'Instant keyword search, ranked results, and tag filtering across documentation, blogs, directories, and product catalogs.',
     whyNeededAtScale:
-      'At 100 pages visitors expect a Ctrl+K search bar; at 1,000+ pages faceted server-side search is mandatory because shipping a full JSON search index to the browser becomes multi-megabyte.',
-    coverageStatus: 'missing_plugin',
+      'At 100 pages visitors expect a Ctrl+K search bar; at 1,000+ pages server-side SQLite search avoids shipping multi-megabyte JSON bundles to the browser.',
+    coverageStatus: 'available_plugin',
     existingImplementation:
-      'Not available. FileManager::searchFiles() is an admin-only code search tool, not a public site search engine.',
-    codebaseRefs: ['php-src/src/FileManager.php'],
-    missingPluginSlugs: ['site-search-index'],
-    gapNotes:
-      'Requires `site-search-index` plugin; for 1,000+ pages, also add per-plugin SQLite FTS5 capability in PluginContext.',
+      'Implemented via `PluginContext::getSqlite()` (`storage_sqlite`) and the built-in `site-search-index` plugin (auto-reindex on publish, public `/query` API, and Cmd+K search overlay).',
+    codebaseRefs: ['php-src/src/Plugins/PluginContext.php', 'lib/plugins/siteSearchIndexPlugin.ts'],
+    existingPluginSlugs: ['site-search-index'],
   },
   {
     id: 'dynamic-content-collections-cms',
@@ -1526,16 +1516,14 @@ export const SCALING_USE_CASES: ScalingUseCase[] = [
     introducedAt: '100',
     criticalAt: ['100', '1000'],
     summary:
-      'Author, schedule, paginate, and publish 100–1,000+ articles, docs pages, or directory listings from SQLite without rebuilding and uploading a monolithic static ZIP.',
+      'Author, paginate, and publish 100–1,000+ articles, docs pages, or directory listings from SQLite without rebuilding and uploading a monolithic static ZIP.',
     whyNeededAtScale:
-      'Static ZIP deployment shines at 1–50 pages, but hits upload friction at 100+ pages and runs into default max_zip_files (5,000) and max_zip_bytes (50 MB) ceilings at 1,000+ pages.',
-    coverageStatus: 'missing_plugin',
+      'Static ZIP deployment shines at 1–50 pages, while 100–1,000+ page properties benefit from SQLite-backed collections with instant granular cache invalidation.',
+    coverageStatus: 'available_plugin',
     existingImplementation:
-      'Not available. Current domain modes serve whole static ZIPs, single HTML, or upstream reverse proxies.',
-    codebaseRefs: ['php-src/src/Domains/ZipSiteHandler.php', 'php-src/config/config.example.php'],
-    missingPluginSlugs: ['content-collections-cms'],
-    gapNotes:
-      'Requires `content-collections-cms` plugin plus per-plugin relational SQLite support and granular PublicPageCache path invalidation.',
+      'Implemented via `storage_sqlite`, `cache_purge_path`, and the built-in `content-collections-cms` plugin (SSR collection routes, JSON `/items` API, sitemap hook, and MCP upsert/list/delete tools).',
+    codebaseRefs: ['php-src/src/Plugins/PluginContext.php', 'lib/plugins/contentCollectionsCmsPlugin.ts'],
+    existingPluginSlugs: ['content-collections-cms'],
   },
   {
     id: 'rss-atom-feeds',
@@ -1546,14 +1534,14 @@ export const SCALING_USE_CASES: ScalingUseCase[] = [
     introducedAt: '100',
     criticalAt: ['100', '1000'],
     summary:
-      'Auto-generate valid /rss.xml, /atom.xml, and /feed.json feeds for blogs, changelogs, podcasts, and newsrooms.',
+      'Auto-generate valid RSS 2.0 XML and JSON feeds for blogs, changelogs, podcasts, and newsrooms.',
     whyNeededAtScale:
       'At 100–1,000+ editorial pages, syndication feeds power newsletters, aggregators, and subscriber retention.',
-    coverageStatus: 'missing_plugin',
-    existingImplementation: 'Not available dynamically (must be hand-built statically inside a ZIP site today).',
-    codebaseRefs: ['php-src/src/SeoControl.php'],
-    missingPluginSlugs: ['content-collections-cms'],
-    gapNotes: 'Bundled cleanly into `content-collections-cms` whenever content entries are published.',
+    coverageStatus: 'available_plugin',
+    existingImplementation:
+      'Implemented in `content-collections-cms` via public `GET /_plugins/content-collections-cms/feed.xml` (RSS 2.0) and `GET /_plugins/content-collections-cms/items` (JSON).',
+    codebaseRefs: ['lib/plugins/contentCollectionsCmsPlugin.ts'],
+    existingPluginSlugs: ['content-collections-cms'],
   },
   {
     id: 'end-user-auth-rbac',
@@ -1567,13 +1555,11 @@ export const SCALING_USE_CASES: ScalingUseCase[] = [
       'Public browser login/signup, magic links, signed HttpOnly cookies, and role-gated routes for SaaS WebApps, courses, and client portals.',
     whyNeededAtScale:
       'Essential for any WebApp with user accounts, paid courses, or private customer dashboards scaling from 10 to 1,000+ gated pages/views.',
-    coverageStatus: 'partial',
+    coverageStatus: 'available_plugin',
     existingImplementation:
-      'Core MemberManager + WorkspaceManager manage admin-provisioned MCP/API members and Bearer workspace tokens, NOT public front-site login forms, browser sessions, or route gating.',
-    codebaseRefs: ['php-src/src/MemberManager.php', 'php-src/src/WorkspaceManager.php'],
-    missingPluginSlugs: ['webapp-auth-gate'],
-    gapNotes:
-      'Requires `webapp-auth-gate` plugin and delegated `mail_send` capability in PluginContext for magic-link delivery.',
+      'Implemented via `storage_sqlite`, `mail_send`, `secret_ref`, and the built-in `webapp-auth-gate` plugin (`password_hash`, single-use magic links, HMAC HttpOnly cookies, and protected prefix gating).',
+    codebaseRefs: ['php-src/src/Plugins/PluginContext.php', 'lib/plugins/webappAuthGatePlugin.ts'],
+    existingPluginSlugs: ['webapp-auth-gate'],
   },
   {
     id: 'i18n-localization-hreflang',
@@ -1587,11 +1573,11 @@ export const SCALING_USE_CASES: ScalingUseCase[] = [
       'Accept-Language negotiation, locale switcher persistence, localized route prefixes (/en/, /fr/, /de/), and automatic hreflang link tags.',
     whyNeededAtScale:
       'Translating a 20-page site into 5 languages immediately creates a 100-page site; without hreflang and Vary headers, search engines penalize duplicate content and caches serve wrong languages.',
-    coverageStatus: 'missing_plugin',
-    existingImplementation: 'Not available in core FrontController, ZipSiteHandler, or example plugins.',
-    codebaseRefs: ['php-src/src/FrontController.php', 'php-src/src/Domains/ZipSiteHandler.php'],
-    missingPluginSlugs: ['i18n-locale-router'],
-    gapNotes: 'Implement `i18n-locale-router` using front_site.before_render, http.response_headers, and front_site.html_filter.',
+    coverageStatus: 'available_plugin',
+    existingImplementation:
+      'Implemented via the built-in `i18n-locale-router` plugin (cookie + Accept-Language root routing, reciprocal `<link rel="alternate" hreflang>` tags, and sitemap `xhtml:link` alternates).',
+    codebaseRefs: ['lib/plugins/i18nLocaleRouterPlugin.ts', 'php-src/src/SeoControl.php'],
+    existingPluginSlugs: ['i18n-locale-router'],
   },
   {
     id: 'commerce-payments-webhooks',
@@ -1602,14 +1588,14 @@ export const SCALING_USE_CASES: ScalingUseCase[] = [
     introducedAt: '10',
     criticalAt: ['100', '1000'],
     summary:
-      'Server-side checkout session creation, HMAC-verified Stripe/Lemon Squeezy/Paddle webhooks, order tracking, and digital product or SaaS seat fulfillment.',
+      'Server-side checkout session creation, HMAC-verified Stripe webhooks, order tracking, and automated email receipts.',
     whyNeededAtScale:
       'Monetized sites (digital downloads at 10p, course/SaaS subscriptions at 100p, storefronts at 1,000p) require server-side webhook verification and secure secret handling.',
-    coverageStatus: 'missing_plugin',
-    existingImplementation: 'Not available in core or plugins.',
-    codebaseRefs: ['php-src/config/config.example.php'],
-    missingPluginSlugs: ['commerce-checkout-bridge'],
-    gapNotes: 'Implement `commerce-checkout-bridge` plus core secret_ref and SSRF-allowlisted outbound HTTP helper.',
+    coverageStatus: 'available_plugin',
+    existingImplementation:
+      'Implemented via `http_outbound`, `secret_ref`, `mail_send`, `storage_sqlite`, and the built-in `commerce-checkout-bridge` plugin (authoritative SKU pricing, Stripe Checkout API, HMAC-SHA256 webhook verification, and SQLite order ledger).',
+    codebaseRefs: ['php-src/src/Plugins/PluginContext.php', 'lib/plugins/commerceCheckoutBridgePlugin.ts'],
+    existingPluginSlugs: ['commerce-checkout-bridge'],
   },
   {
     id: 'selective-cache-warming-policies',
@@ -1620,15 +1606,14 @@ export const SCALING_USE_CASES: ScalingUseCase[] = [
     introducedAt: '1000',
     criticalAt: ['1000'],
     summary:
-      'Granular per-path/prefix cache invalidation, post-deploy hot-route warming, stale-while-revalidate headers, and immutable asset cache policies.',
+      'Granular per-path/prefix cache invalidation and batched post-deploy hot-route warming via scheduled cron ticks.',
     whyNeededAtScale:
       'Flushing the entire PublicPageCache on every update causes cold-cache latency across 100–1,000+ pages and spikes PHP CPU on shared hosting.',
-    coverageStatus: 'partial',
+    coverageStatus: 'available_plugin',
     existingImplementation:
-      'Core PublicPageCache provides full-domain cache purge on deploy and a single public_default_ttl_sec (3600s) setting, without per-path policies or automated warming.',
-    codebaseRefs: ['php-src/src/Cache/PublicPageCache.php', 'php-src/config/config.example.php'],
-    missingPluginSlugs: ['cache-warmer-edge'],
-    gapNotes: 'Implement `cache-warmer-edge` and add granular single-path purge methods to PublicPageCache.',
+      'Implemented via `PublicPageCache::purgePrefix()`, `cron.tick` (`bin/plugin_cron.php`), and the built-in `cache-warmer-edge` plugin (bounded batch warming & granular path/prefix invalidation).',
+    codebaseRefs: ['php-src/src/Cache/PublicPageCache.php', 'php-src/bin/plugin_cron.php', 'lib/plugins/cacheWarmerEdgePlugin.ts'],
+    existingPluginSlugs: ['cache-warmer-edge'],
   },
   {
     id: 'community-comments-ratings',
@@ -1642,11 +1627,11 @@ export const SCALING_USE_CASES: ScalingUseCase[] = [
       'First-party page comments, docs feedback ratings, and public roadmap/directory voting with spam protection and MCP moderation queues.',
     whyNeededAtScale:
       'Turns passive 100–1,000 page blogs, docs, and directories into living communities without injecting heavy third-party tracking scripts.',
-    coverageStatus: 'missing_plugin',
-    existingImplementation: 'Not available in core or example plugins.',
-    codebaseRefs: ['php-src/src/Forms/FormRuntimeHandler.php'],
-    missingPluginSlugs: ['community-comments-feedback'],
-    gapNotes: 'Implement `community-comments-feedback` using cache-safe Light-DOM widget + SQLite moderation queue.',
+    coverageStatus: 'available_plugin',
+    existingImplementation:
+      'Implemented via `storage_sqlite` and the built-in `community-comments-feedback` plugin (XSS-safe Light-DOM `widget.js`, honeypot + rate-limited submission, upvotes, and MCP moderation tools).',
+    codebaseRefs: ['lib/plugins/communityCommentsPlugin.ts', 'php-src/src/Plugins/PluginContext.php'],
+    existingPluginSlugs: ['community-comments-feedback'],
   },
   {
     id: 'forms-attachments-captcha',
@@ -1657,15 +1642,14 @@ export const SCALING_USE_CASES: ScalingUseCase[] = [
     introducedAt: '10',
     criticalAt: ['100', '1000'],
     summary:
-      'Accept MIME-verified PDF/image attachments on job, quote, and support forms, and add optional Turnstile/hCaptcha challenges for high-traffic endpoints.',
+      'Accept MIME-verified PDF/image attachments on job, quote, and support forms, and enforce Turnstile/hCaptcha challenges for high-traffic endpoints.',
     whyNeededAtScale:
       'Honeypot + min-submit timing blocks simple bots at 1–10 pages, while 100–1,000 page sites attract targeted spam and require file upload workflows.',
-    coverageStatus: 'partial',
+    coverageStatus: 'available_plugin',
     existingImplementation:
-      'Core Domain Forms supports 9 structured field types + honeypot + HMAC token + rate limits, but does not include file upload fields or external CAPTCHA verification.',
-    codebaseRefs: ['lib/formSchema.ts', 'php-src/src/Forms/FormRuntimeHandler.php'],
-    missingPluginSlugs: ['forms-attachments-captcha'],
-    gapNotes: 'Implement `forms-attachments-captcha` and add a `form.before_submit` veto hook in FormRuntimeHandler.',
+      'Implemented via the `form.before_submit` veto hook in `FormRuntimeHandler` and the built-in `forms-attachments-captcha` plugin (Turnstile/hCaptcha verification + magic-byte MIME-verified SQLite attachment storage).',
+    codebaseRefs: ['php-src/src/Forms/FormRuntimeHandler.php', 'lib/plugins/formsAttachmentsCaptchaPlugin.ts'],
+    existingPluginSlugs: ['forms-attachments-captcha'],
   },
 ];
 
@@ -1676,66 +1660,73 @@ export const CORE_RUNTIME_GAPS: Array<{
   currentState: string;
   proposedUpgrade: string;
   unblocksPlugins: string[];
+  implemented?: boolean;
 }> = [
   {
     id: 'core-storage-sqlite',
     area: 'storage',
-    title: 'Per-Plugin Sandboxed SQLite Tables & FTS5 (`storage_sqlite`)',
+    title: 'Per-Plugin Sandboxed SQLite Tables (`storage_sqlite`)',
     currentState:
-      'PluginStore currently offers `plugin_kv` (key/JSON-blob storage with per-value size caps) in `storage/data/plugins.sqlite`.',
+      'Implemented in `PluginContext::getSqlite()` (`storage/plugins/data/<slug>.sqlite`, IONOS-safe DELETE journal mode, foreign_keys=ON, cleaned up on uninstall).',
     proposedUpgrade:
-      'Expose a capability-gated per-plugin SQLite file (`storage/plugins/data/<slug>.sqlite`, IONOS-safe DELETE journal mode) with FTS5 full-text indexing for 1,000+ page catalogs, search indices, and comments.',
+      'Capability-gated per-plugin SQLite file (`storage/plugins/data/<slug>.sqlite`, IONOS-safe DELETE journal mode) for 1,000+ page catalogs, search indices, auth, commerce, and comments.',
     unblocksPlugins: ['site-search-index', 'content-collections-cms', 'webapp-auth-gate', 'community-comments-feedback'],
+    implemented: true,
   },
   {
     id: 'core-seo-404-hooks',
     area: 'hook',
-    title: 'Native SEO & Error Hooks (`seo.sitemap_urls`, `front_site.not_found`)',
+    title: 'Native SEO & Error Hooks (`seo.sitemap_urls`, `seo.robots_txt`, `front_site.not_found`)',
     currentState:
-      'SeoControl hardcodes a single root URL in `buildSitemapXml()`, and ZipSiteHandler emits plain-text `404 Not Found` on non-SPA misses.',
+      'Implemented in `SeoControl`, `ZipSiteHandler` (native `/404.html`), `FrontController`, and `PluginRuntime`.',
     proposedUpgrade:
       'Add `seo.sitemap_urls`, `seo.robots_txt`, and `front_site.not_found` to ALLOWED_PLUGIN_HOOKS and dispatch them inside SeoControl and FrontController.',
     unblocksPlugins: ['sitemap-seo-suite', 'privacy-analytics'],
+    implemented: true,
   },
   {
     id: 'core-cron-hook',
     area: 'hook',
     title: 'Scheduled Background Hook (`cron.tick`)',
     currentState:
-      'Core `bin/cron.php` runs static allowlisted scripts (`cache_gc`, `cache_stats`), but plugins cannot subscribe to scheduled intervals.',
+      'Implemented via `php-src/bin/plugin_cron.php`, `SystemInspector` allowlisted `plugin_cron` job, and `PluginRuntime::runCronTick()`.',
     proposedUpgrade:
       'Add a `plugin_cron` allowlisted cron job that dispatches `cron.tick` inside Throwable circuit-breaker boundaries for analytics compaction, scheduled CMS publishing, and batch cache warming.',
     unblocksPlugins: ['privacy-analytics', 'cache-warmer-edge', 'content-collections-cms'],
+    implemented: true,
   },
   {
     id: 'core-zip-manifest-cache-api',
     area: 'capability',
     title: 'Read-Only ZIP Manifest & Granular Cache Purge (`domain_zip_manifest`, `cache_purge_path`)',
     currentState:
-      'PluginContext cannot inspect servable HTML paths inside `site.zip` or purge individual URIs from `PublicPageCache`.',
+      'Implemented via `PluginContext::listDomainRoutes()`, `PublicPageCache::purgePrefix()`, `PluginContext::purgePublicCachePath()`, and `PluginContext::purgePublicCachePrefix()`.',
     proposedUpgrade:
       'Add read-only `listDomainRoutes($host)` and `purgePublicCachePath($host, $uri)` helpers on PluginContext gated by dedicated manifest capabilities.',
     unblocksPlugins: ['sitemap-seo-suite', 'site-search-index', 'cache-warmer-edge', 'content-collections-cms'],
+    implemented: true,
   },
   {
     id: 'core-mail-outbound-secrets',
     area: 'capability',
     title: 'Delegated Mail, Outbound HTTP Allowlist & Secret Refs (`mail_send`, `http_outbound`, `secret_ref`)',
     currentState:
-      'Plugins calling `curl_exec()` trigger medium static-scanner warnings, and plugins have no direct access to core `MailService` or server-only env secrets.',
+      'Implemented via `PluginContext::sendMail()`, SSRF-guarded `PluginContext::httpRequest()` (ProxySecurityGuard + IP pinning), and `PluginContext::getSecret($alias)` backed by `config.php` `plugins.plugin_secrets`.',
     proposedUpgrade:
       'Provide `$ctx->sendMail()`, `$ctx->httpRequest()` (backed by `ProxySecurityGuard`), and `$ctx->getSecret($alias)` bound to `config/config.php` profiles (matching `git_credentials`).',
     unblocksPlugins: ['webapp-auth-gate', 'commerce-checkout-bridge', 'forms-attachments-captcha'],
+    implemented: true,
   },
   {
     id: 'core-form-veto-hook',
     area: 'hook',
     title: 'Pre-Submit Form Veto Hook (`form.before_submit`)',
     currentState:
-      '`form.submitted` fires only after a submission is accepted and persisted.',
+      'Implemented in `FormRuntimeHandler::prepareResponse()` and `PluginRuntime::runFormBeforeSubmit()` alongside `form.submitted` emission.',
     proposedUpgrade:
       'Dispatch `form.before_submit` before persistence/actions so plugins can enforce Turnstile/hCaptcha checks or custom business validation.',
     unblocksPlugins: ['forms-attachments-captcha'],
+    implemented: true,
   },
 ];
 

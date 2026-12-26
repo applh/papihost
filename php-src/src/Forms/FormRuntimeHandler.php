@@ -8,6 +8,7 @@ use PapiHost\Cache\SafePath;
 use PapiHost\Core\HardenedHttpClient;
 use PapiHost\Domains\ProxySecurityGuard;
 use PapiHost\MailService;
+use PapiHost\Plugins\PluginRuntime;
 use PapiHost\Security;
 
 /**
@@ -31,6 +32,7 @@ final class FormRuntimeHandler
     private $webhookTransport;
     /** @var callable|null */
     private $dnsResolver;
+    private ?PluginRuntime $pluginRuntime;
 
     /**
      * @param array<string, mixed> $config
@@ -43,13 +45,15 @@ final class FormRuntimeHandler
         ?FormManager $formManager = null,
         ?callable $mailDispatcher = null,
         ?callable $webhookTransport = null,
-        ?callable $dnsResolver = null
+        ?callable $dnsResolver = null,
+        ?PluginRuntime $pluginRuntime = null
     ) {
         $this->config = $config;
         $this->formManager = $formManager ?? new FormManager(new Security($config), $config);
         $this->mailDispatcher = $mailDispatcher;
         $this->webhookTransport = $webhookTransport;
         $this->dnsResolver = $dnsResolver;
+        $this->pluginRuntime = $pluginRuntime;
     }
 
     /**
@@ -313,7 +317,27 @@ final class FormRuntimeHandler
             'version_hash' => $resolved['version_hash'],
             'user_agent' => mb_substr(trim((string) ($server['HTTP_USER_AGENT'] ?? '')), 0, 200, 'UTF-8'),
             'submitted_at' => gmdate('c'),
+            'remote_addr' => $clientIp,
         ];
+
+        // 6b. Plugin `form.before_submit` veto / enrichment hook (e.g. CAPTCHA & attachments)
+        if ($this->pluginRuntime !== null) {
+            $before = $this->pluginRuntime->runFormBeforeSubmit($primaryHost, $formId, array_merge($payload, $values), $meta);
+            if ($before['reject']) {
+                return $this->jsonResponse($before['status'], [
+                    'ok' => false,
+                    'error' => $before['message'] !== '' ? $before['message'] : 'Submission rejected by form validation plugin.',
+                ]);
+            }
+            foreach ($values as $k => $_) {
+                if (array_key_exists($k, $before['payload'])) {
+                    $values[$k] = $before['payload'][$k];
+                }
+            }
+            if (isset($before['payload']['_attachments']) && is_array($before['payload']['_attachments'])) {
+                $values['_attachments'] = $before['payload']['_attachments'];
+            }
+        }
 
         // 7. Execute private.actions pipeline (save_db first if present so data is never lost)
         $actionResults = [];
@@ -356,6 +380,16 @@ final class FormRuntimeHandler
 
         if ($submissionId !== null) {
             $this->formManager->formStore()->updateSubmissionActions($primaryHost, $submissionId, $actionResults);
+        }
+
+        if ($this->pluginRuntime !== null) {
+            $this->pluginRuntime->emitLifecycleEvent('form.submitted', [
+                'host' => $primaryHost,
+                'form_id' => $formId,
+                'submission_id' => $submissionId,
+                'values' => $values,
+                'meta' => $meta,
+            ]);
         }
 
         $respMode = (string) ($respCfg['mode'] ?? 'json');

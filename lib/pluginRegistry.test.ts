@@ -60,10 +60,10 @@ test('compareSemver and isUpdateAvailable handle releases and prereleases accura
   assert.equal(isUpdateAvailable('2.0.0', '1.9.0'), false);
 });
 
-test('buildDefaultRegistryFeed produces a schema-valid feed with real SHA-256 hashes', async () => {
+test('buildDefaultRegistryFeed produces a schema-valid feed with real SHA-256 hashes for all 15 built-in plugins', async () => {
   const feed = await buildDefaultRegistryFeed();
   assert.equal(feed.schema, PLUGIN_REGISTRY_SCHEMA);
-  assert.equal(feed.plugins.length, 4);
+  assert.equal(feed.plugins.length, 15);
 
   const validated = validatePluginRegistry(feed);
   assert.equal(validated.ok, true, `Registry validation errors: ${validated.errors.join('; ')}`);

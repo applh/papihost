@@ -3,10 +3,19 @@ declare(strict_types=1);
 
 namespace PapiHost\Plugins;
 
+use PapiHost\Cache\CacheConfig;
+use PapiHost\Cache\PublicPageCache;
+use PapiHost\Cache\SafePath;
+use PapiHost\Domains\DomainRegistry;
+use PapiHost\Domains\ProxySecurityGuard;
+use PapiHost\MailService;
+
 /**
  * Capability-scoped runtime context passed into each plugin's entry callable.
  *
- * Enforces declared capabilities for hooks, routes, MCP tools, and isolated KV storage.
+ * Enforces declared capabilities for hooks, routes, MCP tools, isolated KV storage,
+ * sandboxed per-plugin SQLite, domain ZIP manifests, granular cache purges,
+ * outbound mail, SSRF-guarded outbound HTTP, and secret references.
  */
 final class PluginContext
 {
@@ -20,6 +29,9 @@ final class PluginContext
     private readonly array $capabilities;
     private readonly PluginStore $store;
     private ?string $currentDomain = null;
+    /** @var array<string, mixed> */
+    private readonly array $config;
+    private ?\PDO $sqliteConn = null;
 
     /** @var array<string, array<int, callable>> */
     private array $hooks = [];
@@ -31,6 +43,7 @@ final class PluginContext
     /**
      * @param array<string, mixed> $manifest
      * @param array<string, mixed> $settings
+     * @param array<string, mixed> $config
      */
     public function __construct(
         string $slug,
@@ -38,7 +51,8 @@ final class PluginContext
         array $manifest,
         array $settings,
         PluginStore $store,
-        ?string $currentDomain = null
+        ?string $currentDomain = null,
+        array $config = []
     ) {
         $this->slug = $slug;
         $this->version = $version;
@@ -48,6 +62,7 @@ final class PluginContext
         $this->capabilities = array_values(array_map(static fn($c): string => (string) $c, $caps));
         $this->store = $store;
         $this->currentDomain = $currentDomain;
+        $this->config = $config;
     }
 
     /**
@@ -63,7 +78,8 @@ final class PluginContext
             $this->manifest,
             $mergedSettings,
             $this->store,
-            $domain
+            $domain,
+            $this->config
         );
     }
 
@@ -194,6 +210,357 @@ final class PluginContext
     {
         $this->assertStorageCapability();
         return $this->store->kvList($this->slug, $prefix);
+    }
+
+    /**
+     * Opens a sandboxed per-plugin SQLite PDO database (`storage/plugins/data/<slug>.sqlite`).
+     * Configured with IONOS-safe `PRAGMA journal_mode = DELETE`, foreign keys, and busy_timeout.
+     */
+    public function getSqlite(): \PDO
+    {
+        if (!$this->hasCapability('storage_sqlite')) {
+            throw new \RuntimeException(sprintf("Plugin '%s' must declare 'storage_sqlite' capability to open a SQLite database.", $this->slug));
+        }
+        if ($this->sqliteConn instanceof \PDO) {
+            return $this->sqliteConn;
+        }
+        if (preg_match(PluginManifestValidator::SLUG_REGEX, $this->slug) !== 1) {
+            throw new \RuntimeException('Invalid plugin slug for SQLite storage.');
+        }
+
+        $storageRoot = defined('PAPIHOST_STORAGE_DIR')
+            ? rtrim((string) PAPIHOST_STORAGE_DIR, '/\\')
+            : dirname(__DIR__, 2) . '/storage';
+        $dataDir = $storageRoot . '/plugins/data';
+        if (!is_dir($dataDir)) {
+            @mkdir($dataDir, 0750, true);
+        }
+
+        $realDataDir = realpath($dataDir);
+        if ($realDataDir === false || !is_dir($realDataDir)) {
+            throw new \RuntimeException('Unable to initialize sandboxed plugin SQLite directory.');
+        }
+
+        $dbPath = $realDataDir . DIRECTORY_SEPARATOR . $this->slug . '.sqlite';
+        if (is_link($dbPath)) {
+            throw new \RuntimeException('Refusing to open symbolic link as plugin SQLite database.');
+        }
+
+        $pdo = new \PDO('sqlite:' . $dbPath, null, null, [
+            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
+            \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
+            \PDO::ATTR_EMULATE_PREPARES => false,
+        ]);
+        $pdo->exec('PRAGMA journal_mode = DELETE;');
+        $pdo->exec('PRAGMA foreign_keys = ON;');
+        $pdo->exec('PRAGMA busy_timeout = 5000;');
+
+        $this->sqliteConn = $pdo;
+        return $pdo;
+    }
+
+    /**
+     * Returns read-only list of servable HTML route paths inside a managed domain's `site.zip`.
+     *
+     * @return string[]
+     */
+    public function listDomainRoutes(string $host): array
+    {
+        if (!$this->hasCapability('domain_zip_manifest')) {
+            throw new \RuntimeException(sprintf("Plugin '%s' must declare 'domain_zip_manifest' capability.", $this->slug));
+        }
+
+        $safeHost = SafePath::sanitizeHost($host);
+        $registry = new DomainRegistry($this->config);
+        $domainConfig = $registry->resolve($safeHost);
+        if (!is_array($domainConfig)) {
+            return [];
+        }
+
+        $mode = strtolower(trim((string) ($domainConfig['mode'] ?? 'static')));
+        if ($mode === 'single_html') {
+            return ['/'];
+        }
+        if ($mode !== 'zip_site' || !class_exists(\ZipArchive::class)) {
+            return ['/'];
+        }
+
+        $primaryHost = is_string($domainConfig['primary_host'] ?? null) && trim($domainConfig['primary_host']) !== ''
+            ? SafePath::sanitizeHost((string) $domainConfig['primary_host'])
+            : $safeHost;
+
+        $storageRoot = defined('PAPIHOST_STORAGE_DIR')
+            ? rtrim((string) PAPIHOST_STORAGE_DIR, '/\\')
+            : dirname(__DIR__, 2) . '/storage';
+        $zipFile = $storageRoot . '/domains/' . $primaryHost . '/site.zip';
+        if (!is_file($zipFile) || is_link($zipFile)) {
+            return [];
+        }
+
+        $docroot = trim(str_replace('\\', '/', (string) ($domainConfig['zip_docroot'] ?? '')), '/');
+        if (str_contains($docroot, '..')) {
+            return [];
+        }
+        $prefix = $docroot === '' ? '' : $docroot . '/';
+
+        $zip = new \ZipArchive();
+        if ($zip->open($zipFile, \ZipArchive::RDONLY) !== true) {
+            return [];
+        }
+
+        $routes = [];
+        try {
+            $count = $zip->numFiles;
+            for ($i = 0; $i < $count; $i++) {
+                $name = $zip->getNameIndex($i);
+                if (!is_string($name) || str_ends_with($name, '/')) {
+                    continue;
+                }
+                $clean = ltrim(str_replace('\\', '/', $name), '/');
+                if ($prefix !== '') {
+                    if (!str_starts_with($clean, $prefix)) {
+                        continue;
+                    }
+                    $rel = substr($clean, strlen($prefix));
+                } else {
+                    $rel = $clean;
+                }
+
+                if ($rel === '' || str_starts_with($rel, '.') || str_contains($rel, '/.') || str_contains($rel, '..')) {
+                    continue;
+                }
+
+                $lower = strtolower($rel);
+                if (!str_ends_with($lower, '.html') && !str_ends_with($lower, '.htm')) {
+                    continue;
+                }
+                if ($lower === '404.html' || $lower === '404/index.html') {
+                    continue;
+                }
+
+                if ($lower === 'index.html' || $lower === 'index.htm') {
+                    $routes['/'] = true;
+                } elseif (str_ends_with($lower, '/index.html') || str_ends_with($lower, '/index.htm')) {
+                    $dir = dirname($rel);
+                    $routes['/' . trim($dir, '/') . '/'] = true;
+                } else {
+                    $routes['/' . ltrim($rel, '/')] = true;
+                }
+            }
+        } finally {
+            $zip->close();
+        }
+
+        $list = array_keys($routes);
+        sort($list);
+        return $list;
+    }
+
+    /**
+     * Purges a single cached public page path for a managed domain.
+     */
+    public function purgePublicCachePath(string $host, string $uri): bool
+    {
+        if (!$this->hasCapability('cache_purge_path')) {
+            throw new \RuntimeException(sprintf("Plugin '%s' must declare 'cache_purge_path' capability.", $this->slug));
+        }
+        $cache = new PublicPageCache(CacheConfig::fromConfig($this->config));
+        return $cache->purgePath($host, $uri);
+    }
+
+    /**
+     * Purges all cached public pages matching a URI prefix for a managed domain.
+     */
+    public function purgePublicCachePrefix(string $host, string $prefix): int
+    {
+        if (!$this->hasCapability('cache_purge_path')) {
+            throw new \RuntimeException(sprintf("Plugin '%s' must declare 'cache_purge_path' capability.", $this->slug));
+        }
+        $cache = new PublicPageCache(CacheConfig::fromConfig($this->config));
+        return $cache->purgePrefix($host, $prefix);
+    }
+
+    /**
+     * Sends an outbound email via PapiHost's rate-limited MailService.
+     *
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    public function sendMail(array $payload): array
+    {
+        if (!$this->hasCapability('mail_send')) {
+            throw new \RuntimeException(sprintf("Plugin '%s' must declare 'mail_send' capability to send email.", $this->slug));
+        }
+        $mail = new MailService($this->config);
+        return $mail->sendEmail($payload, 'plugin:' . $this->slug);
+    }
+
+    /**
+     * Performs an SSRF-guarded outbound HTTP/HTTPS request with DNS validation and IP pinning.
+     *
+     * @param array{
+     *     headers?: array<string, string>,
+     *     body?: string,
+     *     timeout?: int,
+     *     max_bytes?: int,
+     *     allow_self_host?: bool
+     * } $options
+     * @return array{status: int, headers: array<string, string>, body: string, truncated: bool}
+     */
+    public function httpRequest(string $method, string $url, array $options = []): array
+    {
+        if (!$this->hasCapability('http_outbound')) {
+            throw new \RuntimeException(sprintf("Plugin '%s' must declare 'http_outbound' capability.", $this->slug));
+        }
+        if (!function_exists('curl_init')) {
+            throw new \RuntimeException('PHP cURL extension is required for outbound plugin HTTP requests.');
+        }
+
+        $cleanMethod = strtoupper(trim($method));
+        if (!in_array($cleanMethod, ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+            throw new \InvalidArgumentException(sprintf("Unsupported outbound HTTP method '%s'.", $cleanMethod));
+        }
+
+        $blockedHosts = [];
+        if (empty($options['allow_self_host'])) {
+            $registry = new DomainRegistry($this->config);
+            $blockedHosts = array_keys($registry->all());
+        }
+
+        $validated = ProxySecurityGuard::resolveAndValidateTarget($url, $blockedHosts);
+
+        // Enforce optional plugins.allowed_outbound_hosts allowlist
+        $pluginsCfg = is_array($this->config['plugins'] ?? null) ? $this->config['plugins'] : [];
+        $allowedHosts = is_array($pluginsCfg['allowed_outbound_hosts'] ?? null) ? $pluginsCfg['allowed_outbound_hosts'] : [];
+        if ($allowedHosts !== []) {
+            $targetHost = strtolower($validated['host']);
+            $matched = false;
+            foreach ($allowedHosts as $pattern) {
+                $p = strtolower(trim((string) $pattern));
+                if ($p === '') {
+                    continue;
+                }
+                if ($p === $targetHost || (str_starts_with($p, '*.') && str_ends_with($targetHost, substr($p, 1)))) {
+                    $matched = true;
+                    break;
+                }
+            }
+            if (!$matched) {
+                throw new \RuntimeException(sprintf("Outbound host '%s' is not in plugins.allowed_outbound_hosts.", $targetHost));
+            }
+        }
+
+        $timeout = max(1, min(15, (int) ($options['timeout'] ?? 8)));
+        $maxBytes = max(1024, min(524288, (int) ($options['max_bytes'] ?? 262144)));
+
+        $reqHeaders = ['User-Agent: PapiHost-Plugin/' . $this->slug . ' (' . $this->version . ')'];
+        if (is_array($options['headers'] ?? null)) {
+            foreach ($options['headers'] as $k => $v) {
+                $hk = trim((string) $k);
+                $hv = trim((string) $v);
+                if ($hk !== '' && preg_match('/[\r\n]/', $hk . $hv) !== 1) {
+                    $reqHeaders[] = $hk . ': ' . $hv;
+                }
+            }
+        }
+
+        $respHeaders = [];
+        $respBody = '';
+        $truncated = false;
+
+        $ch = curl_init($validated['normalized_url']);
+        if ($ch === false) {
+            throw new \RuntimeException('Failed to initialize outbound HTTP client.');
+        }
+
+        $resolveEntry = sprintf('%s:%d:%s', $validated['host'], $validated['port'], $validated['pinned_ip']);
+
+        curl_setopt_array($ch, [
+            CURLOPT_CUSTOMREQUEST => $cleanMethod,
+            CURLOPT_HTTPHEADER => $reqHeaders,
+            CURLOPT_CONNECTTIMEOUT => min(5, $timeout),
+            CURLOPT_TIMEOUT => $timeout,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_MAXREDIRS => 0,
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_RESOLVE => [$resolveEntry],
+            CURLOPT_HEADERFUNCTION => static function ($curl, string $headerLine) use (&$respHeaders): int {
+                $len = strlen($headerLine);
+                $parts = explode(':', $headerLine, 2);
+                if (count($parts) === 2) {
+                    $respHeaders[strtolower(trim($parts[0]))] = trim($parts[1]);
+                }
+                return $len;
+            },
+            CURLOPT_WRITEFUNCTION => static function ($curl, string $chunk) use (&$respBody, &$truncated, $maxBytes): int {
+                $remaining = $maxBytes - strlen($respBody);
+                if ($remaining <= 0) {
+                    $truncated = true;
+                    return 0;
+                }
+                if (strlen($chunk) > $remaining) {
+                    $respBody .= substr($chunk, 0, $remaining);
+                    $truncated = true;
+                    return 0;
+                }
+                $respBody .= $chunk;
+                return strlen($chunk);
+            },
+        ]);
+
+        if ($cleanMethod === 'HEAD') {
+            curl_setopt($ch, CURLOPT_NOBODY, true);
+        } elseif (isset($options['body']) && is_string($options['body'])) {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, $options['body']);
+        }
+
+        $ok = curl_exec($ch);
+        $errno = curl_errno($ch);
+        $err = curl_error($ch);
+        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($ok === false && !($truncated && $errno === CURLE_WRITE_ERROR)) {
+            throw new \RuntimeException('Outbound HTTP request failed: ' . ($err !== '' ? $err : 'error ' . $errno));
+        }
+
+        return [
+            'status' => $status,
+            'headers' => $respHeaders,
+            'body' => $respBody,
+            'truncated' => $truncated,
+        ];
+    }
+
+    /**
+     * Reads a server-configured named secret alias without exposing raw keys in plugin settings.
+     * Checks `config.php` `plugins.plugin_secrets[$alias]` first, then `PAPIHOST_PLUGIN_SECRET_<ALIAS>` env var.
+     */
+    public function getSecret(string $alias): ?string
+    {
+        if (!$this->hasCapability('secret_ref')) {
+            throw new \RuntimeException(sprintf("Plugin '%s' must declare 'secret_ref' capability to read secret references.", $this->slug));
+        }
+        $clean = trim($alias);
+        if ($clean === '' || preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$/', $clean) !== 1) {
+            throw new \InvalidArgumentException('Invalid secret alias format.');
+        }
+
+        $pluginsCfg = is_array($this->config['plugins'] ?? null) ? $this->config['plugins'] : [];
+        $secrets = is_array($pluginsCfg['plugin_secrets'] ?? null) ? $pluginsCfg['plugin_secrets'] : [];
+        if (isset($secrets[$clean]) && is_string($secrets[$clean]) && trim($secrets[$clean]) !== '') {
+            return trim($secrets[$clean]);
+        }
+
+        $envKey = 'PAPIHOST_PLUGIN_SECRET_' . strtoupper((string) preg_replace('/[^A-Za-z0-9]+/', '_', $clean));
+        $envVal = getenv($envKey);
+        if (is_string($envVal) && trim($envVal) !== '') {
+            return trim($envVal);
+        }
+
+        return null;
     }
 
     /**

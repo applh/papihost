@@ -350,6 +350,116 @@ final class PublicPageCache
     }
 
     /**
+     * Deletes all cached files for `$host` whose normalized URI matches `$prefix`
+     * (for example `/blog/` purges `/blog/index.html` and every nested page under `/blog/`).
+     * Never follows symbolic links or touches sibling domains.
+     *
+     * @return int Number of deleted cached files.
+     * @throws CacheSecurityException On unsafe host/prefix or symlink confinement violation.
+     */
+    public function purgePrefix(string $host, string $prefix): int
+    {
+        $safeHost = SafePath::sanitizeHost($host);
+        $trimmedPrefix = trim($prefix);
+        if ($trimmedPrefix === '' || $trimmedPrefix === '/') {
+            return $this->purgeDomain($safeHost);
+        }
+
+        if (str_contains($trimmedPrefix, '..') || preg_match('/[\x00-\x1F\x7F\\\\]/', $trimmedPrefix) === 1) {
+            throw new CacheSecurityException('Public cache prefix contains unsafe characters or traversal sequences.');
+        }
+
+        $cleanPrefix = '/' . trim($trimmedPrefix, '/');
+        // Validate prefix segments via SafePath::normalizePublicUri
+        SafePath::normalizePublicUri($cleanPrefix . '/index.html');
+
+        clearstatcache(true, $this->publicCacheDir);
+        if (is_link($this->publicCacheDir)) {
+            throw new CacheSecurityException('Public cache base directory must not be a symbolic link.');
+        }
+
+        $realBase = realpath($this->publicCacheDir);
+        if ($realBase === false || !is_dir($realBase)) {
+            return 0;
+        }
+
+        $realHostDir = rtrim($realBase, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $safeHost;
+        clearstatcache(true, $realHostDir);
+        if (!file_exists($realHostDir) || is_link($realHostDir) || !is_dir($realHostDir)) {
+            return 0;
+        }
+
+        $deleted = 0;
+        // 1. Direct file match (e.g. /blog -> /blog.html or /blog)
+        try {
+            if ($this->purgePath($safeHost, $cleanPrefix)) {
+                $deleted++;
+            }
+        } catch (CacheSecurityException) {
+            // Ignore non-file prefix leaf
+        }
+
+        // 2. Directory subtree match under host cache dir
+        $relSegments = explode('/', ltrim($cleanPrefix, '/'));
+        $prefixDir = $realHostDir . DIRECTORY_SEPARATOR . implode(DIRECTORY_SEPARATOR, $relSegments);
+        clearstatcache(true, $prefixDir);
+
+        if (is_link($prefixDir)) {
+            throw new CacheSecurityException('Refusing to purge symbolic link inside public cache.');
+        }
+
+        if (is_dir($prefixDir)) {
+            $realPrefixDir = realpath($prefixDir);
+            if ($realPrefixDir === false || !str_starts_with($realPrefixDir, $realHostDir . DIRECTORY_SEPARATOR)) {
+                throw new CacheSecurityException('Public cache prefix target escapes host directory.');
+            }
+            $deleted += $this->deleteSubtreeConfined($realPrefixDir, $realHostDir);
+            $this->pruneEmptyDirectories(dirname($realPrefixDir), $realHostDir);
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * Recursively deletes all regular files and directories inside `$dir` while strictly
+     * refusing symlinks and verifying every path stays within `$realHostDir`.
+     */
+    private function deleteSubtreeConfined(string $dir, string $realHostDir): int
+    {
+        $deleted = 0;
+        $entries = @scandir($dir);
+        if (!is_array($entries)) {
+            return 0;
+        }
+
+        foreach ($entries as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $child = $dir . DIRECTORY_SEPARATOR . $entry;
+            clearstatcache(true, $child);
+            if (is_link($child)) {
+                throw new CacheSecurityException('Refusing to follow symbolic link inside public cache.');
+            }
+            $realChild = realpath($child);
+            if ($realChild === false || !str_starts_with($realChild, $realHostDir . DIRECTORY_SEPARATOR)) {
+                throw new CacheSecurityException('Public cache subtree entry escapes host directory.');
+            }
+            if (is_dir($realChild)) {
+                $deleted += $this->deleteSubtreeConfined($realChild, $realHostDir);
+                @rmdir($realChild);
+            } elseif (is_file($realChild)) {
+                if (@unlink($realChild)) {
+                    $deleted++;
+                }
+            }
+        }
+
+        @rmdir($dir);
+        return $deleted;
+    }
+
+    /**
      * Recursively purges every cached file and subdirectory for `$host` without following
      * symbolic links and without touching sibling domains or `public/cache/public/.htaccess`.
      *

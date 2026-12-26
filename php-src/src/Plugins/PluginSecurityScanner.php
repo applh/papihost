@@ -232,7 +232,7 @@ final class PluginSecurityScanner
                 continue;
             }
             foreach (self::CRITICAL_FUNCTIONS as $fn => $msg) {
-                if (preg_match('/\b' . preg_quote($fn, '/') . '\s*\(/i', $lineText) === 1) {
+                if (preg_match('/(?<!->|::)\b' . preg_quote($fn, '/') . '\s*\(/i', $lineText) === 1) {
                     $findings[] = [
                         'severity' => 'critical',
                         'file' => $file,

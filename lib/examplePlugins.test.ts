@@ -8,8 +8,8 @@ import {
 } from './examplePlugins';
 import { scanPhpPluginFiles, validatePluginManifest } from './pluginManifest';
 
-test('all 4 built-in example plugins pass manifest v1.0 validation and PHP security scan with zero blocked findings', () => {
-  assert.equal(EXAMPLE_PLUGINS.length, 4);
+test('all 15 built-in example plugins pass manifest v1.0 validation and PHP security scan with zero blocked findings', () => {
+  assert.equal(EXAMPLE_PLUGINS.length, 15);
 
   const slugs = EXAMPLE_PLUGINS.map((p) => p.slug);
   assert.deepEqual(slugs, [
@@ -17,6 +17,17 @@ test('all 4 built-in example plugins pass manifest v1.0 validation and PHP secur
     'maintenance-banner',
     'seo-redirects',
     'webhook-audit',
+    'privacy-analytics',
+    'consent-compliance',
+    'i18n-locale-router',
+    'sitemap-seo-suite',
+    'site-search-index',
+    'content-collections-cms',
+    'webapp-auth-gate',
+    'commerce-checkout-bridge',
+    'cache-warmer-edge',
+    'community-comments-feedback',
+    'forms-attachments-captcha',
   ]);
 
   for (const example of EXAMPLE_PLUGINS) {
@@ -34,6 +45,11 @@ test('all 4 built-in example plugins pass manifest v1.0 validation and PHP secur
       `Example plugin "${example.slug}" triggered blocked PHP scan finding: ${JSON.stringify(scan.findings)}`
     );
     assert.equal(scan.ok, true);
+    assert.equal(
+      scan.risk_level,
+      'clean',
+      `Example plugin "${example.slug}" has unexpected scan findings: ${JSON.stringify(scan.findings)}`
+    );
     assert.ok(scan.files_scanned >= 1);
     assert.ok(example.files['plugin.json'], `${example.slug} missing plugin.json`);
     assert.ok(example.files['plugin.php'], `${example.slug} missing plugin.php`);

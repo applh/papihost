@@ -2043,6 +2043,15 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
                   <option value="frontend">Frontend</option>
                   <option value="seo">SEO</option>
                   <option value="observability">Observability</option>
+                  <option value="analytics">Analytics</option>
+                  <option value="compliance">Compliance</option>
+                  <option value="i18n">i18n / Locales</option>
+                  <option value="search">Search</option>
+                  <option value="cms">CMS &amp; Collections</option>
+                  <option value="auth">Auth &amp; Members</option>
+                  <option value="commerce">Commerce</option>
+                  <option value="performance">Performance &amp; Cache</option>
+                  <option value="community">Community</option>
                 </select>
               </div>
 

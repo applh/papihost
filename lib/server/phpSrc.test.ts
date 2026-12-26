@@ -103,10 +103,10 @@ test('public/index.php is minimal and FrontController + LandingPage handle all r
   assert.equal(frontController.content.includes('/api.php'), false);
   assert.equal(frontController.content.includes('/mcp.php'), false);
   assert.ok(
-    frontController.content.includes('(new SeoControl($config))->sendRobotsTxt($domainCfg, $reqHost);')
+    frontController.content.includes('(new SeoControl($config))->sendRobotsTxt($domainCfg, $reqHost, $seoRuntime);')
   );
   assert.ok(
-    frontController.content.includes('(new SeoControl($config))->sendSitemapXml($domainCfg, $reqHost);')
+    frontController.content.includes('(new SeoControl($config))->sendSitemapXml($domainCfg, $reqHost, $seoRuntime);')
   );
   assert.ok(frontController.content.includes('(new LandingPage())->render();'));
 

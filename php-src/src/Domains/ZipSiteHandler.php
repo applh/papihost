@@ -165,6 +165,28 @@ final class ZipSiteHandler implements FrontSiteHandlerInterface
             );
 
             if ($resolved === null) {
+                $notFoundEntry = $zipDocroot === '' ? '404.html' : $zipDocroot . '/404.html';
+                $notFoundIdx = $zip->locateName($notFoundEntry);
+                if ($notFoundIdx !== false) {
+                    $notFoundBody = $zip->getFromIndex($notFoundIdx);
+                    if (is_string($notFoundBody) && strlen($notFoundBody) <= 524288) {
+                        return [
+                            'status' => 404,
+                            'headers' => [
+                                'Content-Type' => 'text/html; charset=utf-8',
+                                'Cache-Control' => 'no-store, max-age=0',
+                                'X-Content-Type-Options' => 'nosniff',
+                                'X-PapiHost-Custom-404' => 'zip',
+                            ],
+                            'sendBody' => $method !== 'HEAD',
+                            'file_path' => '',
+                            'body' => $notFoundBody,
+                            'cache_uri' => $normalizedUri,
+                            'cached_path' => null,
+                            'zip_stream' => null,
+                        ];
+                    }
+                }
                 return $this->plainResponse(404, "404 Not Found\n", $method);
             }
 

@@ -99,12 +99,18 @@ final class FrontController
 
         if ($route['type'] === 'robots') {
             [$reqHost, $domainCfg] = $this->resolveActiveDomainContext($config, $srv);
-            (new SeoControl($config))->sendRobotsTxt($domainCfg, $reqHost);
+            $seoRuntime = ($config !== null && ($config['plugins']['enabled'] ?? true) !== false)
+                ? (new PluginManager($config))->runtime()
+                : null;
+            (new SeoControl($config))->sendRobotsTxt($domainCfg, $reqHost, $seoRuntime);
         }
 
         if ($route['type'] === 'sitemap') {
             [$reqHost, $domainCfg] = $this->resolveActiveDomainContext($config, $srv);
-            (new SeoControl($config))->sendSitemapXml($domainCfg, $reqHost);
+            $seoRuntime = ($config !== null && ($config['plugins']['enabled'] ?? true) !== false)
+                ? (new PluginManager($config))->runtime()
+                : null;
+            (new SeoControl($config))->sendSitemapXml($domainCfg, $reqHost, $seoRuntime);
         }
 
         // 2. Stage-1 private workspace delivery: /workspace/{member_id}/files/{entry_path}
@@ -481,7 +487,15 @@ final class FrontController
 
         // Domain Forms public runtime routes (/_forms/runtime.js, /_forms/token, /_forms/<id>.json, POST /_forms/<id>/submit)
         if (str_starts_with($rawUriPath, '/_forms/')) {
-            $formsHandler = new FormRuntimeHandler($config);
+            $formsPluginRuntime = null;
+            if (($config['plugins']['enabled'] ?? true) !== false) {
+                try {
+                    $formsPluginRuntime = (new PluginManager($config))->runtime();
+                } catch (\Throwable) {
+                    $formsPluginRuntime = null;
+                }
+            }
+            $formsHandler = new FormRuntimeHandler($config, null, null, null, null, $formsPluginRuntime);
             $formPlan = $formsHandler->prepareResponse(
                 $domainConfig,
                 $requestHost,
@@ -566,6 +580,17 @@ final class FrontController
         if ($mode === 'zip_site') {
             $handler = new ZipSiteHandler($config, $cacheConfig);
             $plan = $handler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv);
+            if ($plan['status'] === 404 && $pluginRuntime !== null) {
+                $notFoundOverride = $pluginRuntime->runFrontSiteNotFound($pluginRequestCtx);
+                if ($notFoundOverride !== null) {
+                    $plan['status'] = $notFoundOverride['status'];
+                    $plan['headers'] = $notFoundOverride['headers'];
+                    $plan['body'] = $notFoundOverride['body'];
+                    $plan['sendBody'] = $pluginRequestCtx['method'] !== 'HEAD' && $notFoundOverride['body'] !== '';
+                    $plan['file_path'] = '';
+                    $plan['zip_stream'] = null;
+                }
+            }
             $prepared = [
                 'status' => $plan['status'],
                 'headers' => $plan['headers'],
@@ -582,6 +607,21 @@ final class FrontController
         $staticHandler = new StaticSiteHandler($config, $cacheConfig);
         $prepared = $staticHandler->prepareResponse($domainConfig, $requestHost, $rawUriPath, $srv);
         if ($prepared === null) {
+            if ($pluginRuntime !== null) {
+                $notFoundOverride = $pluginRuntime->runFrontSiteNotFound($pluginRequestCtx);
+                if ($notFoundOverride !== null) {
+                    $nfPlan = [
+                        'status' => $notFoundOverride['status'],
+                        'headers' => $notFoundOverride['headers'],
+                        'sendBody' => $pluginRequestCtx['method'] !== 'HEAD' && $notFoundOverride['body'] !== '',
+                        'file_path' => '',
+                        'body' => $notFoundOverride['body'],
+                        'cache_uri' => $rawUriPath,
+                        'cached_path' => null,
+                    ];
+                    return $this->applyFrontSitePluginFilters($nfPlan, $pluginRuntime, $pluginRequestCtx);
+                }
+            }
             return null;
         }
         return $this->applyFrontSitePluginFilters($prepared, $pluginRuntime, $pluginRequestCtx);

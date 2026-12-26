@@ -156,7 +156,7 @@ final class PluginRuntime
             throw new \RuntimeException(sprintf("Plugin '%s' entry file '%s' could not be resolved safely.", $slug, $entryRel));
         }
 
-        $ctx = new PluginContext($slug, $version, $manifest, $settings, $this->store);
+        $ctx = new PluginContext($slug, $version, $manifest, $settings, $this->store, null, $this->config);
         $bootstrap = (static function (string $file) {
             return require $file;
         })($entryPath);
@@ -285,6 +285,211 @@ final class PluginRuntime
         }
 
         return $current;
+    }
+
+    /**
+     * Dispatches `front_site.not_found` hooks when a front-site request misses.
+     * If any plugin returns a response array (`status`, `headers`, `body`), returns it.
+     *
+     * @param array<string, mixed> $request
+     * @return ?array{status: int, headers: array<string, string>, body: string}
+     */
+    public function runFrontSiteNotFound(array $request): ?array
+    {
+        $this->bootEnabled();
+
+        foreach ($this->contexts as $slug => $ctx) {
+            $callbacks = $ctx->getRegisteredHooks()['front_site.not_found'] ?? [];
+            if ($callbacks === []) {
+                continue;
+            }
+            $scopedCtx = $this->resolveContextForRequest($slug, $request);
+            if ($scopedCtx === null) {
+                continue;
+            }
+            foreach ($callbacks as $cb) {
+                try {
+                    $result = $cb($request, $scopedCtx);
+                    if (is_array($result) && isset($result['status'])) {
+                        $headers = is_array($result['headers'] ?? null) ? $result['headers'] : [];
+                        return [
+                            'status' => (int) $result['status'],
+                            'headers' => $headers,
+                            'body' => (string) ($result['body'] ?? ''),
+                        ];
+                    }
+                } catch (\Throwable $e) {
+                    $this->store->recordRuntimeError($slug, 'Hook front_site.not_found: ' . $e->getMessage());
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Pipes sitemap URL entries through active `seo.sitemap_urls` hooks.
+     *
+     * @param array<int, array<string, mixed>> $urls
+     * @param array<string, mixed> $context
+     * @return array<int, array<string, mixed>>
+     */
+    public function runSeoSitemapUrls(array $urls, array $context): array
+    {
+        $this->bootEnabled();
+        $current = $urls;
+
+        foreach ($this->contexts as $slug => $ctx) {
+            $callbacks = $ctx->getRegisteredHooks()['seo.sitemap_urls'] ?? [];
+            if ($callbacks === []) {
+                continue;
+            }
+            $scopedCtx = $this->resolveContextForRequest($slug, $context);
+            if ($scopedCtx === null) {
+                continue;
+            }
+            foreach ($callbacks as $cb) {
+                try {
+                    $next = $cb($current, $context, $scopedCtx);
+                    if (is_array($next)) {
+                        $current = array_values($next);
+                    }
+                } catch (\Throwable $e) {
+                    $this->store->recordRuntimeError($slug, 'Hook seo.sitemap_urls: ' . $e->getMessage());
+                }
+            }
+        }
+
+        return $current;
+    }
+
+    /**
+     * Pipes robots.txt output through active `seo.robots_txt` hooks.
+     *
+     * @param array<string, mixed> $context
+     */
+    public function runSeoRobotsTxt(string $robotsTxt, array $context): string
+    {
+        $this->bootEnabled();
+        $current = $robotsTxt;
+
+        foreach ($this->contexts as $slug => $ctx) {
+            $callbacks = $ctx->getRegisteredHooks()['seo.robots_txt'] ?? [];
+            if ($callbacks === []) {
+                continue;
+            }
+            $scopedCtx = $this->resolveContextForRequest($slug, $context);
+            if ($scopedCtx === null) {
+                continue;
+            }
+            foreach ($callbacks as $cb) {
+                try {
+                    $next = $cb($current, $context, $scopedCtx);
+                    if (is_string($next)) {
+                        $current = $next;
+                    }
+                } catch (\Throwable $e) {
+                    $this->store->recordRuntimeError($slug, 'Hook seo.robots_txt: ' . $e->getMessage());
+                }
+            }
+        }
+
+        return $current;
+    }
+
+    /**
+     * Dispatches `cron.tick` hooks across active plugins with fault isolation.
+     *
+     * @param array<string, mixed> $context
+     * @return array<string, mixed>
+     */
+    public function runCronTick(array $context = []): array
+    {
+        $this->bootEnabled();
+        $tickContext = array_merge([
+            'timestamp' => time(),
+            'iso_time' => gmdate('c'),
+        ], $context);
+
+        $results = [];
+        foreach ($this->contexts as $slug => $ctx) {
+            $callbacks = $ctx->getRegisteredHooks()['cron.tick'] ?? [];
+            if ($callbacks === []) {
+                continue;
+            }
+            $pluginOutputs = [];
+            foreach ($callbacks as $cb) {
+                try {
+                    $pluginOutputs[] = $cb($tickContext, $ctx);
+                } catch (\Throwable $e) {
+                    $this->store->recordRuntimeError($slug, 'Hook cron.tick: ' . $e->getMessage());
+                    $pluginOutputs[] = ['ok' => false, 'error' => $e->getMessage()];
+                }
+            }
+            $results[$slug] = $pluginOutputs;
+        }
+
+        return [
+            'tick_at' => $tickContext['iso_time'],
+            'plugins_executed' => count($results),
+            'results' => $results,
+        ];
+    }
+
+    /**
+     * Dispatches `form.before_submit` veto/enrichment hooks before form persistence.
+     *
+     * @param array<string, mixed> $payload
+     * @param array<string, mixed> $meta
+     * @return array{reject: bool, status: int, message: string, payload: array<string, mixed>}
+     */
+    public function runFormBeforeSubmit(string $host, string $formId, array $payload, array $meta = []): array
+    {
+        $this->bootEnabled();
+        $currentPayload = $payload;
+        $requestCtx = [
+            'host' => $host,
+            'form_id' => $formId,
+            'meta' => $meta,
+        ];
+
+        foreach ($this->contexts as $slug => $ctx) {
+            $callbacks = $ctx->getRegisteredHooks()['form.before_submit'] ?? [];
+            if ($callbacks === []) {
+                continue;
+            }
+            $scopedCtx = $this->resolveContextForRequest($slug, $requestCtx);
+            if ($scopedCtx === null) {
+                continue;
+            }
+            foreach ($callbacks as $cb) {
+                try {
+                    $res = $cb($currentPayload, $requestCtx, $scopedCtx);
+                    if (is_array($res)) {
+                        if (!empty($res['reject'])) {
+                            return [
+                                'reject' => true,
+                                'status' => max(400, min(499, (int) ($res['status'] ?? 422))),
+                                'message' => trim((string) ($res['message'] ?? 'Submission rejected by plugin validation.')),
+                                'payload' => $currentPayload,
+                            ];
+                        }
+                        if (isset($res['payload']) && is_array($res['payload'])) {
+                            $currentPayload = $res['payload'];
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    $this->store->recordRuntimeError($slug, 'Hook form.before_submit: ' . $e->getMessage());
+                }
+            }
+        }
+
+        return [
+            'reject' => false,
+            'status' => 200,
+            'message' => '',
+            'payload' => $currentPayload,
+        ];
     }
 
     /**
