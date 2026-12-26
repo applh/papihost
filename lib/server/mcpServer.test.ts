@@ -178,8 +178,11 @@ test('admin scope lists all 82 MCP tools (including 25 domain/form + 21 plugin t
   assert.ok(examplesResource && !examplesResource.error);
   const exContents = (examplesResource.result as { contents: Array<{ text: string }> }).contents;
   const exParsed = JSON.parse(exContents[0].text) as { examples: Array<{ slug: string }> };
-  assert.equal(exParsed.examples.length, 16);
+  assert.equal(exParsed.examples.length, 19);
   assert.ok(exParsed.examples.some((e) => e.slug === 'site-app-starter'));
+  assert.ok(exParsed.examples.some((e) => e.slug === 'status-portal-site'));
+  assert.ok(exParsed.examples.some((e) => e.slug === 'docs-kb-site'));
+  assert.ok(exParsed.examples.some((e) => e.slug === 'client-portal-site'));
 });
 
 test('member scope restricts tools, resources, and prompts strictly to member workspace (blocks all 25 domain/form tools)', async () => {
@@ -950,6 +953,6 @@ test('admin scope routes plugin tools to exact PHP plugins.* actions and manage-
   assert.equal(regContents.length, 1);
   const regJson = JSON.parse(regContents[0].text) as { schema: string; plugins: unknown[] };
   assert.equal(regJson.schema, 'papihost.plugin_registry/v1');
-  assert.equal(regJson.plugins.length, 16);
+  assert.equal(regJson.plugins.length, 19);
 });
 

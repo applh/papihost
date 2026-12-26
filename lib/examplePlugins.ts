@@ -16,6 +16,9 @@ import { cacheWarmerEdgePlugin } from './plugins/cacheWarmerEdgePlugin';
 import { communityCommentsPlugin } from './plugins/communityCommentsPlugin';
 import { formsAttachmentsCaptchaPlugin } from './plugins/formsAttachmentsCaptchaPlugin';
 import { siteAppStarterPlugin } from './plugins/siteAppStarterPlugin';
+import { statusPortalSitePlugin } from './plugins/statusPortalSitePlugin';
+import { docsKbSitePlugin } from './plugins/docsKbSitePlugin';
+import { clientPortalSitePlugin } from './plugins/clientPortalSitePlugin';
 
 export type { ExamplePluginCategory, ExamplePluginDefinition };
 
@@ -659,8 +662,11 @@ export const EXAMPLE_PLUGINS: ExamplePluginDefinition[] = [
   // Sprint 5 — Engagement & Hardened Forms
   communityCommentsPlugin,
   formsAttachmentsCaptchaPlugin,
-  // Site App (plugin_site) Reference Starter
+  // Site Apps (plugin_site) Showcase Suite
   siteAppStarterPlugin,
+  statusPortalSitePlugin,
+  docsKbSitePlugin,
+  clientPortalSitePlugin,
 ];
 
 export function getExamplePluginById(id: string): ExamplePluginDefinition | undefined {

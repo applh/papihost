@@ -21,19 +21,22 @@ PapiHost includes a native, zero-dependency **ZIP-based PHP plugin system** engi
 
 ---
 
-## Quickstart: Testing with the Built-In Example Plugins (16 Total)
+## Quickstart: Testing with the Built-In Example Plugins (19 Total — 4 Site Apps + 15 Host/Domain Plugins)
 
-PapiHost ships with 16 real, schema-validated, security-clean PHP 8.1+ example plugins downloadable directly from the Admin Console (`Plugins -> Example Plugins`) or via HTTP API — including the flagship **Site App Starter** (`site-app-starter`):
+PapiHost ships with 19 real, schema-validated, security-clean PHP 8.1+ example plugins downloadable directly from the Admin Console (**Plugins -> Example Plugins** and **Plugins -> Ecosystem Stacks**) or via HTTP API — including **4 full-stack Site Apps (`plugin_site`, Manifest v1.1)**:
 
 | Plugin Slug | Capabilities | What It Demonstrates | Download Endpoint |
 | --- | --- | --- | --- |
-| `site-app-starter` *(Site App v1.1)* | `site_app`, `http_routes`, `hooks`, `storage`, `storage_sqlite`, `mcp_tools` | Complete domain Site App ZIP (`site/` static UI + `/api/notes` per-domain SQLite CRUD + `/note/<id>` dynamic SSR fallback + `plugin.upgraded` schema hook + `plugin_site_app_starter_summary` MCP tool). | `GET /api/plugins/examples/site-app-starter/zip` |
+| `site-app-starter` *(Site App v1.1)* | `site_app`, `http_routes`, `hooks`, `storage`, `storage_sqlite`, `mcp_tools` | Reference domain Site App ZIP (`site/` static UI + `/api/items` per-domain SQLite CRUD + `/note/<id>` dynamic SSR fallback + `plugin.upgraded` schema hook + read/write MCP tools). | `GET /api/plugins/examples/site-app-starter/zip` |
+| `status-portal-site` *(Site App v1.1)* | `site_app`, `http_routes`, `hooks`, `storage`, `storage_sqlite`, `mcp_tools` | Public uptime & incident portal combining `/api/status` SQLite API, `/incident/<id>` SSR, `seo.sitemap_urls` publishing, `site/.papihost/forms/subscribe.json` -> Core `/_forms/subscribe` -> `form.submitted` sync, and graceful `safe_mode_static_fallback: true`. | `GET /api/plugins/examples/status-portal-site/zip` |
+| `docs-kb-site` *(Site App v1.1)* | `site_app`, `http_routes`, `hooks`, `storage`, `storage_sqlite`, `mcp_tools` | Multi-brand Docs & KB Site App showcasing opt-in `cache_html: true` on static docs, `/api/search` & `/api/feedback` votes, `/docs/<slug>` SSR, 1-to-many domain version pinning, and `doc-request` Core Form bridge. | `GET /api/plugins/examples/docs-kb-site/zip` |
+| `client-portal-site` *(Site App v1.1)* | `site_app`, `http_routes`, `hooks`, `storage`, `storage_sqlite`, `mcp_tools` | Authenticated SPA Client Portal demonstrating a custom `mount_prefix: "/app-api"`, `spa_fallback: true`, strict Safe Mode 503 fail-closed protection, and Core `/_forms/project-brief` -> SQLite sync. | `GET /api/plugins/examples/client-portal-site/zip` |
 | `security-headers` | `http_headers`, `hooks`, `mcp_tools` | Adds hardened HSTS, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, and optional CSP via `http.response_headers`, plus read-only MCP tool `plugin_security_headers_preview`. | `GET /api/plugins/examples/security-headers/zip` |
 | `maintenance-banner` | `front_site_inject`, `hooks`, `mcp_tools` | Injects an XSS-escaped announcement bar via `front_site.html_filter` and exposes read-only MCP tool `plugin_maintenance_banner_status`. | `GET /api/plugins/examples/maintenance-banner/zip` |
 | `seo-redirects` | `http_routes`, `hooks`, `storage`, `mcp_tools` | Evaluates 301/302 redirect rules in `front_site.before_render`, persists rules in isolated KV storage, serves `GET /_plugins/seo-redirects/rules` (admin-protected), and registers MCP tools `plugin_seo_redirects_list` & `plugin_seo_redirects_upsert`. | `GET /api/plugins/examples/seo-redirects/zip` |
 | `webhook-audit` | `http_routes`, `hooks`, `storage`, `mcp_tools` | Captures lifecycle/domain/form events into isolated KV storage, exposes admin-protected `GET /_plugins/webhook-audit/recent`, and registers read-only MCP tool `plugin_webhook_audit_tail`. | `GET /api/plugins/examples/webhook-audit/zip` |
 
-*(Plus 11 scaling-suite plugins for analytics, consent, i18n, sitemaps, search, CMS collections, auth gate, commerce bridge, cache warmer, comments, and forms attachments.)*
+*(Plus 11 scaling-suite plugins for analytics, consent, i18n, sitemaps, search, CMS collections, auth gate, commerce bridge, cache warmer, comments, and forms attachments. See [`ECOSYSTEM_SHOWCASES.md`](./ECOSYSTEM_SHOWCASES.md) or `GET /api/ecosystems` for 5 complete combined blueprints.)*
 
 List all examples programmatically:
 
@@ -177,6 +180,7 @@ php php-src/tests/plugin_site_test.php
 
 ## Further Reading
 
+- [`ECOSYSTEM_SHOWCASES.md`](./ECOSYSTEM_SHOWCASES.md) — 5 complete Ecosystem Stack Blueprints combining Core Framework primitives, Companion Plugins, and Site Apps (`plugin_site` & `zip_site`).
 - [`SITE_APP_IMPLEMENTATION_PLAN.md`](./SITE_APP_IMPLEMENTATION_PLAN.md) — Approved Site App (`plugin_site`) architecture decisions, storage layout, request lifecycle, and implementation checklist.
 - [`ARCHITECTURE.md`](./ARCHITECTURE.md) — Storage layout, SQLite schema, hook/route/Site App/MCP execution flow, and security architecture.
 - [`PLUGIN_MANIFEST_V1.json`](./PLUGIN_MANIFEST_V1.json) — Formal JSON Schema for `plugin.json` (v1.0 & v1.1 Site App).

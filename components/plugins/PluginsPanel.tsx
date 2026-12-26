@@ -58,6 +58,8 @@ import type {
   PluginMcpToolInfo,
 } from '@/components/papihost/types';
 import { formatShortTime } from '@/components/papihost/types';
+import { ECOSYSTEM_SHOWCASES } from '@/lib/ecosystemShowcases';
+import EcosystemShowcasePanel from './EcosystemShowcasePanel';
 
 interface PluginsPanelProps {
   token: string;
@@ -65,7 +67,7 @@ interface PluginsPanelProps {
   onNavigate: (section: NavSection) => void;
 }
 
-type SubTab = 'installed' | 'install' | 'registry' | 'examples' | 'validator';
+type SubTab = 'installed' | 'install' | 'registry' | 'ecosystems' | 'examples' | 'validator';
 type InstallMode = 'upload' | 'url' | 'git';
 
 const STARTER_PHP_CODE = `<?php
@@ -230,6 +232,7 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
   // Example plugins state
   const [examples, setExamples] = useState<ExamplePluginItem[]>([]);
   const [examplesLoading, setExamplesLoading] = useState(true);
+  const [exampleTypeFilter, setExampleTypeFilter] = useState<'all' | 'site-app' | 'plugin'>('all');
   const [previewExampleId, setPreviewExampleId] = useState<string | null>(null);
   const [previewFileTab, setPreviewFileTab] = useState<string>('plugin.json');
   const [installingExampleId, setInstallingExampleId] = useState<string | null>(null);
@@ -984,6 +987,12 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
               icon: PackageSearch,
               count: registryFeed?.plugins.length ?? 0,
             },
+            {
+              id: 'ecosystems',
+              label: 'Ecosystem Stacks',
+              icon: Layers,
+              count: ECOSYSTEM_SHOWCASES.length,
+            },
             { id: 'examples', label: 'Example Plugins', icon: Archive, count: examples.length },
             { id: 'validator', label: 'Validator & Best Practices', icon: ShieldCheck },
           ] as Array<{ id: SubTab; label: string; icon: React.ComponentType<{ className?: string }>; count?: number }>
@@ -1020,6 +1029,14 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
               <div className="text-sm font-medium text-slate-900">No PHP host selected</div>
               <p className="text-xs text-slate-600 max-w-md mx-auto">
                 Connect a PHP shared host to install and manage plugins remotely, or switch to{' '}
+                <button
+                  type="button"
+                  onClick={() => setSubTab('ecosystems')}
+                  className="text-blue-600 hover:underline font-medium"
+                >
+                  Ecosystem Stacks
+                </button>
+                ,{' '}
                 <button
                   type="button"
                   onClick={() => setSubTab('examples')}
@@ -2368,10 +2385,70 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
         </div>
       )}
 
+      {/* TAB: ECOSYSTEM STACKS (FRAMEWORK + PLUGINS + SITE APPS) */}
+      {subTab === 'ecosystems' && (
+        <EcosystemShowcasePanel
+          examples={examples}
+          activeHost={activeHost}
+          installingExampleId={installingExampleId}
+          onInspectPlugin={(slug, initialFile) => {
+            const match = examples.find((item) => item.slug === slug || item.id === slug);
+            if (!match) return;
+            setExampleTypeFilter('all');
+            setPreviewExampleId(match.id);
+            setPreviewFileTab(
+              initialFile && match.files[initialFile] ? initialFile : 'plugin.json'
+            );
+            setSubTab('examples');
+          }}
+          onInstallPlugin={(example) => handleInstallExampleToHost(example)}
+        />
+      )}
+
       {/* TAB 4: EXAMPLE PLUGINS */}
       {subTab === 'examples' && (
         <div className="space-y-5">
-          {/* Source Preview Panel positioned ABOVE the 4-card grid for immediate visibility */}
+          {/* Quick filter bar to isolate downloadable Site Apps vs Host Plugins */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `All Examples (${examples.length})` },
+                  {
+                    id: 'site-app',
+                    label: `Site Apps v1.1 (${examples.filter((e) => Boolean(e.manifest?.site)).length})`,
+                  },
+                  {
+                    id: 'plugin',
+                    label: `Host & Domain Plugins (${examples.filter((e) => !e.manifest?.site).length})`,
+                  },
+                ] as Array<{ id: 'all' | 'site-app' | 'plugin'; label: string }>
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setExampleTypeFilter(f.id)}
+                  className={`h-8 px-3 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
+                    exampleTypeFilter === f.id
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSubTab('ecosystems')}
+              className="text-xs font-medium text-blue-600 hover:underline inline-flex items-center gap-1"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              View Combined Ecosystem Stacks ({ECOSYSTEM_SHOWCASES.length})
+            </button>
+          </div>
+
+          {/* Source Preview Panel positioned ABOVE the card grid for immediate visibility */}
           {previewExample && (
             <div className="bg-white border border-blue-200 rounded-xl p-5 space-y-3 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2442,7 +2519,13 @@ export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsP
             <div className="text-sm text-slate-500 py-8 text-center">Loading example plugins...</div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {examples.map((ex) => (
+              {examples
+                .filter((ex) => {
+                  if (exampleTypeFilter === 'site-app') return Boolean(ex.manifest?.site);
+                  if (exampleTypeFilter === 'plugin') return !ex.manifest?.site;
+                  return true;
+                })
+                .map((ex) => (
                 <div
                   key={ex.id}
                   className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4"

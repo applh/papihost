@@ -12,8 +12,8 @@ import {
   validateSiteAppArchiveFiles,
 } from './pluginManifest';
 
-test('all 16 built-in example plugins pass manifest validation and PHP security scan with zero blocked findings', () => {
-  assert.equal(EXAMPLE_PLUGINS.length, 16);
+test('all 19 built-in example plugins pass manifest validation and PHP security scan with zero blocked findings', () => {
+  assert.equal(EXAMPLE_PLUGINS.length, 19);
 
   const slugs = EXAMPLE_PLUGINS.map((p) => p.slug);
   assert.deepEqual(slugs, [
@@ -33,7 +33,13 @@ test('all 16 built-in example plugins pass manifest validation and PHP security 
     'community-comments-feedback',
     'forms-attachments-captcha',
     'site-app-starter',
+    'status-portal-site',
+    'docs-kb-site',
+    'client-portal-site',
   ]);
+
+  const siteApps = EXAMPLE_PLUGINS.filter((p) => Boolean(p.manifest.site));
+  assert.equal(siteApps.length, 4);
 
   for (const example of EXAMPLE_PLUGINS) {
     const manifestValidation = validatePluginManifest(example.manifest);
@@ -53,6 +59,15 @@ test('all 16 built-in example plugins pass manifest validation and PHP security 
         true,
         `Site App "${example.slug}" failed static/PHP separation: ${siteCheck.errors.join('; ')}`
       );
+      if (example.slug === 'status-portal-site') {
+        assert.deepEqual(siteCheck.detectedForms, ['subscribe']);
+      }
+      if (example.slug === 'docs-kb-site') {
+        assert.deepEqual(siteCheck.detectedForms, ['doc-request']);
+      }
+      if (example.slug === 'client-portal-site') {
+        assert.deepEqual(siteCheck.detectedForms, ['project-brief']);
+      }
     }
 
     const scan = scanPhpPluginFiles(example.files);
@@ -102,10 +117,20 @@ test('buildExamplePluginZip generates valid ZIP archives containing plugin.json,
     assert.equal(parsed.slug, example.slug);
     assert.equal(validatePluginManifest(parsed).ok, true);
 
-    if (example.slug === 'site-app-starter') {
-      assert.ok(await zip.file('site/index.html')?.async('string'));
-      assert.ok(await zip.file('site/assets/styles.css')?.async('string'));
-      assert.ok(await zip.file('site/assets/app.js')?.async('string'));
+    if (example.manifest.site) {
+      assert.ok(await zip.file('site/index.html')?.async('string'), `${example.slug} missing site/index.html`);
+      assert.ok(await zip.file('site/assets/styles.css')?.async('string'), `${example.slug} missing site/assets/styles.css`);
+      assert.ok(await zip.file('site/assets/app.js')?.async('string'), `${example.slug} missing site/assets/app.js`);
+    }
+    if (example.slug === 'status-portal-site') {
+      assert.ok(await zip.file('site/.papihost/forms/subscribe.json')?.async('string'));
+    }
+    if (example.slug === 'docs-kb-site') {
+      assert.ok(await zip.file('site/docs/getting-started.html')?.async('string'));
+      assert.ok(await zip.file('site/.papihost/forms/doc-request.json')?.async('string'));
+    }
+    if (example.slug === 'client-portal-site') {
+      assert.ok(await zip.file('site/.papihost/forms/project-brief.json')?.async('string'));
     }
   }
 
