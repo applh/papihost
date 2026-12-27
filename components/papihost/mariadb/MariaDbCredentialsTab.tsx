@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Check,
   Code2,
@@ -100,40 +100,37 @@ export default function MariaDbCredentialsTab({
   onOpenGuide,
   onNavigate,
 }: MariaDbCredentialsTabProps) {
-  const [formOpen, setFormOpen] = useState(false);
+  const [formOpen, setFormOpen] = useState(() => Boolean(templateDraft));
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [form, setForm] = useState<ProfileFormState>(() => createDefaultForm('ionos'));
+  const [form, setForm] = useState<ProfileFormState>(() => {
+    const base = createDefaultForm('ionos');
+    if (!templateDraft) return base;
+    return {
+      ...base,
+      alias: templateDraft.templateProfile.alias,
+      label: templateDraft.templateProfile.label,
+      database: templateDraft.templateProfile.database,
+      allowWrites: templateDraft.templateProfile.allowWrites,
+      notes: templateDraft.templateProfile.notes,
+    };
+  });
   const [showPassword, setShowPassword] = useState(false);
   const [formErrors, setFormErrors] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
-  const [banner, setBanner] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [banner, setBanner] = useState<{ kind: 'success' | 'error'; text: string } | null>(() =>
+    templateDraft
+      ? {
+          kind: 'success',
+          text: `Loaded "${templateDraft.title}" template. Enter your hosting MariaDB host, username, and password to save.`,
+        }
+      : null
+  );
 
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [showConfigSnippet, setShowConfigSnippet] = useState(false);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
-
-  // Pre-fill form whenever a Use Case template is selected from the Guide tab
-  useEffect(() => {
-    if (!templateDraft) return;
-    setEditingId(null);
-    setForm((prev) => ({
-      ...createDefaultForm(prev.presetId),
-      alias: templateDraft.templateProfile.alias,
-      label: templateDraft.templateProfile.label,
-      database: templateDraft.templateProfile.database,
-      allowWrites: templateDraft.templateProfile.allowWrites,
-      notes: templateDraft.templateProfile.notes,
-    }));
-    setFormErrors([]);
-    setFormOpen(true);
-    setBanner({
-      kind: 'success',
-      text: `Loaded "${templateDraft.title}" template. Enter your hosting MariaDB host, username, and password to save.`,
-    });
-    onClearTemplateDraft();
-  }, [templateDraft, onClearTemplateDraft]);
 
   const selectedPreset = useMemo(
     () =>
@@ -221,6 +218,7 @@ export default function MariaDbCredentialsTab({
     setEditingId(null);
     setFormErrors([]);
     setBanner(null);
+    if (templateDraft) onClearTemplateDraft();
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -277,6 +275,7 @@ export default function MariaDbCredentialsTab({
       }
 
       await onRefresh();
+      if (templateDraft) onClearTemplateDraft();
       setFormOpen(false);
       setEditingId(null);
       setBanner({

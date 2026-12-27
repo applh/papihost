@@ -86,15 +86,40 @@ export default function DatabaseLogsPanel({
   }, [token]);
 
   useEffect(() => {
-    void refreshMariaDb();
-  }, [refreshMariaDb]);
+    let cancelled = false;
+    const controller = new AbortController();
+    fetch('/api/mariadb', {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    })
+      .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+      .then(({ ok, data }) => {
+        if (cancelled) return;
+        if (!ok || !data.ok) {
+          setMariaDbError(data.error || 'Could not load MariaDB registry.');
+          return;
+        }
+        setMariaDbError(null);
+        setProfiles((data.databases as MariaDbPublicProfile[]) || []);
+        setGrants((data.grants as MariaDbAccessGrant[]) || []);
+      })
+      .catch(() => {
+        if (!cancelled) setMariaDbError('Network error while loading MariaDB registry.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMariaDb(false);
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [token]);
 
   // Non-blocking lookup of live sites & member workspaces when a PHP host is connected
   const activeHostId = activeHost?.id || '';
   useEffect(() => {
     if (!activeHostId) {
-      setKnownSites([]);
-      setKnownWorkspaces([]);
       return;
     }
     let cancelled = false;
@@ -377,6 +402,7 @@ export default function DatabaseLogsPanel({
 
       {subTab === 'mariadb' && (
         <MariaDbCredentialsTab
+          key={templateDraftForCreds ? `tpl:${templateDraftForCreds.id}` : 'creds'}
           profiles={profiles}
           grants={grants}
           loading={loadingMariaDb}
@@ -396,12 +422,13 @@ export default function DatabaseLogsPanel({
 
       {subTab === 'access' && (
         <MariaDbAccessTab
+          key={`access:${accessDbFilter}:${templateDraftForAccess?.id || ''}`}
           profiles={profiles}
           grants={grants}
           activeHost={activeHost}
           token={token}
-          knownSites={knownSites}
-          knownWorkspaces={knownWorkspaces}
+          knownSites={activeHostId ? knownSites : []}
+          knownWorkspaces={activeHostId ? knownWorkspaces : []}
           initialDatabaseFilter={accessDbFilter}
           templateDraft={templateDraftForAccess}
           onClearTemplateDraft={() => setTemplateDraftForAccess(null)}

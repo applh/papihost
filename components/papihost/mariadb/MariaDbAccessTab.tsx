@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Check,
   Copy,
@@ -54,11 +54,17 @@ export default function MariaDbAccessTab({
   const [databaseId, setDatabaseId] = useState<string>(
     initialDatabaseFilter || profiles[0]?.id || ''
   );
-  const [targetType, setTargetType] = useState<MariaDbTargetType>('site');
-  const [targetId, setTargetId] = useState('');
-  const [permission, setPermission] = useState<MariaDbPermissionMode>('read_only');
-  const [allowDdl, setAllowDdl] = useState(false);
-  const [tablePrefix, setTablePrefix] = useState('');
+  const [targetType, setTargetType] = useState<MariaDbTargetType>(
+    () => templateDraft?.templateGrant.targetType ?? 'site'
+  );
+  const [targetId, setTargetId] = useState(() => templateDraft?.templateGrant.targetId ?? '');
+  const [permission, setPermission] = useState<MariaDbPermissionMode>(
+    () => templateDraft?.templateGrant.permission ?? 'read_only'
+  );
+  const [allowDdl, setAllowDdl] = useState(() => Boolean(templateDraft?.templateGrant.allowDdl));
+  const [tablePrefix, setTablePrefix] = useState(
+    () => templateDraft?.templateGrant.tablePrefix ?? ''
+  );
   const [maxRows, setMaxRows] = useState('200');
   const [enabled, setEnabled] = useState(true);
   const [notes, setNotes] = useState('');
@@ -80,28 +86,8 @@ export default function MariaDbAccessTab({
   const [previewKey, setPreviewKey] = useState<string>('');
   const [copiedSnippet, setCopiedSnippet] = useState(false);
 
-  useEffect(() => {
-    if (initialDatabaseFilter) {
-      setDbFilter(initialDatabaseFilter);
-      setDatabaseId(initialDatabaseFilter);
-    }
-  }, [initialDatabaseFilter]);
-
-  useEffect(() => {
-    if (!databaseId && profiles.length > 0) {
-      setDatabaseId(profiles[0].id);
-    }
-  }, [databaseId, profiles]);
-
-  useEffect(() => {
-    if (!templateDraft) return;
-    setTargetType(templateDraft.templateGrant.targetType);
-    setTargetId(templateDraft.templateGrant.targetId);
-    setPermission(templateDraft.templateGrant.permission);
-    setAllowDdl(templateDraft.templateGrant.allowDdl);
-    setTablePrefix(templateDraft.templateGrant.tablePrefix);
-    onClearTemplateDraft();
-  }, [templateDraft, onClearTemplateDraft]);
+  const effectiveDatabaseId =
+    databaseId && profiles.some((p) => p.id === databaseId) ? databaseId : profiles[0]?.id || '';
 
   const profileMap = useMemo(() => {
     const map = new Map<string, MariaDbPublicProfile>();
@@ -181,9 +167,9 @@ $rows = $stmt->fetchAll();`;
     e.preventDefault();
     setBanner(null);
 
-    const selectedProfile = profileMap.get(databaseId);
+    const selectedProfile = profileMap.get(effectiveDatabaseId);
     const validation = validateMariaDbGrantInput({
-      databaseId,
+      databaseId: effectiveDatabaseId,
       databaseAlias: selectedProfile?.alias,
       targetType,
       targetId,
@@ -203,7 +189,7 @@ $rows = $stmt->fetchAll();`;
     setFormErrors([]);
     setSubmitting(true);
     try {
-      const res = await fetch(`/api/mariadb/${encodeURIComponent(databaseId)}/grants`, {
+      const res = await fetch(`/api/mariadb/${encodeURIComponent(effectiveDatabaseId)}/grants`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -219,6 +205,7 @@ $rows = $stmt->fetchAll();`;
         return;
       }
 
+      if (templateDraft) onClearTemplateDraft();
       await onRefresh();
       setTargetId('');
       setTablePrefix('');
@@ -228,7 +215,7 @@ $rows = $stmt->fetchAll();`;
         kind: 'success',
         text: `Granted ${validation.value.targetType} "${validation.value.targetId}" ${
           validation.value.permission === 'read_write' ? 'Read & Write' : 'Read-Only'
-        } access to "${selectedProfile?.alias || databaseId}".`,
+        } access to "${selectedProfile?.alias || effectiveDatabaseId}".`,
       });
     } catch {
       setFormErrors(['Network error while saving access grant.']);
@@ -466,7 +453,7 @@ $rows = $stmt->fetchAll();`;
               </label>
               <select
                 id="grant-database-select"
-                value={databaseId}
+                value={effectiveDatabaseId}
                 onChange={(e) => setDatabaseId(e.target.value)}
                 className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
               >
