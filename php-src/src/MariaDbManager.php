@@ -27,6 +27,8 @@ final class MariaDbManager
     private const TABLE_PREFIX_REGEX = '/^[a-zA-Z0-9_]{0,32}$/';
     private const SITE_REGEX = '/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i';
     private const WORKSPACE_REGEX = '/^[a-z0-9][a-z0-9_-]{1,63}$/i';
+    private const DEFAULT_GRANT_MAX_ROWS = 1000;
+    private const MAX_QUERY_ROWS_LIMIT = 50000;
 
     /** @var array<string, mixed> */
     private array $config;
@@ -385,7 +387,7 @@ final class MariaDbManager
             throw new \InvalidArgumentException('table_prefix may only contain letters, numbers, and underscores.');
         }
 
-        $maxRows = max(1, min(1000, (int) ($input['max_rows'] ?? 200)));
+        $maxRows = max(1, min(self::MAX_QUERY_ROWS_LIMIT, (int) ($input['max_rows'] ?? self::DEFAULT_GRANT_MAX_ROWS)));
         $enabled = array_key_exists('enabled', $input) ? (!empty($input['enabled']) ? 1 : 0) : 1;
         $notes = mb_substr(trim((string) ($input['notes'] ?? '')), 0, 300);
         $now = gmdate('c');
@@ -687,7 +689,7 @@ final class MariaDbManager
         $stmt = $pdo->prepare($withoutTrailing);
         $stmt->execute($params);
 
-        $boundedMax = max(1, min(500, $maxRows));
+        $boundedMax = max(1, min(self::MAX_QUERY_ROWS_LIMIT, $maxRows));
         if ($isRead || $stmt->columnCount() > 0) {
             $rows = [];
             $count = 0;
@@ -860,7 +862,7 @@ final class MariaDbManager
                 'permission' => (($item['permission'] ?? 'read_only') === 'read_write') ? 'read_write' : 'read_only',
                 'allow_ddl' => !empty($item['allow_ddl']),
                 'table_prefix' => (string) ($item['table_prefix'] ?? ''),
-                'max_rows' => max(1, min(1000, (int) ($item['max_rows'] ?? 200))),
+                'max_rows' => max(1, min(self::MAX_QUERY_ROWS_LIMIT, (int) ($item['max_rows'] ?? self::DEFAULT_GRANT_MAX_ROWS))),
                 'enabled' => !array_key_exists('enabled', $item) || !empty($item['enabled']),
                 'notes' => (string) ($item['notes'] ?? ''),
                 'source' => 'config',
@@ -964,7 +966,7 @@ final class MariaDbManager
                 permission TEXT NOT NULL DEFAULT "read_only",
                 allow_ddl INTEGER NOT NULL DEFAULT 0,
                 table_prefix TEXT NOT NULL DEFAULT "",
-                max_rows INTEGER NOT NULL DEFAULT 200,
+                max_rows INTEGER NOT NULL DEFAULT 1000,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 notes TEXT NOT NULL DEFAULT "",
                 created_at TEXT NOT NULL,

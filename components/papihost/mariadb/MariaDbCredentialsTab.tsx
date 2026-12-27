@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ClipboardPaste,
   Code2,
   Copy,
   Database,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Users,
   X,
@@ -23,6 +25,7 @@ import {
   evaluateMariaDbSecurityPosture,
   generateMariaDbConfigPhpSnippet,
   normalizeMariaDbAlias,
+  parseMariaDbCredentialsSnippet,
   validateMariaDbProfileInput,
   type HostingProviderPresetId,
   type MariaDbAccessGrant,
@@ -132,6 +135,15 @@ export default function MariaDbCredentialsTab({
   const [showConfigSnippet, setShowConfigSnippet] = useState(false);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
 
+  // Quick-paste hosting snippet state (client-side only, cleared on close/submit)
+  const [quickPasteOpen, setQuickPasteOpen] = useState(true);
+  const [quickPasteText, setQuickPasteText] = useState('');
+  const [quickPasteFeedback, setQuickPasteFeedback] = useState<{
+    kind: 'success' | 'warn' | 'error';
+    text: string;
+  } | null>(null);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+
   const selectedPreset = useMemo(
     () =>
       HOSTING_PROVIDER_PRESETS.find((p) => p.id === form.presetId) ?? HOSTING_PROVIDER_PRESETS[0],
@@ -181,6 +193,9 @@ export default function MariaDbCredentialsTab({
     setShowPassword(false);
     setFormErrors([]);
     setBanner(null);
+    setQuickPasteOpen(true);
+    setQuickPasteText('');
+    setQuickPasteFeedback(null);
     setFormOpen(true);
   }
 
@@ -210,6 +225,9 @@ export default function MariaDbCredentialsTab({
     setShowPassword(false);
     setFormErrors([]);
     setBanner(null);
+    setQuickPasteOpen(false);
+    setQuickPasteText('');
+    setQuickPasteFeedback(null);
     setFormOpen(true);
   }
 
@@ -218,7 +236,78 @@ export default function MariaDbCredentialsTab({
     setEditingId(null);
     setFormErrors([]);
     setBanner(null);
+    setQuickPasteText('');
+    setQuickPasteFeedback(null);
     if (templateDraft) onClearTemplateDraft();
+  }
+
+  function applyQuickPasteSnippet(rawText: string) {
+    const parsed = parseMariaDbCredentialsSnippet(rawText);
+    if (parsed.matchedFields.length === 0) {
+      setQuickPasteFeedback({
+        kind: 'error',
+        text: 'No MariaDB credentials detected. Paste an IONOS PHP define(...) block, PHP variables, .env lines, or a mysql:// connection URL.',
+      });
+      return;
+    }
+
+    const detectedPreset = parsed.presetId
+      ? HOSTING_PROVIDER_PRESETS.find((p) => p.id === parsed.presetId)
+      : undefined;
+
+    setForm((prev) => {
+      const nextHost = parsed.host ?? prev.host;
+      const nextDatabase = parsed.database ?? prev.database;
+      const nextPresetId = detectedPreset?.id ?? prev.presetId;
+      const nextProvider = detectedPreset?.label ?? prev.provider;
+      const isLoopback =
+        nextHost.toLowerCase() === 'localhost' || nextHost === '127.0.0.1' || Boolean(parsed.socket);
+      const nextTlsMode = detectedPreset
+        ? detectedPreset.tlsRecommendation
+        : isLoopback
+          ? 'disabled'
+          : prev.tlsMode;
+
+      const suggestedAlias =
+        !prev.alias.trim() && nextDatabase ? normalizeMariaDbAlias(nextDatabase) : prev.alias;
+      const suggestedLabel =
+        !prev.label.trim() && nextDatabase
+          ? `${detectedPreset ? detectedPreset.label.split(' ')[0] : 'MariaDB'} (${nextDatabase})`
+          : prev.label;
+
+      return {
+        ...prev,
+        presetId: nextPresetId,
+        provider: nextProvider,
+        alias: suggestedAlias,
+        label: suggestedLabel,
+        host: nextHost,
+        port: parsed.port !== undefined ? String(parsed.port) : prev.port,
+        socket: parsed.socket ?? prev.socket,
+        database: nextDatabase,
+        username: parsed.username ?? prev.username,
+        password: parsed.password ?? prev.password,
+        charset: parsed.charset ?? prev.charset,
+        tlsMode: nextTlsMode,
+      };
+    });
+
+    setFormErrors([]);
+    const providerNote = detectedPreset ? ` · detected ${detectedPreset.label}` : '';
+    if (parsed.passwordPlaceholderDetected) {
+      setQuickPasteFeedback({
+        kind: 'warn',
+        text: `Filled ${parsed.matchedFields.join(', ')}${providerNote}. Password placeholder skipped — enter your real MariaDB password below.`,
+      });
+      setTimeout(() => {
+        passwordInputRef.current?.focus();
+      }, 40);
+    } else {
+      setQuickPasteFeedback({
+        kind: 'success',
+        text: `Filled ${parsed.matchedFields.join(', ')}${providerNote}. Review alias & label, then save.`,
+      });
+    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -278,6 +367,8 @@ export default function MariaDbCredentialsTab({
       if (templateDraft) onClearTemplateDraft();
       setFormOpen(false);
       setEditingId(null);
+      setQuickPasteText('');
+      setQuickPasteFeedback(null);
       setBanner({
         kind: 'success',
         text: editingId
@@ -543,6 +634,99 @@ export default function MariaDbCredentialsTab({
               </div>
             )}
 
+            {/* Quick Paste Hosting Snippet Importer (IONOS PHP define / .env / DSN) */}
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ClipboardPaste className="w-4 h-4 text-blue-600 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900">
+                      Quick Fill: Paste IONOS / Hosting PHP Block
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Paste a PHP <span className="font-mono">define(&apos;DB_NAME&apos;, ...)</span>{' '}
+                      block, PHP variables, <span className="font-mono">.env</span> lines, or{' '}
+                      <span className="font-mono">mysql://</span> URL to auto-fill fields instantly.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setQuickPasteOpen((v) => !v)}
+                  className="h-7 px-2.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-[11px] font-medium rounded-md whitespace-nowrap shrink-0"
+                >
+                  {quickPasteOpen ? 'Hide Importer' : 'Paste Code Block'}
+                </button>
+              </div>
+
+              {quickPasteOpen && (
+                <div className="space-y-2.5">
+                  <textarea
+                    id="mariadb-quick-paste"
+                    rows={4}
+                    spellCheck={false}
+                    value={quickPasteText}
+                    onChange={(e) => {
+                      setQuickPasteText(e.target.value);
+                      if (quickPasteFeedback) setQuickPasteFeedback(null);
+                    }}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData?.getData('text');
+                      if (pasted && pasted.trim().length > 10) {
+                        setTimeout(() => applyQuickPasteSnippet(pasted), 0);
+                      }
+                    }}
+                    placeholder={`define( 'DB_NAME', 'dbs16478200' );\ndefine( 'DB_USER', 'dbu1309699' );\ndefine( 'DB_PASSWORD', '<Veuillez saisir ici votre mot de passe.>' );\ndefine( 'DB_HOST', 'db5022209917.hosting-data.io' );`}
+                    className="w-full p-2.5 font-mono text-xs bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!quickPasteText.trim()}
+                        onClick={() => applyQuickPasteSnippet(quickPasteText)}
+                        className="h-8 px-3 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Parse &amp; Fill Fields</span>
+                      </button>
+                      {quickPasteText && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuickPasteText('');
+                            setQuickPasteFeedback(null);
+                          }}
+                          className="h-8 px-2.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-600 text-xs font-medium rounded-md whitespace-nowrap"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <span className="text-[11px] text-slate-500">
+                      Parsed locally in your browser · placeholder passwords are skipped automatically.
+                    </span>
+                  </div>
+
+                  {quickPasteFeedback && (
+                    <div
+                      role="status"
+                      className={`px-3 py-2 rounded-md border text-xs ${
+                        quickPasteFeedback.kind === 'success'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : quickPasteFeedback.kind === 'warn'
+                            ? 'bg-amber-50 border-amber-200 text-amber-800'
+                            : 'bg-red-50 border-red-200 text-red-700'
+                      }`}
+                    >
+                      {quickPasteFeedback.text}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Hosting Provider Preset Selector */}
             <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
               <div className="md:col-span-5">
@@ -693,6 +877,7 @@ export default function MariaDbCredentialsTab({
                 </label>
                 <div className="relative">
                   <input
+                    ref={passwordInputRef}
                     id="mariadb-password"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="new-password"

@@ -9,6 +9,7 @@ import {
   MARIADB_BEST_PRACTICES,
   MARIADB_USE_CASE_PROJECTS,
   normalizeMariaDbAlias,
+  parseMariaDbCredentialsSnippet,
   validateMariaDbGrantInput,
   validateMariaDbProfileInput,
 } from './mariadbCatalog';
@@ -94,7 +95,29 @@ test('validateMariaDbGrantInput validates site hostnames and workspace member ID
   assert.equal(readOnlyForcesNoDdl.ok, true);
   if (readOnlyForcesNoDdl.ok) {
     assert.equal(readOnlyForcesNoDdl.value.allowDdl, false);
+    assert.equal(readOnlyForcesNoDdl.value.maxRows, 1000);
   }
+
+  const highRowCap = validateMariaDbGrantInput({
+    databaseId: 'mdb_123',
+    targetType: 'workspace',
+    targetId: 'analytics-bot',
+    permission: 'read_only',
+    maxRows: 25000,
+  });
+  assert.equal(highRowCap.ok, true);
+  if (highRowCap.ok) {
+    assert.equal(highRowCap.value.maxRows, 25000);
+  }
+
+  const tooManyRows = validateMariaDbGrantInput({
+    databaseId: 'mdb_123',
+    targetType: 'workspace',
+    targetId: 'analytics-bot',
+    permission: 'read_only',
+    maxRows: 50001,
+  });
+  assert.equal(tooManyRows.ok, false);
 });
 
 test('buildMariaDbDsnPreview handles host/port and Unix socket cleanly without password', () => {
@@ -225,3 +248,72 @@ test('catalog ships comprehensive best practices and valid project templates', (
     assert.equal(grantCheck.ok, true, `Invalid template grant for ${project.id}`);
   }
 });
+
+test('parseMariaDbCredentialsSnippet parses IONOS French wp-config define block and skips password placeholder', () => {
+  const ionosSnippet = `
+/* Réglages MySQL - Votre hébergeur doit vous fournir ces informations. */
+
+/* Nom de la base de données de WordPress. */
+define( 'DB_NAME', 'dbs16478200' );
+
+/* Utilisateur de la base de données MySQL. */
+define( 'DB_USER', 'dbu1309699' );
+
+/* Mot de passe de la base de données MySQL. */
+define( 'DB_PASSWORD', '<Veuillez saisir ici votre mot de passe.>' );
+
+/* Adresse de l’hébergement MySQL. */
+define( 'DB_HOST', 'db5022209917.hosting-data.io' );
+`;
+
+  const parsed = parseMariaDbCredentialsSnippet(ionosSnippet);
+  assert.equal(parsed.detectedFormat, 'wp_define');
+  assert.equal(parsed.database, 'dbs16478200');
+  assert.equal(parsed.username, 'dbu1309699');
+  assert.equal(parsed.host, 'db5022209917.hosting-data.io');
+  assert.equal(parsed.password, undefined);
+  assert.equal(parsed.passwordPlaceholderDetected, true);
+  assert.equal(parsed.presetId, 'ionos');
+  assert.deepEqual(parsed.matchedFields, ['Host', 'Database', 'Username']);
+});
+
+test('parseMariaDbCredentialsSnippet parses PHP variable snippets, .env blocks, and mysql:// URLs', () => {
+  const phpVars = `
+$host_name = 'db5022209917.hosting-data.io:3307';
+$database = 'dbs16478200';
+$user_name = 'dbu1309699';
+$password = 'RealP@ss\\'2026!';
+`;
+  const parsedPhp = parseMariaDbCredentialsSnippet(phpVars);
+  assert.equal(parsedPhp.detectedFormat, 'php_vars');
+  assert.equal(parsedPhp.host, 'db5022209917.hosting-data.io');
+  assert.equal(parsedPhp.port, 3307);
+  assert.equal(parsedPhp.database, 'dbs16478200');
+  assert.equal(parsedPhp.username, 'dbu1309699');
+  assert.equal(parsedPhp.password, "RealP@ss'2026!");
+  assert.equal(parsedPhp.passwordPlaceholderDetected, false);
+
+  const uri = 'mariadb://ovh_user:S3cr3t%21@myacct.mysql.db:3306/ovh_shop?charset=utf8mb4';
+  const parsedUri = parseMariaDbCredentialsSnippet(uri);
+  assert.equal(parsedUri.detectedFormat, 'dsn_url');
+  assert.equal(parsedUri.host, 'myacct.mysql.db');
+  assert.equal(parsedUri.port, 3306);
+  assert.equal(parsedUri.username, 'ovh_user');
+  assert.equal(parsedUri.password, 'S3cr3t!');
+  assert.equal(parsedUri.database, 'ovh_shop');
+  assert.equal(parsedUri.charset, 'utf8mb4');
+  assert.equal(parsedUri.presetId, 'ovh');
+
+  const envSnippet = `
+Nom d'hôte : localhost:/var/run/mysqld/mysqld.sock
+Base de données : cpanel_app
+Nom d'utilisateur : cpanel_u1
+`;
+  const parsedEnv = parseMariaDbCredentialsSnippet(envSnippet);
+  assert.equal(parsedEnv.detectedFormat, 'env_kv');
+  assert.equal(parsedEnv.host, 'localhost');
+  assert.equal(parsedEnv.socket, '/var/run/mysqld/mysqld.sock');
+  assert.equal(parsedEnv.database, 'cpanel_app');
+  assert.equal(parsedEnv.username, 'cpanel_u1');
+});
+

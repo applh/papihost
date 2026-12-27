@@ -91,7 +91,7 @@ return [
             //     'permission' => 'read_write', // 'read_only' or 'read_write'
             //     'allow_ddl' => false,
             //     'table_prefix' => 'shop_',
-            //     'max_rows' => 200,
+            //     'max_rows' => 1000, // Per-query API/MCP JSON cap (1-50000); does not limit table rows or PDO plugins
             //     'enabled' => true,
             // ],
         ],

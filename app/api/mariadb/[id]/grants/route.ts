@@ -8,6 +8,10 @@ import {
 } from '@/lib/server/apiMiddleware';
 import { recordActivity } from '@/lib/server/hosts';
 import {
+  MARIADB_DEFAULT_MAX_ROWS,
+  MARIADB_MAX_ROWS_LIMIT,
+} from '@/lib/mariadbCatalog';
+import {
   deleteMariaDbGrant,
   listMariaDbOverview,
   upsertMariaDbGrant,
@@ -24,7 +28,13 @@ const UpsertGrantSchema = z.object({
   permission: z.enum(['read_only', 'read_write']).optional().default('read_only'),
   allowDdl: z.boolean().optional().default(false),
   tablePrefix: z.string().max(32).optional().default(''),
-  maxRows: z.coerce.number().int().min(1).max(1000).optional().default(200),
+  maxRows: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(MARIADB_MAX_ROWS_LIMIT)
+    .optional()
+    .default(MARIADB_DEFAULT_MAX_ROWS),
   enabled: z.boolean().optional().default(true),
   notes: z.string().max(300).optional().default(''),
 });

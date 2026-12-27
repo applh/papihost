@@ -15,6 +15,8 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  MARIADB_DEFAULT_MAX_ROWS,
+  MARIADB_MAX_ROWS_LIMIT,
   validateMariaDbGrantInput,
   type MariaDbAccessGrant,
   type MariaDbPermissionMode,
@@ -65,7 +67,7 @@ export default function MariaDbAccessTab({
   const [tablePrefix, setTablePrefix] = useState(
     () => templateDraft?.templateGrant.tablePrefix ?? ''
   );
-  const [maxRows, setMaxRows] = useState('200');
+  const [maxRows, setMaxRows] = useState(String(MARIADB_DEFAULT_MAX_ROWS));
   const [enabled, setEnabled] = useState(true);
   const [notes, setNotes] = useState('');
 
@@ -176,7 +178,7 @@ $rows = $stmt->fetchAll();`;
       permission,
       allowDdl: permission === 'read_write' ? allowDdl : false,
       tablePrefix,
-      maxRows: Number(maxRows || 200),
+      maxRows: Number(maxRows || MARIADB_DEFAULT_MAX_ROWS),
       enabled,
       notes,
     });
@@ -509,15 +511,16 @@ $rows = $stmt->fetchAll();`;
                 htmlFor="grant-max-rows"
                 className="block text-xs font-medium text-slate-700 mb-1.5"
               >
-                Max Rows
+                Max Rows / Query
               </label>
               <input
                 id="grant-max-rows"
                 type="number"
                 min={1}
-                max={1000}
+                max={MARIADB_MAX_ROWS_LIMIT}
                 value={maxRows}
                 onChange={(e) => setMaxRows(e.target.value)}
+                title="Per-query API/MCP JSON response limit (1–50,000). Does not limit table storage or PHP PDO plugins."
                 className="w-full h-9 px-3 font-mono text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
               />
             </div>
@@ -549,6 +552,13 @@ $rows = $stmt->fetchAll();`;
                 />
                 <span>Active immediately</span>
               </label>
+            </div>
+
+            <div className="md:col-span-12 text-[11px] text-slate-500">
+              <span className="font-medium text-slate-700">Max Rows / Query (1–50,000):</span> caps
+              single HTTP API &amp; MCP JSON query responses to protect shared-hosting PHP memory. It
+              does not limit total rows stored in MariaDB or native PHP{' '}
+              <span className="font-mono">$ctx-&gt;getMariaDb()</span> PDO queries.
             </div>
 
             <div className="md:col-span-9">
@@ -695,7 +705,7 @@ $rows = $stmt->fetchAll();`;
                         </div>
                         <div className="text-[11px] font-mono text-slate-500 tabular-nums">
                           {grant.tablePrefix ? `prefix ${grant.tablePrefix}` : 'no prefix'} · max{' '}
-                          {grant.maxRows} rows
+                          {grant.maxRows.toLocaleString('en-US')} rows/query
                         </div>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
@@ -838,8 +848,8 @@ $rows = $stmt->fetchAll();`;
                       </div>
                       <div className="text-[11px] font-mono text-slate-500">
                         DDL {g.allowDdl ? 'allowed' : 'blocked'} ·{' '}
-                        {g.tablePrefix ? `prefix ${g.tablePrefix}` : 'no prefix'} · max {g.maxRows}{' '}
-                        rows
+                        {g.tablePrefix ? `prefix ${g.tablePrefix}` : 'no prefix'} · max{' '}
+                        {g.maxRows.toLocaleString('en-US')} rows/query
                       </div>
                     </div>
                   ))}

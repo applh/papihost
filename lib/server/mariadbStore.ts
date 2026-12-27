@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import {
+  MARIADB_DEFAULT_MAX_ROWS,
   normalizeTargetId,
   validateMariaDbGrantInput,
   validateMariaDbProfileInput,
@@ -372,7 +373,7 @@ export function upsertMariaDbGrant(
       permission: input.permission,
       allowDdl: input.allowDdl,
       tablePrefix: input.tablePrefix || '',
-      maxRows: input.maxRows ?? 200,
+      maxRows: input.maxRows ?? MARIADB_DEFAULT_MAX_ROWS,
       enabled: input.enabled,
       notes: input.notes || '',
       updatedAt: now,
@@ -391,7 +392,7 @@ export function upsertMariaDbGrant(
     permission: input.permission,
     allowDdl: input.allowDdl,
     tablePrefix: input.tablePrefix || '',
-    maxRows: input.maxRows ?? 200,
+    maxRows: input.maxRows ?? MARIADB_DEFAULT_MAX_ROWS,
     enabled: input.enabled,
     notes: input.notes || '',
     createdAt: now,

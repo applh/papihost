@@ -3,6 +3,11 @@ export type MariaDbTlsMode = 'disabled' | 'preferred' | 'required';
 export type MariaDbTargetType = 'site' | 'workspace';
 export type MariaDbPermissionMode = 'read_only' | 'read_write';
 
+/** Default per-query JSON row cap for API/MCP responses (does not limit table size or native PHP PDO plugins). */
+export const MARIADB_DEFAULT_MAX_ROWS = 1000;
+/** Maximum configurable per-query JSON row cap to protect shared-hosting PHP memory limits. */
+export const MARIADB_MAX_ROWS_LIMIT = 50000;
+
 export type HostingProviderPresetId =
   | 'ionos'
   | 'cpanel'
@@ -453,7 +458,7 @@ export const MARIADB_USE_CASE_PROJECTS: MariaDbUseCaseProject[] = [
       'Supports normalized tenant_id foreign keys, concurrent API mutations, usage metering, and fast aggregate dashboards across accounts.',
     sqliteLimitReached: 'Cross-tenant reporting and high-frequency API metering outgrow isolated per-member SQLite files.',
     recommendedGrantPattern:
-      'App domain gets read_write; support/ops workspaces get read_only with max_rows capped at 200.',
+      'App domain gets read_write; support/ops workspaces get read_only with max_rows capped at 1,000/query.',
     coreTables: ['tenants', 'users', 'memberships', 'projects', 'usage_events', 'audit_trail'],
     sizingEstimate: '500–20k tenants · 250 MB–2 GB · tenant_id composite indexes',
     templateProfile: {
@@ -546,7 +551,7 @@ export const MARIADB_USE_CASE_PROJECTS: MariaDbUseCaseProject[] = [
       'Aggregates submissions, customer interactions, and attribution tags from multiple domains into one queryable relational schema accessible to analyst workspaces and MCP agents.',
     sqliteLimitReached: 'Per-domain forms.sqlite databases fragment reporting across separate files.',
     recommendedGrantPattern:
-      'Ingestion pipeline gets read_write; analyst & AI-agent member workspaces get read_only with max_rows=200.',
+      'Ingestion pipeline gets read_write; analyst & AI-agent member workspaces get read_only with max_rows=5,000/query (up to 50,000).',
     coreTables: ['leads', 'lead_sources', 'accounts', 'support_tickets', 'ticket_events'],
     sizingEstimate: '25k–1M events · 100–900 MB · indexed by (domain, created_at)',
     templateProfile: {
@@ -732,9 +737,11 @@ export function validateMariaDbGrantInput(
     errors.push('Table prefix may only contain letters, numbers, and underscores (max 32 chars).');
   }
 
-  const maxRows = Number(input.maxRows ?? 200);
-  if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > 1000) {
-    errors.push('Max rows per query must be between 1 and 1000.');
+  const maxRows = Number(input.maxRows ?? MARIADB_DEFAULT_MAX_ROWS);
+  if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > MARIADB_MAX_ROWS_LIMIT) {
+    errors.push(
+      `Max rows per query must be between 1 and ${MARIADB_MAX_ROWS_LIMIT.toLocaleString('en-US')}.`
+    );
   }
 
   if (errors.length > 0) {
@@ -940,3 +947,399 @@ ${grantLines.length > 0 ? grantLines.join('\n') : "        // Bind sites or memb
     ],
 ],`;
 }
+
+export interface ParsedMariaDbCredentials {
+  host?: string;
+  port?: number;
+  socket?: string;
+  database?: string;
+  username?: string;
+  password?: string;
+  charset?: MariaDbCharset;
+  presetId?: HostingProviderPresetId;
+  detectedFormat: 'wp_define' | 'php_vars' | 'dsn_url' | 'env_kv' | 'unknown';
+  matchedFields: string[];
+  passwordPlaceholderDetected: boolean;
+}
+
+const PASSWORD_PLACEHOLDER_PATTERNS: RegExp[] = [
+  /^<[^>]{3,}>$/,
+  /^\[[^\]]{3,}\]$/,
+  /^(?:veuillez\s+saisir|enter\s+your\s+password|bitte\s+geben|introduzca\s+su)/i,
+  /^(?:your[_ -]?password(?:[_ -]?here)?|password[_ -]?here|mot[_ -]?de[_ -]?passe|votre[_ -]?mot[_ -]?de[_ -]?passe|changeme|replace[_ -]?me|\.{3,}|\*{3,})$/i,
+];
+
+function isPasswordPlaceholder(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return PASSWORD_PLACEHOLDER_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+function unescapeQuotedValue(value: string, quote: string): string {
+  if (quote === "'") {
+    return value.replace(/\\'/g, "'").replace(/\\\\/g, '\\');
+  }
+  if (quote === '"') {
+    return value
+      .replace(/\\"/g, '"')
+      .replace(/\\\$/g, '$')
+      .replace(/\\\\/g, '\\');
+  }
+  return value;
+}
+
+function parseHostPortOrSocket(rawHost: string): {
+  host?: string;
+  port?: number;
+  socket?: string;
+} {
+  const cleaned = rawHost.trim();
+  if (!cleaned) return {};
+
+  // Handle "localhost:/path/to/mysql.sock" or ":/path/to/mysql.sock"
+  const socketColonIdx = cleaned.indexOf(':/');
+  if (socketColonIdx !== -1) {
+    const hostPart = cleaned.slice(0, socketColonIdx).trim() || 'localhost';
+    const socketPart = cleaned.slice(socketColonIdx + 1).trim();
+    return { host: hostPart, socket: socketPart };
+  }
+
+  // Bare Unix socket path
+  if (cleaned.startsWith('/')) {
+    return { host: 'localhost', socket: cleaned };
+  }
+
+  // Handle "host:3306" (non-IPv6)
+  const lastColon = cleaned.lastIndexOf(':');
+  if (lastColon > 0 && cleaned.indexOf(':') === lastColon) {
+    const maybePort = Number(cleaned.slice(lastColon + 1).trim());
+    if (Number.isInteger(maybePort) && maybePort >= 1 && maybePort <= 65535) {
+      return {
+        host: cleaned.slice(0, lastColon).trim(),
+        port: maybePort,
+      };
+    }
+  }
+
+  return { host: cleaned };
+}
+
+function detectPresetFromHost(host?: string): HostingProviderPresetId | undefined {
+  if (!host) return undefined;
+  const lower = host.toLowerCase();
+  if (lower.includes('hosting-data.io') || lower.includes('1and1.')) {
+    return 'ionos';
+  }
+  if (lower.endsWith('.mysql.db') || lower.includes('.ovh.')) {
+    return 'ovh';
+  }
+  return undefined;
+}
+
+function normalizeParsedCharset(raw?: string): MariaDbCharset | undefined {
+  if (!raw) return undefined;
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'utf8mb4') return 'utf8mb4';
+  if (lower === 'utf8' || lower === 'utf8mb3') return 'utf8mb3';
+  if (lower === 'latin1') return 'latin1';
+  return undefined;
+}
+
+/**
+ * Parses copied MariaDB/MySQL credential snippets from IONOS WordPress `define(...)` blocks,
+ * PHP variable blocks (`$host_name`, `$database`, ...), `.env` files, `mysql://` URLs,
+ * PDO DSNs, or hosting panel key-value summaries.
+ */
+export function parseMariaDbCredentialsSnippet(raw: string): ParsedMariaDbCredentials {
+  const input = (raw || '').trim();
+  const result: ParsedMariaDbCredentials = {
+    detectedFormat: 'unknown',
+    matchedFields: [],
+    passwordPlaceholderDetected: false,
+  };
+
+  if (!input) return result;
+
+  const setField = (
+    key: 'host' | 'port' | 'socket' | 'database' | 'username' | 'password' | 'charset',
+    rawValue: string
+  ) => {
+    const val = rawValue.trim();
+    if (!val) return;
+    if (key === 'host') {
+      const parsed = parseHostPortOrSocket(val);
+      if (parsed.host) result.host = parsed.host;
+      if (parsed.port !== undefined) result.port = parsed.port;
+      if (parsed.socket) result.socket = parsed.socket;
+      return;
+    }
+    if (key === 'port') {
+      const p = Number(val);
+      if (Number.isInteger(p) && p >= 1 && p <= 65535) {
+        result.port = p;
+      }
+      return;
+    }
+    if (key === 'socket') {
+      result.socket = val;
+      return;
+    }
+    if (key === 'database') {
+      result.database = val;
+      return;
+    }
+    if (key === 'username') {
+      result.username = val;
+      return;
+    }
+    if (key === 'password') {
+      if (isPasswordPlaceholder(val)) {
+        result.passwordPlaceholderDetected = true;
+      } else {
+        result.password = rawValue;
+      }
+      return;
+    }
+    if (key === 'charset') {
+      const cs = normalizeParsedCharset(val);
+      if (cs) result.charset = cs;
+    }
+  };
+
+  // 1. WordPress / IONOS PHP define('DB_NAME', '...') blocks
+  const defineRegex =
+    /define\s*\(\s*(['"])([A-Za-z0-9_]+)\1\s*,\s*(['"])((?:\\.|(?!\3).)*)\3\s*\)/gi;
+  let defineMatches = 0;
+  for (const match of input.matchAll(defineRegex)) {
+    const name = match[2].toUpperCase();
+    const val = unescapeQuotedValue(match[4], match[3]);
+    if (name === 'DB_HOST' || name === 'MYSQL_HOST') {
+      setField('host', val);
+      defineMatches++;
+    } else if (name === 'DB_PORT' || name === 'MYSQL_PORT') {
+      setField('port', val);
+      defineMatches++;
+    } else if (name === 'DB_NAME' || name === 'DB_DATABASE' || name === 'MYSQL_DATABASE') {
+      setField('database', val);
+      defineMatches++;
+    } else if (name === 'DB_USER' || name === 'DB_USERNAME' || name === 'MYSQL_USER') {
+      setField('username', val);
+      defineMatches++;
+    } else if (name === 'DB_PASSWORD' || name === 'DB_PASS' || name === 'MYSQL_PASSWORD') {
+      setField('password', val);
+      defineMatches++;
+    } else if (name === 'DB_CHARSET') {
+      setField('charset', val);
+      defineMatches++;
+    }
+  }
+  if (defineMatches > 0) {
+    result.detectedFormat = 'wp_define';
+  }
+
+  // 2. IONOS / PHP variable assignments ($host_name = '...'; $database = '...';)
+  if (result.detectedFormat === 'unknown') {
+    const phpVarRegex =
+      /\$([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?:(['"])((?:\\.|(?!\2).)*)\2|(\d{1,5}))\s*;/g;
+    let varMatches = 0;
+    for (const match of input.matchAll(phpVarRegex)) {
+      const name = match[1].toLowerCase();
+      const val = match[2] ? unescapeQuotedValue(match[3], match[2]) : (match[4] || '');
+      if (['host_name', 'hostname', 'host', 'db_host', 'servername', 'server'].includes(name)) {
+        setField('host', val);
+        varMatches++;
+      } else if (['port', 'db_port', 'mysql_port'].includes(name)) {
+        setField('port', val);
+        varMatches++;
+      } else if (['database', 'db_name', 'dbname', 'database_name'].includes(name)) {
+        setField('database', val);
+        varMatches++;
+      } else if (['user_name', 'username', 'user', 'db_user', 'db_username'].includes(name)) {
+        setField('username', val);
+        varMatches++;
+      } else if (['password', 'pass', 'db_password', 'db_pass'].includes(name)) {
+        setField('password', val);
+        varMatches++;
+      } else if (['charset', 'db_charset'].includes(name)) {
+        setField('charset', val);
+        varMatches++;
+      }
+    }
+    if (varMatches > 0) {
+      result.detectedFormat = 'php_vars';
+    }
+  }
+
+  // 3. mysql:// or mariadb:// URI or PDO DSN (mysql:host=...;port=...;dbname=...)
+  if (result.detectedFormat === 'unknown') {
+    const uriMatch = input.match(/\b(?:mysql|mariadb):\/\/[^\s'"`]+/i);
+    if (uriMatch) {
+      try {
+        const normalizedUri = uriMatch[0].replace(/^mariadb:\/\//i, 'mysql://');
+        const url = new URL(normalizedUri);
+        if (url.hostname) setField('host', decodeURIComponent(url.hostname));
+        if (url.port) setField('port', url.port);
+        if (url.username) setField('username', decodeURIComponent(url.username));
+        if (url.password) setField('password', decodeURIComponent(url.password));
+        const dbPath = url.pathname.replace(/^\/+/, '');
+        if (dbPath) setField('database', decodeURIComponent(dbPath));
+        const cs = url.searchParams.get('charset');
+        if (cs) setField('charset', cs);
+        result.detectedFormat = 'dsn_url';
+      } catch {
+        // Ignore malformed URL and fall through to generic key-value parsing
+      }
+    } else {
+      const dsnMatch = input.match(/\bmysql:([^\s'"`]+)/i);
+      if (dsnMatch) {
+        const parts = dsnMatch[1].split(';');
+        let dsnMatched = 0;
+        for (const part of parts) {
+          const eq = part.indexOf('=');
+          if (eq === -1) continue;
+          const k = part.slice(0, eq).trim().toLowerCase();
+          const v = part.slice(eq + 1).trim();
+          if (k === 'host') {
+            setField('host', v);
+            dsnMatched++;
+          } else if (k === 'port') {
+            setField('port', v);
+            dsnMatched++;
+          } else if (k === 'unix_socket') {
+            setField('socket', v);
+            dsnMatched++;
+          } else if (k === 'dbname') {
+            setField('database', v);
+            dsnMatched++;
+          } else if (k === 'charset') {
+            setField('charset', v);
+            dsnMatched++;
+          }
+        }
+        if (dsnMatched > 0) {
+          result.detectedFormat = 'dsn_url';
+        }
+      }
+    }
+  }
+
+  // 4. .env lines (DB_HOST=...) or French/English hosting panel summary lines (Host: ..., Nom d'hôte : ...)
+  if (result.detectedFormat === 'unknown') {
+    const lines = input.split(/\r?\n/);
+    let kvMatches = 0;
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || line.startsWith('//') || line.startsWith('/*')) continue;
+
+      const sepMatch = line.match(/^([^:=]+?)\s*[:=]\s*(.+)$/);
+      if (!sepMatch) continue;
+
+      const rawKey = sepMatch[1]
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9_]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+
+      let rawVal = sepMatch[2].trim();
+      if (
+        (rawVal.startsWith("'") && rawVal.endsWith("'")) ||
+        (rawVal.startsWith('"') && rawVal.endsWith('"'))
+      ) {
+        rawVal = unescapeQuotedValue(rawVal.slice(1, -1), rawVal[0]);
+      }
+
+      if (
+        [
+          'db_host',
+          'mysql_host',
+          'mariadb_host',
+          'host',
+          'hostname',
+          'host_name',
+          'server',
+          'serveur',
+          'nom_d_hote',
+          'nom_hote',
+          'adresse_du_serveur',
+          'adresse_hebergement',
+        ].includes(rawKey)
+      ) {
+        setField('host', rawVal);
+        kvMatches++;
+      } else if (['db_port', 'mysql_port', 'mariadb_port', 'port'].includes(rawKey)) {
+        setField('port', rawVal);
+        kvMatches++;
+      } else if (
+        [
+          'db_name',
+          'db_database',
+          'mysql_database',
+          'mariadb_database',
+          'database',
+          'database_name',
+          'dbname',
+          'base_de_donnees',
+          'nom_de_la_base_de_donnees',
+        ].includes(rawKey)
+      ) {
+        setField('database', rawVal);
+        kvMatches++;
+      } else if (
+        [
+          'db_user',
+          'db_username',
+          'mysql_user',
+          'mariadb_user',
+          'user',
+          'username',
+          'user_name',
+          'utilisateur',
+          'nom_d_utilisateur',
+          'nom_utilisateur',
+        ].includes(rawKey)
+      ) {
+        setField('username', rawVal);
+        kvMatches++;
+      } else if (
+        [
+          'db_password',
+          'db_pass',
+          'mysql_password',
+          'mariadb_password',
+          'password',
+          'pass',
+          'mot_de_passe',
+        ].includes(rawKey)
+      ) {
+        setField('password', rawVal);
+        kvMatches++;
+      } else if (['db_charset', 'charset'].includes(rawKey)) {
+        setField('charset', rawVal);
+        kvMatches++;
+      } else if (['db_socket', 'unix_socket', 'socket'].includes(rawKey)) {
+        setField('socket', rawVal);
+        kvMatches++;
+      }
+    }
+    if (kvMatches > 0) {
+      result.detectedFormat = 'env_kv';
+    }
+  }
+
+  result.presetId = detectPresetFromHost(result.host);
+
+  const matched: string[] = [];
+  if (result.host) matched.push('Host');
+  if (result.port !== undefined) matched.push('Port');
+  if (result.socket) matched.push('Socket');
+  if (result.database) matched.push('Database');
+  if (result.username) matched.push('Username');
+  if (result.password) matched.push('Password');
+  if (result.charset) matched.push('Charset');
+  result.matchedFields = matched;
+
+  return result;
+}
+

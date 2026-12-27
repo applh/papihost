@@ -50,6 +50,7 @@ export default function DatabaseLogsPanel({
   const [tables, setTables] = useState<Array<{ name: string; type: string }>>([]);
   const [sql, setSql] = useState('SELECT 1 AS status');
   const [paramsJson, setParamsJson] = useState('[]');
+  const [explorerMaxRows, setExplorerMaxRows] = useState<number>(1000);
   const [queryResult, setQueryResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
@@ -283,8 +284,8 @@ export default function DatabaseLogsPanel({
       const res = await proxyCall(
         isAlias ? 'db.mariadb.query' : 'db.query',
         isAlias
-          ? { alias: explorerTarget, sql, params: parsedParams, max_rows: 100 }
-          : { sql, params: parsedParams, max_rows: 100 }
+          ? { alias: explorerTarget, sql, params: parsedParams, max_rows: explorerMaxRows }
+          : { sql, params: parsedParams, max_rows: Math.min(explorerMaxRows, 500) }
       );
       if (!res.ok) {
         setError(res.error || 'Query execution failed.');
@@ -574,6 +575,27 @@ export default function DatabaseLogsPanel({
                       className="w-full h-9 px-3 font-mono text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
                     />
                   </div>
+                  <div className="w-full sm:w-36 shrink-0">
+                    <label
+                      htmlFor="sql-max-rows"
+                      className="block text-xs font-medium text-slate-700 mb-1.5"
+                    >
+                      Row Limit
+                    </label>
+                    <select
+                      id="sql-max-rows"
+                      value={explorerMaxRows}
+                      onChange={(e) => setExplorerMaxRows(Number(e.target.value))}
+                      className="w-full h-9 px-2.5 font-mono text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
+                    >
+                      <option value={100}>100 rows</option>
+                      <option value={500}>500 rows</option>
+                      <option value={1000}>1,000 rows</option>
+                      <option value={5000}>5,000 rows</option>
+                      <option value={10000}>10,000 rows</option>
+                      <option value={50000}>50,000 rows</option>
+                    </select>
+                  </div>
                   <button
                     type="submit"
                     disabled={running}
@@ -594,7 +616,7 @@ export default function DatabaseLogsPanel({
                     </span>
                     <span className="font-mono tabular-nums">
                       {rows.length > 0
-                        ? `${rows.length} row(s)`
+                        ? `${rows.length.toLocaleString('en-US')} row(s)${queryResult.truncated ? ' (truncated — raise Row Limit or paginate with LIMIT/OFFSET)' : ''}`
                         : `Affected: ${String(queryResult.affected_rows ?? 0)}`}
                     </span>
                   </div>
