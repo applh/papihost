@@ -9,6 +9,8 @@ import {
   generateMariaDbConfigPhpSnippet,
   MARIADB_BEST_PRACTICES,
   MARIADB_USE_CASE_PROJECTS,
+  mergeAccessDatabases,
+  mergeMariaDbAccessGrants,
   mergeSqlExplorerTargets,
   normalizeMariaDbAlias,
   parseMariaDbCredentialsSnippet,
@@ -385,5 +387,124 @@ test('diagnoseSqlConnectionError classifies IONOS 1045 errors accurately for def
   assert.match(onAlias.title, /papihost001/);
   assert.match(onAlias.hint, /hosting-data\.io/);
 });
+
+test('mergeAccessDatabases exposes PHP-host-registered databases even when local control plane has 0 profiles', () => {
+  const merged = mergeAccessDatabases(
+    [],
+    [
+      {
+        alias: 'papihost002',
+        label: 'Site 2 DB',
+        database: 'dbs222',
+        host: 'db502.hosting-data.io',
+        source: 'php_host',
+      },
+      {
+        alias: 'papihost001',
+        label: 'Site 1 DB',
+        database: 'dbs111',
+        host: 'db501.hosting-data.io',
+        source: 'php_host',
+      },
+    ]
+  );
+
+  assert.equal(merged.length, 2);
+  assert.deepEqual(
+    merged.map((d) => ({ alias: d.alias, localId: d.localId, onPhpHost: d.onPhpHost })),
+    [
+      { alias: 'papihost001', localId: null, onPhpHost: true },
+      { alias: 'papihost002', localId: null, onPhpHost: true },
+    ]
+  );
+});
+
+test('mergeMariaDbAccessGrants merges remote PHP host grants with local control-plane grants without duplicates', () => {
+  const merged = mergeMariaDbAccessGrants(
+    [
+      {
+        id: 'mbg_local1',
+        databaseId: 'mdb_1',
+        databaseAlias: 'papihost001',
+        targetType: 'workspace',
+        targetId: 'ada-dev',
+        permission: 'read_only',
+        allowDdl: false,
+        tablePrefix: '',
+        maxRows: 5000,
+        enabled: true,
+        notes: 'Local note',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'mbg_local_only',
+        databaseId: 'mdb_2',
+        databaseAlias: 'draft_db',
+        targetType: 'site',
+        targetId: 'draft.example.com',
+        permission: 'read_only',
+        allowDdl: false,
+        tablePrefix: 'd_',
+        maxRows: 1000,
+        enabled: true,
+        notes: '',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ],
+    [
+      {
+        id: 'mbg_remote1',
+        database_alias: 'papihost001',
+        target_type: 'workspace',
+        target_id: 'ada-dev',
+        permission: 'read_write',
+        allow_ddl: false,
+        table_prefix: 'app_',
+        max_rows: 5000,
+        enabled: true,
+        notes: 'Synced live',
+        source: 'php_host',
+      },
+      {
+        id: 'mbg_remote2',
+        database_alias: 'papihost009',
+        target_type: 'site',
+        target_id: 'shop.applh.com',
+        permission: 'read_write',
+        allow_ddl: false,
+        table_prefix: 'shop_',
+        max_rows: 5000,
+        enabled: true,
+        notes: 'Storefront',
+        source: 'php_host',
+      },
+    ]
+  );
+
+  assert.equal(merged.length, 3);
+  const byKey = new Map(merged.map((g) => [g.key, g]));
+
+  const syncedBoth = byKey.get('papihost001|workspace|ada-dev');
+  assert.ok(syncedBoth);
+  assert.equal(syncedBoth.syncedOnHost, true);
+  assert.equal(syncedBoth.inControlPlane, true);
+  assert.equal(syncedBoth.permission, 'read_write');
+  assert.equal(syncedBoth.localGrantId, 'mbg_local1');
+  assert.equal(syncedBoth.remoteGrantId, 'mbg_remote1');
+
+  const remoteOnly = byKey.get('papihost009|site|shop.applh.com');
+  assert.ok(remoteOnly);
+  assert.equal(remoteOnly.syncedOnHost, true);
+  assert.equal(remoteOnly.inControlPlane, false);
+  assert.equal(remoteOnly.localGrantId, null);
+
+  const localOnly = byKey.get('draft_db|site|draft.example.com');
+  assert.ok(localOnly);
+  assert.equal(localOnly.syncedOnHost, false);
+  assert.equal(localOnly.inControlPlane, true);
+});
+
 
 

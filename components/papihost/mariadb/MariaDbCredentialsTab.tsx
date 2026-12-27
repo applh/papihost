@@ -26,6 +26,7 @@ import {
   buildMariaDbDsnPreview,
   evaluateMariaDbSecurityPosture,
   generateMariaDbConfigPhpSnippet,
+  mergeMariaDbAccessGrants,
   normalizeMariaDbAlias,
   parseMariaDbCredentialsSnippet,
   validateMariaDbProfileInput,
@@ -35,6 +36,7 @@ import {
   type MariaDbPublicProfile,
   type MariaDbTlsMode,
   type MariaDbUseCaseProject,
+  type RemoteMariaDbGrantRecord,
   type RemoteMariaDbHostRecord,
 } from '@/lib/mariadbCatalog';
 import type { HostItem, NavSection } from '../types';
@@ -43,6 +45,7 @@ interface MariaDbCredentialsTabProps {
   profiles: MariaDbPublicProfile[];
   remoteProfiles: RemoteMariaDbHostRecord[];
   grants: MariaDbAccessGrant[];
+  remoteGrants: RemoteMariaDbGrantRecord[];
   loading: boolean;
   activeHost: HostItem | null;
   token: string;
@@ -50,7 +53,7 @@ interface MariaDbCredentialsTabProps {
   onClearTemplateDraft: () => void;
   onRefresh: () => Promise<void>;
   onRefreshRemote: () => Promise<void>;
-  onOpenAccessForDatabase: (databaseId: string) => void;
+  onOpenAccessForDatabase: (databaseIdOrAlias: string) => void;
   onOpenExplorerForAlias: (alias: string) => void;
   onOpenGuide: () => void;
   onNavigate: (section: NavSection) => void;
@@ -100,6 +103,7 @@ export default function MariaDbCredentialsTab({
   profiles,
   remoteProfiles,
   grants,
+  remoteGrants,
   loading,
   activeHost,
   token,
@@ -172,9 +176,16 @@ export default function MariaDbCredentialsTab({
   const hasPasswordEdgeSpaces =
     form.password.length > 0 && form.password !== form.password.trim();
 
+  const mergedGrants = useMemo(
+    () => mergeMariaDbAccessGrants(grants, remoteGrants),
+    [grants, remoteGrants]
+  );
+
   const kpiStats = useMemo(() => {
-    const siteGrants = grants.filter((g) => g.targetType === 'site' && g.enabled).length;
-    const workspaceGrants = grants.filter((g) => g.targetType === 'workspace' && g.enabled).length;
+    const siteGrants = mergedGrants.filter((g) => g.targetType === 'site' && g.enabled).length;
+    const workspaceGrants = mergedGrants.filter(
+      (g) => g.targetType === 'workspace' && g.enabled
+    ).length;
     let totalChecks = 0;
     let passingChecks = 0;
     for (const p of profiles) {
@@ -190,7 +201,7 @@ export default function MariaDbCredentialsTab({
       totalChecks,
       passingChecks,
     };
-  }, [profiles, remoteOnlyProfiles.length, grants]);
+  }, [profiles, remoteOnlyProfiles.length, mergedGrants]);
 
   const configSnippet = useMemo(
     () => generateMariaDbConfigPhpSnippet(profiles, grants),
@@ -1544,6 +1555,24 @@ export default function MariaDbCredentialsTab({
                         />
                         <span>
                           {testingRemoteAlias === remote.alias ? 'Testing...' : 'Test Connection'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenAccessForDatabase(remote.alias)}
+                        className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                        <span>
+                          Manage Access (
+                          {
+                            mergedGrants.filter(
+                              (g) =>
+                                g.databaseAlias === remote.alias.toLowerCase() && g.enabled
+                            ).length
+                          }
+                          )
                         </span>
                       </button>
 

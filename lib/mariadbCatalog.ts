@@ -1429,6 +1429,182 @@ export function mergeSqlExplorerTargets(
   return Array.from(byAlias.values()).sort((a, b) => a.alias.localeCompare(b.alias));
 }
 
+export interface RemoteMariaDbGrantRecord {
+  id: string;
+  database_alias: string;
+  target_type: MariaDbTargetType;
+  target_id: string;
+  permission: MariaDbPermissionMode;
+  allow_ddl: boolean;
+  table_prefix: string;
+  max_rows: number;
+  enabled: boolean;
+  notes: string;
+  source?: 'php_host' | 'config';
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface MergedAccessDatabase {
+  alias: string;
+  localId: string | null;
+  label: string;
+  database: string;
+  host: string;
+  inControlPlane: boolean;
+  onPhpHost: boolean;
+  remoteSource?: 'php_host' | 'config';
+}
+
+export function mergeAccessDatabases(
+  localProfiles: ReadonlyArray<
+    Pick<MariaDbPublicProfile, 'id' | 'alias' | 'label' | 'database' | 'host'>
+  >,
+  remoteProfiles: ReadonlyArray<
+    Pick<RemoteMariaDbHostRecord, 'alias' | 'label' | 'database' | 'host' | 'source'>
+  >
+): MergedAccessDatabase[] {
+  const byAlias = new Map<string, MergedAccessDatabase>();
+
+  for (const remote of remoteProfiles) {
+    const alias = (remote.alias || '').trim().toLowerCase();
+    if (!alias) continue;
+    byAlias.set(alias, {
+      alias,
+      localId: null,
+      label: remote.label || alias,
+      database: remote.database || '',
+      host: remote.host || 'localhost',
+      inControlPlane: false,
+      onPhpHost: true,
+      remoteSource: remote.source,
+    });
+  }
+
+  for (const local of localProfiles) {
+    const alias = (local.alias || '').trim().toLowerCase();
+    if (!alias) continue;
+    const existing = byAlias.get(alias);
+    if (existing) {
+      byAlias.set(alias, {
+        ...existing,
+        localId: local.id,
+        label: local.label || existing.label,
+        database: local.database || existing.database,
+        host: local.host || existing.host,
+        inControlPlane: true,
+      });
+    } else {
+      byAlias.set(alias, {
+        alias,
+        localId: local.id,
+        label: local.label || alias,
+        database: local.database || '',
+        host: local.host || 'localhost',
+        inControlPlane: true,
+        onPhpHost: false,
+      });
+    }
+  }
+
+  return Array.from(byAlias.values()).sort((a, b) => a.alias.localeCompare(b.alias));
+}
+
+export interface MergedAccessGrant {
+  key: string;
+  id: string;
+  localGrantId: string | null;
+  localDatabaseId: string | null;
+  remoteGrantId: string | null;
+  databaseAlias: string;
+  targetType: MariaDbTargetType;
+  targetId: string;
+  permission: MariaDbPermissionMode;
+  allowDdl: boolean;
+  tablePrefix: string;
+  maxRows: number;
+  enabled: boolean;
+  notes: string;
+  syncedOnHost: boolean;
+  inControlPlane: boolean;
+  remoteSource?: 'php_host' | 'config';
+  updatedAt?: string;
+}
+
+export function mergeMariaDbAccessGrants(
+  localGrants: ReadonlyArray<MariaDbAccessGrant>,
+  remoteGrants: ReadonlyArray<RemoteMariaDbGrantRecord>
+): MergedAccessGrant[] {
+  const byKey = new Map<string, MergedAccessGrant>();
+
+  for (const local of localGrants) {
+    const alias = (local.databaseAlias || '').trim().toLowerCase();
+    const targetId = normalizeTargetId(local.targetType, local.targetId);
+    if (!alias || !targetId) continue;
+    const key = `${alias}|${local.targetType}|${targetId}`;
+    byKey.set(key, {
+      key,
+      id: local.id,
+      localGrantId: local.id,
+      localDatabaseId: local.databaseId,
+      remoteGrantId: null,
+      databaseAlias: alias,
+      targetType: local.targetType,
+      targetId,
+      permission: local.permission,
+      allowDdl: Boolean(local.allowDdl),
+      tablePrefix: local.tablePrefix || '',
+      maxRows: local.maxRows || MARIADB_DEFAULT_MAX_ROWS,
+      enabled: Boolean(local.enabled),
+      notes: local.notes || '',
+      syncedOnHost: false,
+      inControlPlane: true,
+      updatedAt: local.updatedAt,
+    });
+  }
+
+  for (const remote of remoteGrants) {
+    const alias = (remote.database_alias || '').trim().toLowerCase();
+    const targetType: MariaDbTargetType =
+      remote.target_type === 'workspace' ? 'workspace' : 'site';
+    const targetId = normalizeTargetId(targetType, remote.target_id || '');
+    if (!alias || !targetId) continue;
+    const key = `${alias}|${targetType}|${targetId}`;
+    const existing = byKey.get(key);
+    const permission: MariaDbPermissionMode =
+      remote.permission === 'read_write' ? 'read_write' : 'read_only';
+    byKey.set(key, {
+      key,
+      id: existing?.localGrantId || remote.id || key,
+      localGrantId: existing?.localGrantId ?? null,
+      localDatabaseId: existing?.localDatabaseId ?? null,
+      remoteGrantId: remote.id || null,
+      databaseAlias: alias,
+      targetType,
+      targetId,
+      permission,
+      allowDdl: permission === 'read_write' ? Boolean(remote.allow_ddl) : false,
+      tablePrefix: remote.table_prefix || '',
+      maxRows:
+        typeof remote.max_rows === 'number' && remote.max_rows > 0
+          ? remote.max_rows
+          : MARIADB_DEFAULT_MAX_ROWS,
+      enabled: Boolean(remote.enabled),
+      notes: remote.notes || existing?.notes || '',
+      syncedOnHost: true,
+      inControlPlane: Boolean(existing?.inControlPlane),
+      remoteSource: remote.source || 'php_host',
+      updatedAt: remote.updated_at || existing?.updatedAt,
+    });
+  }
+
+  return Array.from(byKey.values()).sort((a, b) => {
+    const aliasCmp = a.databaseAlias.localeCompare(b.databaseAlias);
+    if (aliasCmp !== 0) return aliasCmp;
+    return a.targetId.localeCompare(b.targetId);
+  });
+}
+
 export interface SqlErrorDiagnosis {
   code: 'access_denied_1045' | 'db_access_denied_1044' | 'host_unreachable' | 'missing_dsn' | 'generic';
   title: string;

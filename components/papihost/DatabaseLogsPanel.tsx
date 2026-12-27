@@ -6,10 +6,12 @@ import { callHostProxy } from '@/lib/client/hostProxy';
 import { useHostProxy } from '@/hooks/use-host-proxy';
 import {
   diagnoseSqlConnectionError,
+  mergeMariaDbAccessGrants,
   mergeSqlExplorerTargets,
   type MariaDbAccessGrant,
   type MariaDbPublicProfile,
   type MariaDbUseCaseProject,
+  type RemoteMariaDbGrantRecord,
   type RemoteMariaDbHostRecord,
 } from '@/lib/mariadbCatalog';
 import MariaDbAccessTab from './mariadb/MariaDbAccessTab';
@@ -49,7 +51,8 @@ export default function DatabaseLogsPanel({
   const [remoteMariaDbState, setRemoteMariaDbState] = useState<{
     hostId: string;
     databases: RemoteMariaDbHostRecord[];
-  }>({ hostId: '', databases: [] });
+    grants: RemoteMariaDbGrantRecord[];
+  }>({ hostId: '', databases: [], grants: [] });
 
   // SQL Explorer state
   const [explorerTarget, setExplorerTarget] = useState<string>('default');
@@ -130,18 +133,35 @@ export default function DatabaseLogsPanel({
   const refreshRemoteProfiles = useCallback(async () => {
     if (!activeHostId) return;
     try {
-      const res = await callHostProxy({
-        hostId: activeHostId,
-        token,
-        action: 'db.mariadb.list',
-        payload: {},
-      });
-      if (res.ok && Array.isArray(res.data?.databases)) {
-        setRemoteMariaDbState({
+      const [dbRes, grantsRes] = await Promise.all([
+        callHostProxy({
           hostId: activeHostId,
-          databases: res.data.databases as RemoteMariaDbHostRecord[],
-        });
-      }
+          token,
+          action: 'db.mariadb.list',
+          payload: {},
+        }).catch(() => null),
+        callHostProxy({
+          hostId: activeHostId,
+          token,
+          action: 'db.mariadb.grants.list',
+          payload: {},
+        }).catch(() => null),
+      ]);
+      setRemoteMariaDbState((prev) => ({
+        hostId: activeHostId,
+        databases:
+          dbRes?.ok && Array.isArray(dbRes.data?.databases)
+            ? (dbRes.data.databases as RemoteMariaDbHostRecord[])
+            : prev.hostId === activeHostId
+              ? prev.databases
+              : [],
+        grants:
+          grantsRes?.ok && Array.isArray(grantsRes.data?.grants)
+            ? (grantsRes.data.grants as RemoteMariaDbGrantRecord[])
+            : prev.hostId === activeHostId
+              ? prev.grants
+              : [],
+      }));
     } catch {
       // Non-blocking: older PHP hosts without MariaDB tools simply omit remote vault entries
     }
@@ -176,7 +196,14 @@ export default function DatabaseLogsPanel({
         payload: {},
         signal: controller.signal,
       }).catch(() => null),
-    ]).then(([domainsRes, membersRes, mariaDbRes]) => {
+      callHostProxy({
+        hostId: activeHostId,
+        token,
+        action: 'db.mariadb.grants.list',
+        payload: {},
+        signal: controller.signal,
+      }).catch(() => null),
+    ]).then(([domainsRes, membersRes, mariaDbRes, mariaGrantsRes]) => {
       if (cancelled) return;
       if (domainsRes?.ok && Array.isArray(domainsRes.data?.domains)) {
         const hosts = (domainsRes.data.domains as Array<{ host?: string }>)
@@ -193,14 +220,17 @@ export default function DatabaseLogsPanel({
           .filter((m) => m.id.length > 0);
         setKnownWorkspaces(members);
       }
-      if (mariaDbRes?.ok && Array.isArray(mariaDbRes.data?.databases)) {
-        setRemoteMariaDbState({
-          hostId: activeHostId,
-          databases: mariaDbRes.data.databases as RemoteMariaDbHostRecord[],
-        });
-      } else {
-        setRemoteMariaDbState({ hostId: activeHostId, databases: [] });
-      }
+      setRemoteMariaDbState({
+        hostId: activeHostId,
+        databases:
+          mariaDbRes?.ok && Array.isArray(mariaDbRes.data?.databases)
+            ? (mariaDbRes.data.databases as RemoteMariaDbHostRecord[])
+            : [],
+        grants:
+          mariaGrantsRes?.ok && Array.isArray(mariaGrantsRes.data?.grants)
+            ? (mariaGrantsRes.data.grants as RemoteMariaDbGrantRecord[])
+            : [],
+      });
     });
 
     return () => {
@@ -215,6 +245,19 @@ export default function DatabaseLogsPanel({
         ? remoteMariaDbState.databases
         : [],
     [activeHostId, remoteMariaDbState]
+  );
+
+  const activeRemoteGrants = useMemo(
+    () =>
+      activeHostId && remoteMariaDbState.hostId === activeHostId
+        ? remoteMariaDbState.grants
+        : [],
+    [activeHostId, remoteMariaDbState]
+  );
+
+  const mergedAccessGrants = useMemo(
+    () => mergeMariaDbAccessGrants(grants, activeRemoteGrants),
+    [grants, activeRemoteGrants]
   );
 
   const explorerTargets = useMemo(
@@ -406,7 +449,7 @@ export default function DatabaseLogsPanel({
     icon: React.ComponentType<{ className?: string }>;
   }> = [
     { id: 'mariadb', label: `MariaDB Databases (${explorerTargets.length})`, icon: Database },
-    { id: 'access', label: `Site & Workspace Access (${grants.length})`, icon: Shield },
+    { id: 'access', label: `Site & Workspace Access (${mergedAccessGrants.length})`, icon: Shield },
     { id: 'guide', label: 'Best Practices & Use Cases', icon: BookOpen },
     { id: 'explorer', label: 'SQL Explorer', icon: Terminal },
     { id: 'logs', label: 'Server Logs', icon: FileText },
@@ -478,6 +521,7 @@ export default function DatabaseLogsPanel({
           profiles={profiles}
           remoteProfiles={activeRemoteProfiles}
           grants={grants}
+          remoteGrants={activeRemoteGrants}
           loading={loadingMariaDb}
           activeHost={activeHost}
           token={token}
@@ -485,8 +529,8 @@ export default function DatabaseLogsPanel({
           onClearTemplateDraft={() => setTemplateDraftForCreds(null)}
           onRefresh={refreshMariaDb}
           onRefreshRemote={refreshRemoteProfiles}
-          onOpenAccessForDatabase={(dbId) => {
-            setAccessDbFilter(dbId);
+          onOpenAccessForDatabase={(dbIdOrAlias) => {
+            setAccessDbFilter(dbIdOrAlias);
             setSubTab('access');
           }}
           onOpenExplorerForAlias={(alias) => {
@@ -504,7 +548,9 @@ export default function DatabaseLogsPanel({
         <MariaDbAccessTab
           key={`access:${accessDbFilter}:${templateDraftForAccess?.id || ''}`}
           profiles={profiles}
+          remoteProfiles={activeRemoteProfiles}
           grants={grants}
+          remoteGrants={activeRemoteGrants}
           activeHost={activeHost}
           token={token}
           knownSites={activeHostId ? knownSites : []}
@@ -513,6 +559,7 @@ export default function DatabaseLogsPanel({
           templateDraft={templateDraftForAccess}
           onClearTemplateDraft={() => setTemplateDraftForAccess(null)}
           onRefresh={refreshMariaDb}
+          onRefreshRemote={refreshRemoteProfiles}
           onOpenDatabases={() => setSubTab('mariadb')}
         />
       )}

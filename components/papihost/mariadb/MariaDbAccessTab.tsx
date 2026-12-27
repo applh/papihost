@@ -14,21 +14,30 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
+import { callHostProxy } from '@/lib/client/hostProxy';
 import {
   MARIADB_DEFAULT_MAX_ROWS,
   MARIADB_MAX_ROWS_LIMIT,
+  mergeAccessDatabases,
+  mergeMariaDbAccessGrants,
   validateMariaDbGrantInput,
   type MariaDbAccessGrant,
   type MariaDbPermissionMode,
   type MariaDbPublicProfile,
   type MariaDbTargetType,
   type MariaDbUseCaseProject,
+  type MergedAccessDatabase,
+  type MergedAccessGrant,
+  type RemoteMariaDbGrantRecord,
+  type RemoteMariaDbHostRecord,
 } from '@/lib/mariadbCatalog';
 import type { HostItem } from '../types';
 
 interface MariaDbAccessTabProps {
   profiles: MariaDbPublicProfile[];
+  remoteProfiles: RemoteMariaDbHostRecord[];
   grants: MariaDbAccessGrant[];
+  remoteGrants: RemoteMariaDbGrantRecord[];
   activeHost: HostItem | null;
   token: string;
   knownSites: string[];
@@ -37,12 +46,15 @@ interface MariaDbAccessTabProps {
   templateDraft: MariaDbUseCaseProject | null;
   onClearTemplateDraft: () => void;
   onRefresh: () => Promise<void>;
+  onRefreshRemote: () => Promise<void>;
   onOpenDatabases: () => void;
 }
 
 export default function MariaDbAccessTab({
   profiles,
+  remoteProfiles,
   grants,
+  remoteGrants,
   activeHost,
   token,
   knownSites,
@@ -51,11 +63,29 @@ export default function MariaDbAccessTab({
   templateDraft,
   onClearTemplateDraft,
   onRefresh,
+  onRefreshRemote,
   onOpenDatabases,
 }: MariaDbAccessTabProps) {
-  const [databaseId, setDatabaseId] = useState<string>(
-    initialDatabaseFilter || profiles[0]?.id || ''
+  const mergedDatabases = useMemo(
+    () => mergeAccessDatabases(profiles, remoteProfiles),
+    [profiles, remoteProfiles]
   );
+
+  const mergedGrants = useMemo(
+    () => mergeMariaDbAccessGrants(grants, remoteGrants),
+    [grants, remoteGrants]
+  );
+
+  const resolvedInitialAlias = useMemo(() => {
+    const raw = initialDatabaseFilter.trim().toLowerCase();
+    if (!raw) return '';
+    const match = mergedDatabases.find(
+      (d) => d.alias.toLowerCase() === raw || (d.localId && d.localId.toLowerCase() === raw)
+    );
+    return match?.alias ?? '';
+  }, [initialDatabaseFilter, mergedDatabases]);
+
+  const [databaseAlias, setDatabaseAlias] = useState<string>(resolvedInitialAlias);
   const [targetType, setTargetType] = useState<MariaDbTargetType>(
     () => templateDraft?.templateGrant.targetType ?? 'site'
   );
@@ -77,49 +107,55 @@ export default function MariaDbAccessTab({
 
   // Filters
   const [typeFilter, setTypeFilter] = useState<'all' | MariaDbTargetType>('all');
-  const [dbFilter, setDbFilter] = useState<string>(initialDatabaseFilter || 'all');
+  const [dbFilter, setDbFilter] = useState<string>(resolvedInitialAlias || 'all');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Row mutation states
-  const [busyGrantId, setBusyGrantId] = useState<string | null>(null);
-  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const [busyGrantKey, setBusyGrantKey] = useState<string | null>(null);
+  const [confirmRevokeKey, setConfirmRevokeKey] = useState<string | null>(null);
 
   // Effective access preview
   const [previewKey, setPreviewKey] = useState<string>('');
   const [copiedSnippet, setCopiedSnippet] = useState(false);
 
-  const effectiveDatabaseId =
-    databaseId && profiles.some((p) => p.id === databaseId) ? databaseId : profiles[0]?.id || '';
-
-  const profileMap = useMemo(() => {
-    const map = new Map<string, MariaDbPublicProfile>();
-    for (const p of profiles) map.set(p.id, p);
+  const dbByAlias = useMemo(() => {
+    const map = new Map<string, MergedAccessDatabase>();
+    for (const db of mergedDatabases) map.set(db.alias, db);
     return map;
-  }, [profiles]);
+  }, [mergedDatabases]);
+
+  const effectiveDatabaseAlias = useMemo(() => {
+    if (databaseAlias && dbByAlias.has(databaseAlias)) return databaseAlias;
+    if (resolvedInitialAlias && dbByAlias.has(resolvedInitialAlias)) return resolvedInitialAlias;
+    return mergedDatabases[0]?.alias || '';
+  }, [databaseAlias, dbByAlias, resolvedInitialAlias, mergedDatabases]);
+
+  const effectiveDbFilter =
+    dbFilter !== 'all' && dbByAlias.has(dbFilter) ? dbFilter : 'all';
 
   const filteredGrants = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return grants.filter((g) => {
+    return mergedGrants.filter((g) => {
       if (typeFilter !== 'all' && g.targetType !== typeFilter) return false;
-      if (dbFilter !== 'all' && g.databaseId !== dbFilter) return false;
+      if (effectiveDbFilter !== 'all' && g.databaseAlias !== effectiveDbFilter) return false;
       if (q) {
         const hay = `${g.targetId} ${g.databaseAlias} ${g.tablePrefix} ${g.notes}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [grants, typeFilter, dbFilter, searchQuery]);
+  }, [mergedGrants, typeFilter, effectiveDbFilter, searchQuery]);
 
   const uniqueTargets = useMemo(() => {
     const seen = new Map<string, { targetType: MariaDbTargetType; targetId: string }>();
-    for (const g of grants) {
+    for (const g of mergedGrants) {
       const key = `${g.targetType}:${g.targetId}`;
       if (!seen.has(key)) {
         seen.set(key, { targetType: g.targetType, targetId: g.targetId });
       }
     }
     return Array.from(seen.entries()).map(([key, val]) => ({ key, ...val }));
-  }, [grants]);
+  }, [mergedGrants]);
 
   const activePreviewTarget = useMemo(() => {
     if (uniqueTargets.length === 0) return null;
@@ -128,13 +164,13 @@ export default function MariaDbAccessTab({
 
   const previewGrants = useMemo(() => {
     if (!activePreviewTarget) return [];
-    return grants.filter(
+    return mergedGrants.filter(
       (g) =>
         g.targetType === activePreviewTarget.targetType &&
         g.targetId === activePreviewTarget.targetId &&
         g.enabled
     );
-  }, [grants, activePreviewTarget]);
+  }, [mergedGrants, activePreviewTarget]);
 
   const previewSnippet = useMemo(() => {
     if (!activePreviewTarget || previewGrants.length === 0) return '';
@@ -154,7 +190,9 @@ $rows = $stmt->fetchAll();`;
       {
         tool: 'papihost_workspace_mariadb_query',
         arguments: {
+          member_id: activePreviewTarget.targetId,
           alias: first.databaseAlias,
+          mode: 'query',
           sql: `SELECT * FROM ${first.tablePrefix || ''}records ORDER BY id DESC LIMIT 20`,
           params: [],
           max_rows: first.maxRows,
@@ -169,10 +207,15 @@ $rows = $stmt->fetchAll();`;
     e.preventDefault();
     setBanner(null);
 
-    const selectedProfile = profileMap.get(effectiveDatabaseId);
+    const selectedDb = dbByAlias.get(effectiveDatabaseAlias);
+    if (!selectedDb) {
+      setFormErrors(['Select a registered MariaDB database first.']);
+      return;
+    }
+
     const validation = validateMariaDbGrantInput({
-      databaseId: effectiveDatabaseId,
-      databaseAlias: selectedProfile?.alias,
+      databaseId: selectedDb.localId || `remote_${selectedDb.alias}`,
+      databaseAlias: selectedDb.alias,
       targetType,
       targetId,
       permission,
@@ -191,42 +234,82 @@ $rows = $stmt->fetchAll();`;
     setFormErrors([]);
     setSubmitting(true);
     try {
-      const res = await fetch(`/api/mariadb/${encodeURIComponent(effectiveDatabaseId)}/grants`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          ...validation.value,
-          hostId: activeHost?.id,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setFormErrors(
-          Array.isArray(data.errors) ? data.errors : [data.error || 'Could not save access grant.']
-        );
-        return;
-      }
+      if (selectedDb.localId) {
+        const res = await fetch(`/api/mariadb/${encodeURIComponent(selectedDb.localId)}/grants`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            ...validation.value,
+            hostId: activeHost?.id,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setFormErrors(
+            Array.isArray(data.errors) ? data.errors : [data.error || 'Could not save access grant.']
+          );
+          return;
+        }
 
-      if (templateDraft) onClearTemplateDraft();
-      await onRefresh();
-      setTargetId('');
-      setTablePrefix('');
-      setNotes('');
-      setPreviewKey(`${validation.value.targetType}:${validation.value.targetId}`);
-      const syncSuffix = activeHost
-        ? data.syncedToHost
-          ? ` Synced live to ${activeHost.name}.`
-          : ` Saved locally (${data.syncWarning || `sync from MariaDB Databases to push to ${activeHost.name}`}).`
-        : '';
-      setBanner({
-        kind: 'success',
-        text: `Granted ${validation.value.targetType} "${validation.value.targetId}" ${
-          validation.value.permission === 'read_write' ? 'Read & Write' : 'Read-Only'
-        } access to "${selectedProfile?.alias || effectiveDatabaseId}".${syncSuffix}`,
-      });
+        if (templateDraft) onClearTemplateDraft();
+        await Promise.all([onRefresh(), onRefreshRemote()]);
+        setTargetId('');
+        setTablePrefix('');
+        setNotes('');
+        setPreviewKey(`${validation.value.targetType}:${validation.value.targetId}`);
+        const syncSuffix = activeHost
+          ? data.syncedToHost
+            ? ` Synced live to ${activeHost.name}.`
+            : ` Saved locally (${data.syncWarning || `sync from MariaDB Databases to push to ${activeHost.name}`}).`
+          : '';
+        setBanner({
+          kind: 'success',
+          text: `Granted ${validation.value.targetType} "${validation.value.targetId}" ${
+            validation.value.permission === 'read_write' ? 'Read & Write' : 'Read-Only'
+          } access to "${selectedDb.alias}".${syncSuffix}`,
+        });
+      } else {
+        if (!activeHost) {
+          setFormErrors(['Connect an active PHP host to grant access to host-registered databases.']);
+          return;
+        }
+        const res = await callHostProxy({
+          hostId: activeHost.id,
+          token,
+          action: 'db.mariadb.grants.set',
+          payload: {
+            database_alias: selectedDb.alias,
+            target_type: validation.value.targetType,
+            target_id: validation.value.targetId,
+            permission: validation.value.permission,
+            allow_ddl: validation.value.allowDdl,
+            table_prefix: validation.value.tablePrefix,
+            max_rows: validation.value.maxRows,
+            enabled: validation.value.enabled,
+            notes: validation.value.notes,
+          },
+        });
+        if (!res.ok) {
+          setFormErrors([res.error || `Could not save grant on ${activeHost.name}.`]);
+          return;
+        }
+
+        if (templateDraft) onClearTemplateDraft();
+        await onRefreshRemote();
+        setTargetId('');
+        setTablePrefix('');
+        setNotes('');
+        setPreviewKey(`${validation.value.targetType}:${validation.value.targetId}`);
+        setBanner({
+          kind: 'success',
+          text: `Granted ${validation.value.targetType} "${validation.value.targetId}" ${
+            validation.value.permission === 'read_write' ? 'Read & Write' : 'Read-Only'
+          } access to "${selectedDb.alias}" directly on ${activeHost.name}.`,
+        });
+      }
     } catch {
       setFormErrors(['Network error while saving access grant.']);
     } finally {
@@ -235,85 +318,158 @@ $rows = $stmt->fetchAll();`;
   }
 
   async function handleUpdateGrant(
-    grant: MariaDbAccessGrant,
-    patch: Partial<Pick<MariaDbAccessGrant, 'enabled' | 'permission' | 'allowDdl'>>
+    grant: MergedAccessGrant,
+    patch: Partial<Pick<MergedAccessGrant, 'enabled' | 'permission' | 'allowDdl'>>
   ) {
-    setBusyGrantId(grant.id);
+    setBusyGrantKey(grant.key);
     setBanner(null);
     try {
       const nextPermission = patch.permission ?? grant.permission;
-      const res = await fetch(`/api/mariadb/${encodeURIComponent(grant.databaseId)}/grants`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          hostId: activeHost?.id,
-          targetType: grant.targetType,
-          targetId: grant.targetId,
-          permission: nextPermission,
-          allowDdl: nextPermission === 'read_write' ? (patch.allowDdl ?? grant.allowDdl) : false,
-          tablePrefix: grant.tablePrefix,
-          maxRows: grant.maxRows,
-          enabled: patch.enabled ?? grant.enabled,
-          notes: grant.notes,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setBanner({ kind: 'error', text: data.error || 'Could not update access grant.' });
-        return;
-      }
-      await onRefresh();
-      if (activeHost) {
+      const nextAllowDdl =
+        nextPermission === 'read_write' ? (patch.allowDdl ?? grant.allowDdl) : false;
+      const nextEnabled = patch.enabled ?? grant.enabled;
+
+      if (grant.localDatabaseId) {
+        const res = await fetch(
+          `/api/mariadb/${encodeURIComponent(grant.localDatabaseId)}/grants`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              hostId: activeHost?.id,
+              targetType: grant.targetType,
+              targetId: grant.targetId,
+              permission: nextPermission,
+              allowDdl: nextAllowDdl,
+              tablePrefix: grant.tablePrefix,
+              maxRows: grant.maxRows,
+              enabled: nextEnabled,
+              notes: grant.notes,
+            }),
+          }
+        );
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setBanner({ kind: 'error', text: data.error || 'Could not update access grant.' });
+          return;
+        }
+        await Promise.all([onRefresh(), onRefreshRemote()]);
+        if (activeHost) {
+          setBanner({
+            kind: 'success',
+            text: data.syncedToHost
+              ? `Updated "${grant.targetId}" access to "${grant.databaseAlias}" and synced live to ${activeHost.name}.`
+              : `Updated "${grant.targetId}" locally (${data.syncWarning || `sync to apply on ${activeHost.name}`}).`,
+          });
+        }
+      } else {
+        if (!activeHost) {
+          setBanner({ kind: 'error', text: 'Connect an active PHP host to update this grant.' });
+          return;
+        }
+        const res = await callHostProxy({
+          hostId: activeHost.id,
+          token,
+          action: 'db.mariadb.grants.set',
+          payload: {
+            database_alias: grant.databaseAlias,
+            target_type: grant.targetType,
+            target_id: grant.targetId,
+            permission: nextPermission,
+            allow_ddl: nextAllowDdl,
+            table_prefix: grant.tablePrefix,
+            max_rows: grant.maxRows,
+            enabled: nextEnabled,
+            notes: grant.notes,
+          },
+        });
+        if (!res.ok) {
+          setBanner({
+            kind: 'error',
+            text: res.error || `Could not update grant on ${activeHost.name}.`,
+          });
+          return;
+        }
+        await onRefreshRemote();
         setBanner({
           kind: 'success',
-          text: data.syncedToHost
-            ? `Updated "${grant.targetId}" access to "${grant.databaseAlias}" and synced live to ${activeHost.name}.`
-            : `Updated "${grant.targetId}" locally (${data.syncWarning || `sync to apply on ${activeHost.name}`}).`,
+          text: `Updated "${grant.targetId}" access to "${grant.databaseAlias}" on ${activeHost.name}.`,
         });
       }
     } catch {
       setBanner({ kind: 'error', text: 'Network error while updating access grant.' });
     } finally {
-      setBusyGrantId(null);
+      setBusyGrantKey(null);
     }
   }
 
-  async function handleRevokeGrant(grant: MariaDbAccessGrant) {
-    setBusyGrantId(grant.id);
+  async function handleRevokeGrant(grant: MergedAccessGrant) {
+    setBusyGrantKey(grant.key);
     setBanner(null);
     try {
-      const query = new URLSearchParams({ grantId: grant.id });
-      if (activeHost?.id) query.set('hostId', activeHost.id);
-      const res = await fetch(
-        `/api/mariadb/${encodeURIComponent(grant.databaseId)}/grants?${query.toString()}`,
-        {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
+      if (grant.localGrantId && grant.localDatabaseId) {
+        const query = new URLSearchParams({ grantId: grant.localGrantId });
+        if (activeHost?.id) query.set('hostId', activeHost.id);
+        const res = await fetch(
+          `/api/mariadb/${encodeURIComponent(grant.localDatabaseId)}/grants?${query.toString()}`,
+          {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setBanner({ kind: 'error', text: data.error || 'Could not revoke access grant.' });
+          return;
         }
-      );
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setBanner({ kind: 'error', text: data.error || 'Could not revoke access grant.' });
-        return;
+        setConfirmRevokeKey(null);
+        await Promise.all([onRefresh(), onRefreshRemote()]);
+        const syncSuffix = activeHost
+          ? data.syncedToHost
+            ? ` Synced live to ${activeHost.name}.`
+            : ` (${data.syncWarning || 'local revoke only'})`
+          : '';
+        setBanner({
+          kind: 'success',
+          text: `Revoked "${grant.targetId}" access to "${grant.databaseAlias}".${syncSuffix}`,
+        });
+      } else {
+        if (!activeHost) {
+          setBanner({ kind: 'error', text: 'Connect an active PHP host to revoke this grant.' });
+          return;
+        }
+        const res = await callHostProxy({
+          hostId: activeHost.id,
+          token,
+          action: 'db.mariadb.grants.revoke',
+          payload: {
+            grant_id: grant.remoteGrantId || undefined,
+            database_alias: grant.databaseAlias,
+            target_type: grant.targetType,
+            target_id: grant.targetId,
+          },
+        });
+        if (!res.ok) {
+          setBanner({
+            kind: 'error',
+            text: res.error || `Could not revoke grant on ${activeHost.name}.`,
+          });
+          return;
+        }
+        setConfirmRevokeKey(null);
+        await onRefreshRemote();
+        setBanner({
+          kind: 'success',
+          text: `Revoked "${grant.targetId}" access to "${grant.databaseAlias}" on ${activeHost.name}.`,
+        });
       }
-      setConfirmRevokeId(null);
-      await onRefresh();
-      const syncSuffix = activeHost
-        ? data.syncedToHost
-          ? ` Synced live to ${activeHost.name}.`
-          : ` (${data.syncWarning || 'local revoke only'})`
-        : '';
-      setBanner({
-        kind: 'success',
-        text: `Revoked "${grant.targetId}" access to "${grant.databaseAlias}".${syncSuffix}`,
-      });
     } catch {
       setBanner({ kind: 'error', text: 'Network error while revoking access grant.' });
     } finally {
-      setBusyGrantId(null);
+      setBusyGrantKey(null);
     }
   }
 
@@ -329,7 +485,7 @@ $rows = $stmt->fetchAll();`;
     }
   }
 
-  if (profiles.length === 0) {
+  if (mergedDatabases.length === 0) {
     return (
       <section className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
         <Shield className="w-7 h-7 text-slate-400 mx-auto" />
@@ -338,8 +494,9 @@ $rows = $stmt->fetchAll();`;
             Register a MariaDB database before assigning site or workspace access
           </h2>
           <p className="text-xs text-slate-600 max-w-md mx-auto">
-            Once at least one MariaDB database profile is saved, you can bind domains and member
-            workspaces here with least-privilege SQL guardrails.
+            Once at least one MariaDB database profile is saved (in the control plane or synced on
+            your connected PHP host), you can bind domains and member workspaces here with
+            least-privilege SQL guardrails.
           </p>
         </div>
         <button
@@ -391,6 +548,7 @@ $rows = $stmt->fetchAll();`;
           </div>
           {activeHost && (
             <span className="text-xs text-emerald-700 whitespace-nowrap shrink-0">
+              {mergedDatabases.length} database{mergedDatabases.length === 1 ? '' : 's'} available ·
               Auto-syncs live to {activeHost.name}
             </span>
           )}
@@ -477,13 +635,14 @@ $rows = $stmt->fetchAll();`;
               </label>
               <select
                 id="grant-database-select"
-                value={effectiveDatabaseId}
-                onChange={(e) => setDatabaseId(e.target.value)}
+                value={effectiveDatabaseAlias}
+                onChange={(e) => setDatabaseAlias(e.target.value)}
                 className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600"
               >
-                {profiles.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.alias} — {p.label} ({p.database})
+                {mergedDatabases.map((db) => (
+                  <option key={db.alias} value={db.alias}>
+                    {db.alias} — {db.label} ({db.database || db.host})
+                    {db.onPhpHost ? '' : ' · local only'}
                   </option>
                 ))}
               </select>
@@ -622,7 +781,7 @@ $rows = $stmt->fetchAll();`;
               Site &amp; Workspace Access Matrix
             </h2>
             <span className="text-xs font-mono tabular-nums text-slate-500">
-              ({filteredGrants.length} / {grants.length})
+              ({filteredGrants.length} / {mergedGrants.length})
             </span>
           </div>
 
@@ -652,14 +811,14 @@ $rows = $stmt->fetchAll();`;
 
             <select
               aria-label="Filter grants by database"
-              value={dbFilter}
+              value={effectiveDbFilter}
               onChange={(e) => setDbFilter(e.target.value)}
               className="h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-blue-600"
             >
-              <option value="all">All Databases</option>
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.alias}
+              <option value="all">All Databases ({mergedDatabases.length})</option>
+              {mergedDatabases.map((db) => (
+                <option key={db.alias} value={db.alias}>
+                  {db.alias}
                 </option>
               ))}
             </select>
@@ -680,7 +839,7 @@ $rows = $stmt->fetchAll();`;
 
         {filteredGrants.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500">
-            {grants.length === 0
+            {mergedGrants.length === 0
               ? 'No sites or workspaces have MariaDB access yet. Use the form above to grant least-privilege access.'
               : 'No access grants match the active filters.'}
           </div>
@@ -698,10 +857,10 @@ $rows = $stmt->fetchAll();`;
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredGrants.map((grant) => {
-                  const profile = profileMap.get(grant.databaseId);
-                  const isBusy = busyGrantId === grant.id;
+                  const dbInfo = dbByAlias.get(grant.databaseAlias);
+                  const isBusy = busyGrantKey === grant.key;
                   return (
-                    <tr key={grant.id} className="hover:bg-slate-50/60">
+                    <tr key={grant.key} className="hover:bg-slate-50/60">
                       <td className="py-3 px-5">
                         <div className="font-mono font-medium text-slate-900">{grant.targetId}</div>
                         <div className="text-[11px] text-slate-500">
@@ -714,7 +873,7 @@ $rows = $stmt->fetchAll();`;
                           {grant.databaseAlias}
                         </div>
                         <div className="text-[11px] text-slate-500">
-                          {profile ? profile.database : grant.databaseId}
+                          {dbInfo?.database || dbInfo?.host || grant.databaseAlias}
                         </div>
                       </td>
                       <td className="py-3 px-4">
@@ -731,7 +890,7 @@ $rows = $stmt->fetchAll();`;
                         </div>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <span
+                        <div
                           className={
                             grant.enabled
                               ? 'text-emerald-700 font-medium'
@@ -739,7 +898,14 @@ $rows = $stmt->fetchAll();`;
                           }
                         >
                           {grant.enabled ? 'Active' : 'Paused'}
-                        </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {grant.syncedOnHost
+                            ? grant.remoteSource === 'config'
+                              ? 'config.php'
+                              : 'Live on PHP host'
+                            : 'Control plane only'}
+                        </div>
                       </td>
                       <td className="py-3 px-5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
@@ -778,7 +944,7 @@ $rows = $stmt->fetchAll();`;
                             )}
                           </button>
 
-                          {confirmRevokeId === grant.id ? (
+                          {confirmRevokeKey === grant.key ? (
                             <>
                               <button
                                 type="button"
@@ -790,7 +956,7 @@ $rows = $stmt->fetchAll();`;
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setConfirmRevokeId(null)}
+                                onClick={() => setConfirmRevokeKey(null)}
                                 className="h-7 px-2 bg-white border border-slate-300 text-slate-600 text-[11px] rounded-md"
                               >
                                 Cancel
@@ -799,7 +965,7 @@ $rows = $stmt->fetchAll();`;
                           ) : (
                             <button
                               type="button"
-                              onClick={() => setConfirmRevokeId(grant.id)}
+                              onClick={() => setConfirmRevokeKey(grant.key)}
                               aria-label={`Revoke ${grant.targetId} access to ${grant.databaseAlias}`}
                               className="h-7 px-2 bg-white hover:bg-red-50 border border-slate-300 hover:border-red-200 text-slate-600 hover:text-red-700 text-[11px] font-medium rounded-md inline-flex items-center gap-1 whitespace-nowrap"
                             >
@@ -858,7 +1024,7 @@ $rows = $stmt->fetchAll();`;
               ) : (
                 <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
                   {previewGrants.map((g) => (
-                    <div key={g.id} className="p-3 text-xs space-y-0.5">
+                    <div key={g.key} className="p-3 text-xs space-y-0.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono font-semibold text-blue-700 inline-flex items-center gap-1.5">
                           <Database className="w-3.5 h-3.5" />
