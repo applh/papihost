@@ -330,8 +330,7 @@ export default function MariaDbCredentialsTab({
         },
         body: JSON.stringify({
           hostId: activeHost.id,
-          syncGrants: true,
-          runTest: true,
+          mode: 'sync_and_test',
         }),
       });
       const data = await res.json();
@@ -347,14 +346,15 @@ export default function MariaDbCredentialsTab({
         return;
       }
 
-      const testOk = data.testResult?.ok;
+      const testOk = Boolean(data.testResult?.connected ?? data.testResult?.ok);
+      const grantsCount = data.syncedGrants ?? data.grantsSynced ?? 0;
       const version = data.testResult?.server_version
-        ? ` (${data.testResult.server_version})`
+        ? ` (${data.testResult.server_version}${typeof data.testResult?.latency_ms === 'number' ? `, ${data.testResult.latency_ms} ms` : ''})`
         : '';
       setBanner({
         kind: testOk ? 'success' : 'error',
         text: testOk
-          ? `Synced "${profile.alias}" (${data.grantsSynced ?? 0} grants) and verified live MariaDB connection on ${activeHost.name}${version}.`
+          ? `Synced "${profile.alias}" (${grantsCount} grant${grantsCount === 1 ? '' : 's'}) and verified live MariaDB connection on ${activeHost.name}${version}.`
           : `Synced "${profile.alias}" to ${activeHost.name}, but live DB connection test failed: ${data.testResult?.message || 'Check host/credentials.'}`,
       });
     } catch {
