@@ -1,13 +1,16 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BookOpen, Database, FileText, Play, RefreshCw, Shield, Terminal } from 'lucide-react';
 import { callHostProxy } from '@/lib/client/hostProxy';
 import { useHostProxy } from '@/hooks/use-host-proxy';
-import type {
-  MariaDbAccessGrant,
-  MariaDbPublicProfile,
-  MariaDbUseCaseProject,
+import {
+  diagnoseSqlConnectionError,
+  mergeSqlExplorerTargets,
+  type MariaDbAccessGrant,
+  type MariaDbPublicProfile,
+  type MariaDbUseCaseProject,
+  type RemoteMariaDbHostRecord,
 } from '@/lib/mariadbCatalog';
 import MariaDbAccessTab from './mariadb/MariaDbAccessTab';
 import MariaDbCredentialsTab from './mariadb/MariaDbCredentialsTab';
@@ -40,9 +43,13 @@ export default function DatabaseLogsPanel({
   const [templateDraftForAccess, setTemplateDraftForAccess] =
     useState<MariaDbUseCaseProject | null>(null);
 
-  // Live host site/workspace suggestions for Access tab
+  // Live host site/workspace & MariaDB PHP vault discovery
   const [knownSites, setKnownSites] = useState<string[]>([]);
   const [knownWorkspaces, setKnownWorkspaces] = useState<Array<{ id: string; name: string }>>([]);
+  const [remoteMariaDbState, setRemoteMariaDbState] = useState<{
+    hostId: string;
+    databases: RemoteMariaDbHostRecord[];
+  }>({ hostId: '', databases: [] });
 
   // SQL Explorer state
   const [explorerTarget, setExplorerTarget] = useState<string>('default');
@@ -117,8 +124,29 @@ export default function DatabaseLogsPanel({
     };
   }, [token]);
 
-  // Non-blocking lookup of live sites & member workspaces when a PHP host is connected
+  // Non-blocking lookup of live sites, member workspaces & synced PHP host MariaDB aliases
   const activeHostId = activeHost?.id || '';
+
+  const refreshRemoteProfiles = useCallback(async () => {
+    if (!activeHostId) return;
+    try {
+      const res = await callHostProxy({
+        hostId: activeHostId,
+        token,
+        action: 'db.mariadb.list',
+        payload: {},
+      });
+      if (res.ok && Array.isArray(res.data?.databases)) {
+        setRemoteMariaDbState({
+          hostId: activeHostId,
+          databases: res.data.databases as RemoteMariaDbHostRecord[],
+        });
+      }
+    } catch {
+      // Non-blocking: older PHP hosts without MariaDB tools simply omit remote vault entries
+    }
+  }, [activeHostId, token]);
+
   useEffect(() => {
     if (!activeHostId) {
       return;
@@ -141,7 +169,14 @@ export default function DatabaseLogsPanel({
         payload: {},
         signal: controller.signal,
       }).catch(() => null),
-    ]).then(([domainsRes, membersRes]) => {
+      callHostProxy({
+        hostId: activeHostId,
+        token,
+        action: 'db.mariadb.list',
+        payload: {},
+        signal: controller.signal,
+      }).catch(() => null),
+    ]).then(([domainsRes, membersRes, mariaDbRes]) => {
       if (cancelled) return;
       if (domainsRes?.ok && Array.isArray(domainsRes.data?.domains)) {
         const hosts = (domainsRes.data.domains as Array<{ host?: string }>)
@@ -158,6 +193,14 @@ export default function DatabaseLogsPanel({
           .filter((m) => m.id.length > 0);
         setKnownWorkspaces(members);
       }
+      if (mariaDbRes?.ok && Array.isArray(mariaDbRes.data?.databases)) {
+        setRemoteMariaDbState({
+          hostId: activeHostId,
+          databases: mariaDbRes.data.databases as RemoteMariaDbHostRecord[],
+        });
+      } else {
+        setRemoteMariaDbState({ hostId: activeHostId, databases: [] });
+      }
     });
 
     return () => {
@@ -165,6 +208,24 @@ export default function DatabaseLogsPanel({
       controller.abort();
     };
   }, [activeHostId, token]);
+
+  const activeRemoteProfiles = useMemo(
+    () =>
+      activeHostId && remoteMariaDbState.hostId === activeHostId
+        ? remoteMariaDbState.databases
+        : [],
+    [activeHostId, remoteMariaDbState]
+  );
+
+  const explorerTargets = useMemo(
+    () => mergeSqlExplorerTargets(profiles, activeRemoteProfiles),
+    [profiles, activeRemoteProfiles]
+  );
+
+  const syncedHostTargets = useMemo(
+    () => explorerTargets.filter((t) => t.onPhpHost),
+    [explorerTargets]
+  );
 
   const loadTables = useCallback(async () => {
     if (!activeHost) return;
@@ -329,12 +390,22 @@ export default function DatabaseLogsPanel({
     : [];
   const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
 
+  const sqlDiagnosis = useMemo(() => {
+    if (!error) return null;
+    return diagnoseSqlConnectionError(
+      error,
+      explorerTarget === 'default'
+        ? { kind: 'default' }
+        : { kind: 'alias', alias: explorerTarget }
+    );
+  }, [error, explorerTarget]);
+
   const tabs: Array<{
     id: DatabaseSubTab;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: 'mariadb', label: `MariaDB Databases (${profiles.length})`, icon: Database },
+    { id: 'mariadb', label: `MariaDB Databases (${explorerTargets.length})`, icon: Database },
     { id: 'access', label: `Site & Workspace Access (${grants.length})`, icon: Shield },
     { id: 'guide', label: 'Best Practices & Use Cases', icon: BookOpen },
     { id: 'explorer', label: 'SQL Explorer', icon: Terminal },
@@ -405,6 +476,7 @@ export default function DatabaseLogsPanel({
         <MariaDbCredentialsTab
           key={templateDraftForCreds ? `tpl:${templateDraftForCreds.id}` : 'creds'}
           profiles={profiles}
+          remoteProfiles={activeRemoteProfiles}
           grants={grants}
           loading={loadingMariaDb}
           activeHost={activeHost}
@@ -412,9 +484,16 @@ export default function DatabaseLogsPanel({
           templateDraft={templateDraftForCreds}
           onClearTemplateDraft={() => setTemplateDraftForCreds(null)}
           onRefresh={refreshMariaDb}
+          onRefreshRemote={refreshRemoteProfiles}
           onOpenAccessForDatabase={(dbId) => {
             setAccessDbFilter(dbId);
             setSubTab('access');
+          }}
+          onOpenExplorerForAlias={(alias) => {
+            setExplorerTarget(alias);
+            setQueryResult(null);
+            setError(null);
+            setSubTab('explorer');
           }}
           onOpenGuide={() => setSubTab('guide')}
           onNavigate={onNavigate}
@@ -463,8 +542,41 @@ export default function DatabaseLogsPanel({
       {subTab === 'explorer' && activeHost && (
         <div className="space-y-4">
           {error && (
-            <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
-              {error}
+            <div
+              role="alert"
+              className="text-xs text-red-800 bg-red-50 border border-red-200 rounded-xl px-4 py-3.5 space-y-2"
+            >
+              <div className="font-semibold text-red-900">
+                {sqlDiagnosis?.title || 'SQL query error'}
+              </div>
+              <div className="font-mono text-[11px] text-red-700 break-words">{error}</div>
+              {sqlDiagnosis?.hint && (
+                <p className="text-red-800/90 leading-relaxed">{sqlDiagnosis.hint}</p>
+              )}
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                {explorerTarget === 'default' &&
+                  syncedHostTargets.map((target) => (
+                    <button
+                      key={target.alias}
+                      type="button"
+                      onClick={() => {
+                        setExplorerTarget(target.alias);
+                        setQueryResult(null);
+                        setError(null);
+                      }}
+                      className="h-7 px-2.5 bg-white hover:bg-red-100/70 border border-red-300 text-red-900 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap"
+                    >
+                      Switch to MariaDB: {target.alias}
+                    </button>
+                  ))}
+                <button
+                  type="button"
+                  onClick={() => setSubTab('mariadb')}
+                  className="h-7 px-2.5 bg-white hover:bg-red-100/70 border border-red-300 text-red-900 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap"
+                >
+                  Inspect / Fix MariaDB Credentials
+                </button>
+              </div>
             </div>
           )}
 
@@ -482,19 +594,23 @@ export default function DatabaseLogsPanel({
                 onChange={(e) => {
                   setExplorerTarget(e.target.value);
                   setQueryResult(null);
+                  setError(null);
                 }}
                 className="h-8 px-2.5 font-mono text-xs bg-slate-50 border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600"
               >
                 <option value="default">Default Host PDO (config.php db.dsn)</option>
-                {profiles.map((p) => (
-                  <option key={p.id} value={p.alias}>
-                    MariaDB: {p.alias} ({p.database})
+                {explorerTargets.map((t) => (
+                  <option key={t.alias} value={t.alias}>
+                    MariaDB: {t.alias} ({t.database || t.host})
+                    {t.onPhpHost ? ' · synced on host' : ' · not synced yet'}
                   </option>
                 ))}
               </select>
             </div>
             <span className="text-xs text-slate-500">
-              Sync a MariaDB profile to {activeHost.name} first before querying its alias here.
+              {syncedHostTargets.length > 0
+                ? `${syncedHostTargets.length} synced MariaDB alias${syncedHostTargets.length === 1 ? '' : 'es'} detected on ${activeHost.name}.`
+                : `Sync a MariaDB profile to ${activeHost.name} first before querying its alias here.`}
             </span>
           </div>
 

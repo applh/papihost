@@ -15,10 +15,12 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Terminal,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
+import { callHostProxy } from '@/lib/client/hostProxy';
 import {
   HOSTING_PROVIDER_PRESETS,
   buildMariaDbDsnPreview,
@@ -33,11 +35,13 @@ import {
   type MariaDbPublicProfile,
   type MariaDbTlsMode,
   type MariaDbUseCaseProject,
+  type RemoteMariaDbHostRecord,
 } from '@/lib/mariadbCatalog';
 import type { HostItem, NavSection } from '../types';
 
 interface MariaDbCredentialsTabProps {
   profiles: MariaDbPublicProfile[];
+  remoteProfiles: RemoteMariaDbHostRecord[];
   grants: MariaDbAccessGrant[];
   loading: boolean;
   activeHost: HostItem | null;
@@ -45,7 +49,9 @@ interface MariaDbCredentialsTabProps {
   templateDraft: MariaDbUseCaseProject | null;
   onClearTemplateDraft: () => void;
   onRefresh: () => Promise<void>;
+  onRefreshRemote: () => Promise<void>;
   onOpenAccessForDatabase: (databaseId: string) => void;
+  onOpenExplorerForAlias: (alias: string) => void;
   onOpenGuide: () => void;
   onNavigate: (section: NavSection) => void;
 }
@@ -92,6 +98,7 @@ function createDefaultForm(presetId: HostingProviderPresetId = 'ionos'): Profile
 
 export default function MariaDbCredentialsTab({
   profiles,
+  remoteProfiles,
   grants,
   loading,
   activeHost,
@@ -99,7 +106,9 @@ export default function MariaDbCredentialsTab({
   templateDraft,
   onClearTemplateDraft,
   onRefresh,
+  onRefreshRemote,
   onOpenAccessForDatabase,
+  onOpenExplorerForAlias,
   onOpenGuide,
   onNavigate,
 }: MariaDbCredentialsTabProps) {
@@ -130,6 +139,11 @@ export default function MariaDbCredentialsTab({
   );
 
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [syncAfterSave, setSyncAfterSave] = useState<boolean>(true);
+  const [testingRemoteAlias, setTestingRemoteAlias] = useState<string | null>(null);
+  const [remoteTestResults, setRemoteTestResults] = useState<
+    Record<string, { ok: boolean; message: string }>
+  >({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [showConfigSnippet, setShowConfigSnippet] = useState(false);
@@ -150,6 +164,14 @@ export default function MariaDbCredentialsTab({
     [form.presetId]
   );
 
+  const remoteOnlyProfiles = useMemo(() => {
+    const localAliases = new Set(profiles.map((p) => p.alias.toLowerCase()));
+    return remoteProfiles.filter((r) => !localAliases.has(r.alias.toLowerCase()));
+  }, [profiles, remoteProfiles]);
+
+  const hasPasswordEdgeSpaces =
+    form.password.length > 0 && form.password !== form.password.trim();
+
   const kpiStats = useMemo(() => {
     const siteGrants = grants.filter((g) => g.targetType === 'site' && g.enabled).length;
     const workspaceGrants = grants.filter((g) => g.targetType === 'workspace' && g.enabled).length;
@@ -161,13 +183,14 @@ export default function MariaDbCredentialsTab({
       passingChecks += checks.filter((c) => c.status === 'pass').length;
     }
     return {
-      dbCount: profiles.length,
+      dbCount: profiles.length + remoteOnlyProfiles.length,
+      remoteOnlyCount: remoteOnlyProfiles.length,
       siteGrants,
       workspaceGrants,
       totalChecks,
       passingChecks,
     };
-  }, [profiles, grants]);
+  }, [profiles, remoteOnlyProfiles.length, grants]);
 
   const configSnippet = useMemo(
     () => generateMariaDbConfigPhpSnippet(profiles, grants),
@@ -229,6 +252,52 @@ export default function MariaDbCredentialsTab({
     setQuickPasteText('');
     setQuickPasteFeedback(null);
     setFormOpen(true);
+  }
+
+  function openRotateFromRemote(remote: RemoteMariaDbHostRecord) {
+    const lowerHost = (remote.host || '').toLowerCase();
+    const matchedPreset: HostingProviderPresetId =
+      HOSTING_PROVIDER_PRESETS.find(
+        (p) => p.label.toLowerCase() === (remote.provider || '').toLowerCase()
+      )?.id ??
+      (lowerHost.includes('hosting-data.io') || lowerHost.includes('1and1.')
+        ? 'ionos'
+        : lowerHost.endsWith('.mysql.db') || lowerHost.includes('.ovh.')
+          ? 'ovh'
+          : 'custom');
+
+    setEditingId(null);
+    setForm({
+      presetId: matchedPreset,
+      provider: remote.provider || 'Shared Hosting',
+      alias: remote.alias,
+      label: remote.label || remote.alias,
+      host: remote.host || 'localhost',
+      port: String(remote.port || 3306),
+      socket: remote.socket || '',
+      database: remote.database || '',
+      username: remote.username || '',
+      password: '',
+      charset: remote.charset || 'utf8mb4',
+      tlsMode: remote.tls_mode || 'preferred',
+      maxConnections: String(remote.max_connections || 15),
+      allowWrites: Boolean(remote.allow_writes),
+      notes: remote.notes || '',
+    });
+    setShowPassword(false);
+    setFormErrors([]);
+    setQuickPasteOpen(false);
+    setQuickPasteText('');
+    setQuickPasteFeedback(null);
+    setSyncAfterSave(true);
+    setFormOpen(true);
+    setBanner({
+      kind: 'success',
+      text: `Loaded "${remote.alias}" from ${activeHost?.name || 'PHP host'}. Enter the MariaDB password below and save to sync & verify.`,
+    });
+    setTimeout(() => {
+      passwordInputRef.current?.focus();
+    }, 50);
   }
 
   function closeForm() {
@@ -363,6 +432,51 @@ export default function MariaDbCredentialsTab({
         return;
       }
 
+      const savedId: string | undefined =
+        typeof data.database?.id === 'string' ? data.database.id : editingId || undefined;
+      const wasEditing = Boolean(editingId);
+
+      if (activeHost && syncAfterSave && savedId) {
+        const syncRes = await fetch(`/api/mariadb/${encodeURIComponent(savedId)}/sync`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            hostId: activeHost.id,
+            mode: 'sync_and_test',
+          }),
+        });
+        const syncData = await syncRes.json();
+        await Promise.all([onRefresh(), onRefreshRemote()]);
+        if (templateDraft) onClearTemplateDraft();
+        setFormOpen(false);
+        setEditingId(null);
+        setQuickPasteText('');
+        setQuickPasteFeedback(null);
+
+        if (!syncRes.ok || !syncData.ok) {
+          setBanner({
+            kind: 'error',
+            text: `Saved "${validation.value.alias}", but live connection test on ${activeHost.name} failed: ${syncData.error || syncData.testResult?.message || 'Check host, username, and password.'}`,
+          });
+          return;
+        }
+
+        const testOk = Boolean(syncData.testResult?.connected ?? syncData.testResult?.ok);
+        const version = syncData.testResult?.server_version
+          ? ` (${syncData.testResult.server_version}${typeof syncData.testResult?.latency_ms === 'number' ? `, ${syncData.testResult.latency_ms} ms` : ''})`
+          : '';
+        setBanner({
+          kind: testOk ? 'success' : 'error',
+          text: testOk
+            ? `${wasEditing ? 'Updated' : 'Saved'}, synced, and verified "${validation.value.alias}" on ${activeHost.name}${version}.`
+            : `Saved & synced "${validation.value.alias}" to ${activeHost.name}, but connection test failed: ${syncData.testResult?.message || 'Check credentials.'}`,
+        });
+        return;
+      }
+
       await onRefresh();
       if (templateDraft) onClearTemplateDraft();
       setFormOpen(false);
@@ -371,8 +485,8 @@ export default function MariaDbCredentialsTab({
       setQuickPasteFeedback(null);
       setBanner({
         kind: 'success',
-        text: editingId
-          ? `Updated MariaDB profile "${validation.value.alias}" in encrypted control-plane storage.`
+        text: wasEditing
+          ? `Updated MariaDB profile "${validation.value.alias}" locally. Click Sync & Test to push changes to your PHP host.`
           : `Saved MariaDB profile "${validation.value.alias}" (password encrypted at rest with AES-256-GCM).`,
       });
     } catch {
@@ -425,7 +539,7 @@ export default function MariaDbCredentialsTab({
         }),
       });
       const data = await res.json();
-      await onRefresh();
+      await Promise.all([onRefresh(), onRefreshRemote()]);
       if (!res.ok || !data.ok) {
         setBanner({
           kind: 'error',
@@ -455,6 +569,52 @@ export default function MariaDbCredentialsTab({
     }
   }
 
+  async function handleTestRemoteAlias(remote: RemoteMariaDbHostRecord) {
+    if (!activeHost) return;
+    setTestingRemoteAlias(remote.alias);
+    setBanner(null);
+    try {
+      const res = await callHostProxy({
+        hostId: activeHost.id,
+        token,
+        action: 'db.mariadb.test',
+        payload: { alias: remote.alias },
+      });
+      if (!res.ok) {
+        const msg = res.error || `Connection test failed for "${remote.alias}".`;
+        setRemoteTestResults((prev) => ({
+          ...prev,
+          [remote.alias]: { ok: false, message: msg },
+        }));
+        setBanner({
+          kind: 'error',
+          text: `Live connection test for "${remote.alias}" on ${activeHost.name} failed: ${msg}`,
+        });
+        return;
+      }
+      const connected = Boolean(res.data?.connected ?? true);
+      const version =
+        typeof res.data?.server_version === 'string' ? res.data.server_version : 'MariaDB';
+      const latency =
+        typeof res.data?.latency_ms === 'number' ? `, ${res.data.latency_ms} ms` : '';
+      const okMsg = `Connected (${version}${latency})`;
+      setRemoteTestResults((prev) => ({
+        ...prev,
+        [remote.alias]: { ok: connected, message: okMsg },
+      }));
+      setBanner({
+        kind: connected ? 'success' : 'error',
+        text: connected
+          ? `Verified live MariaDB connection for "${remote.alias}" on ${activeHost.name} (${version}${latency}).`
+          : `MariaDB test for "${remote.alias}" did not report connected status.`,
+      });
+    } catch {
+      setBanner({ kind: 'error', text: 'Network error while testing remote MariaDB alias.' });
+    } finally {
+      setTestingRemoteAlias(null);
+    }
+  }
+
   async function handleCopySnippet() {
     try {
       await navigator.clipboard.writeText(configSnippet);
@@ -478,7 +638,11 @@ export default function MariaDbCredentialsTab({
           <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-slate-900">
             {kpiStats.dbCount}
           </div>
-          <div className="mt-0.5 text-xs text-slate-500">AES-256-GCM vault</div>
+          <div className="mt-0.5 text-xs text-slate-500">
+            {kpiStats.remoteOnlyCount > 0
+              ? `${kpiStats.remoteOnlyCount} synced on PHP host`
+              : 'AES-256-GCM vault'}
+          </div>
         </div>
         <div className="p-4 border-b border-slate-200 lg:border-b-0 lg:border-r">
           <div className="text-xs text-slate-500">Active Site Grants</div>
@@ -766,6 +930,8 @@ export default function MariaDbCredentialsTab({
                 <input
                   id="mariadb-alias"
                   type="text"
+                  autoComplete="off"
+                  data-lpignore="true"
                   value={form.alias}
                   onChange={(e) =>
                     setForm((prev) => ({ ...prev, alias: e.target.value }))
@@ -791,6 +957,7 @@ export default function MariaDbCredentialsTab({
                 <input
                   id="mariadb-label"
                   type="text"
+                  autoComplete="off"
                   value={form.label}
                   onChange={(e) => setForm((prev) => ({ ...prev, label: e.target.value }))}
                   placeholder="Production Storefront & Orders"
@@ -808,6 +975,8 @@ export default function MariaDbCredentialsTab({
                 <input
                   id="mariadb-host"
                   type="text"
+                  autoComplete="off"
+                  data-lpignore="true"
                   value={form.host}
                   onChange={(e) => setForm((prev) => ({ ...prev, host: e.target.value }))}
                   placeholder={selectedPreset.defaultHost}
@@ -844,6 +1013,8 @@ export default function MariaDbCredentialsTab({
                 <input
                   id="mariadb-database"
                   type="text"
+                  autoComplete="off"
+                  data-lpignore="true"
                   value={form.database}
                   onChange={(e) => setForm((prev) => ({ ...prev, database: e.target.value }))}
                   placeholder={selectedPreset.dbNameHint}
@@ -861,6 +1032,8 @@ export default function MariaDbCredentialsTab({
                 <input
                   id="mariadb-username"
                   type="text"
+                  autoComplete="off"
+                  data-lpignore="true"
                   value={form.username}
                   onChange={(e) => setForm((prev) => ({ ...prev, username: e.target.value }))}
                   placeholder={selectedPreset.userHint}
@@ -881,6 +1054,7 @@ export default function MariaDbCredentialsTab({
                     id="mariadb-password"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="new-password"
+                    data-lpignore="true"
                     value={form.password}
                     onChange={(e) => setForm((prev) => ({ ...prev, password: e.target.value }))}
                     placeholder={
@@ -899,6 +1073,20 @@ export default function MariaDbCredentialsTab({
                     {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   </button>
                 </div>
+                {hasPasswordEdgeSpaces && (
+                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1">
+                    <span>Leading/trailing spaces detected (can cause 1045 Access denied).</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({ ...prev, password: prev.password.trim() }))
+                      }
+                      className="font-semibold underline hover:text-amber-950 whitespace-nowrap shrink-0"
+                    >
+                      Trim spaces
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="md:col-span-3">
@@ -911,6 +1099,8 @@ export default function MariaDbCredentialsTab({
                 <input
                   id="mariadb-socket"
                   type="text"
+                  autoComplete="off"
+                  data-lpignore="true"
                   value={form.socket}
                   onChange={(e) => setForm((prev) => ({ ...prev, socket: e.target.value }))}
                   placeholder="/run/mysqld/mysqld.sock"
@@ -1008,25 +1198,52 @@ export default function MariaDbCredentialsTab({
               </div>
             </div>
 
-            <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={closeForm}
-                className="h-9 px-4 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg transition-colors whitespace-nowrap"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="h-9 px-4 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap"
-              >
-                {submitting
-                  ? 'Encrypting & Saving...'
-                  : editingId
-                    ? 'Save Changes'
-                    : 'Save MariaDB Credentials'}
-              </button>
+            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              {activeHost ? (
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                  <input
+                    id="mariadb-sync-after-save"
+                    type="checkbox"
+                    checked={syncAfterSave}
+                    onChange={(e) => setSyncAfterSave(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                  />
+                  <span>
+                    Sync &amp; test on <span className="font-medium text-slate-900">{activeHost.name}</span> immediately after saving
+                  </span>
+                </label>
+              ) : (
+                <span className="text-xs text-slate-500">
+                  Connect a PHP host to sync and verify credentials live.
+                </span>
+              )}
+
+              <div className="flex items-center gap-2.5 ml-auto">
+                <button
+                  type="button"
+                  onClick={closeForm}
+                  className="h-9 px-4 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="h-9 px-4 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap"
+                >
+                  {submitting
+                    ? activeHost && syncAfterSave
+                      ? 'Saving & Testing...'
+                      : 'Encrypting & Saving...'
+                    : editingId
+                      ? activeHost && syncAfterSave
+                        ? 'Save & Sync Changes'
+                        : 'Save Changes'
+                      : activeHost && syncAfterSave
+                        ? 'Save, Sync & Test'
+                        : 'Save MariaDB Credentials'}
+                </button>
+              </div>
             </div>
           </form>
         </section>
@@ -1037,7 +1254,7 @@ export default function MariaDbCredentialsTab({
         <section className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
           Loading encrypted MariaDB registry...
         </section>
-      ) : profiles.length === 0 ? (
+      ) : profiles.length === 0 && remoteOnlyProfiles.length === 0 ? (
         <section className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
           <Database className="w-7 h-7 text-slate-400 mx-auto" />
           <div className="space-y-1">
@@ -1067,7 +1284,7 @@ export default function MariaDbCredentialsTab({
             </button>
           </div>
         </section>
-      ) : (
+      ) : profiles.length === 0 ? null : (
         <section className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200">
           {profiles.map((profile) => {
             const dbGrants = grants.filter((g) => g.databaseId === profile.id);
@@ -1126,6 +1343,17 @@ export default function MariaDbCredentialsTab({
                           className={`w-3.5 h-3.5 ${syncingId === profile.id ? 'animate-spin' : ''}`}
                         />
                         <span>{syncingId === profile.id ? 'Syncing...' : 'Sync & Test'}</span>
+                      </button>
+                    )}
+
+                    {activeHost && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenExplorerForAlias(profile.alias)}
+                        className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Terminal className="w-3.5 h-3.5" />
+                        <span>SQL Explorer</span>
                       </button>
                     )}
 
@@ -1235,6 +1463,140 @@ export default function MariaDbCredentialsTab({
               </article>
             );
           })}
+        </section>
+      )}
+
+      {/* Synced on PHP Host Vault (live discovery from storage/data/mariadb.sqlite or config.php) */}
+      {activeHost && remoteOnlyProfiles.length > 0 && (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-900">
+                Synced on {activeHost.name} (PHP Host Vault)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Already stored encrypted on the remote PHP host. Query directly in SQL Explorer,
+                test connectivity, or re-enter the password to rotate credentials.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void onRefreshRemote()}
+              className="h-8 px-3 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Refresh Host Vault</span>
+            </button>
+          </div>
+
+          <div className="divide-y divide-slate-200">
+            {remoteOnlyProfiles.map((remote) => {
+              const dsnPreview = buildMariaDbDsnPreview({
+                host: remote.host,
+                port: remote.port,
+                socket: remote.socket,
+                database: remote.database,
+                charset: remote.charset,
+              });
+              const testStatus = remoteTestResults[remote.alias];
+              return (
+                <article key={remote.alias} className="p-5 space-y-3">
+                  <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span className="font-mono font-semibold text-blue-700">
+                          {remote.alias}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{remote.provider || 'Shared Hosting'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono text-slate-700">
+                          {remote.source === 'config' ? 'config.php' : 'mariadb.sqlite'}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          className={
+                            remote.allow_writes
+                              ? 'text-slate-700 font-medium'
+                              : 'text-amber-700 font-medium'
+                          }
+                        >
+                          {remote.allow_writes ? 'Read & Write' : 'Global Read-Only'}
+                        </span>
+                      </div>
+
+                      <h3 className="font-display text-base font-semibold text-slate-900">
+                        {remote.label || remote.alias}
+                      </h3>
+
+                      <div className="font-mono text-xs text-slate-600 break-all">{dsnPreview}</div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={testingRemoteAlias === remote.alias}
+                        onClick={() => void handleTestRemoteAlias(remote)}
+                        className="h-8 px-3 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${testingRemoteAlias === remote.alias ? 'animate-spin' : ''}`}
+                        />
+                        <span>
+                          {testingRemoteAlias === remote.alias ? 'Testing...' : 'Test Connection'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenExplorerForAlias(remote.alias)}
+                        className="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Terminal className="w-3.5 h-3.5" />
+                        <span>SQL Explorer</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openRotateFromRemote(remote)}
+                        className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Edit / Rotate Password</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <span>
+                        User: <span className="font-mono text-slate-900">{remote.username}</span>
+                      </span>
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span>
+                        Secret:{' '}
+                        <span className="font-mono text-slate-700">
+                          {remote.password_preview || 'encrypted'}
+                        </span>
+                      </span>
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span className="font-mono">TLS {remote.tls_mode}</span>
+                    </div>
+
+                    {testStatus && (
+                      <span
+                        className={`font-mono text-xs ${
+                          testStatus.ok ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {testStatus.message}
+                      </span>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
         </section>
       )}
     </div>

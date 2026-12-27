@@ -4,10 +4,12 @@ import {
   buildMariaDbDsnPreview,
   checkGrantSqlAccess,
   classifySqlStatement,
+  diagnoseSqlConnectionError,
   evaluateMariaDbSecurityPosture,
   generateMariaDbConfigPhpSnippet,
   MARIADB_BEST_PRACTICES,
   MARIADB_USE_CASE_PROJECTS,
+  mergeSqlExplorerTargets,
   normalizeMariaDbAlias,
   parseMariaDbCredentialsSnippet,
   validateMariaDbGrantInput,
@@ -316,4 +318,72 @@ Nom d'utilisateur : cpanel_u1
   assert.equal(parsedEnv.database, 'cpanel_app');
   assert.equal(parsedEnv.username, 'cpanel_u1');
 });
+
+test('mergeSqlExplorerTargets merges remote PHP host vault aliases with local control-plane profiles', () => {
+  const merged = mergeSqlExplorerTargets(
+    [
+      {
+        alias: 'papihost001',
+        label: 'Local Label',
+        database: 'dbs16478200',
+        host: 'db5022209917.hosting-data.io',
+        username: 'dbu1309699',
+      },
+      {
+        alias: 'local_only',
+        label: 'Draft DB',
+        database: 'dbs_draft',
+        host: 'localhost',
+        username: 'draft_u',
+      },
+    ],
+    [
+      {
+        alias: 'papihost001',
+        label: 'Remote Label',
+        database: 'dbs16478200',
+        host: 'db5022209917.hosting-data.io',
+        username: 'dbu1309699',
+        source: 'php_host',
+      },
+      {
+        alias: 'remote_vault',
+        label: 'Synced Only',
+        database: 'dbs9999',
+        host: 'db500001.hosting-data.io',
+        username: 'dbu9999',
+        source: 'php_host',
+      },
+    ]
+  );
+
+  assert.equal(merged.length, 3);
+  assert.deepEqual(
+    merged.map((m) => [m.alias, m.inControlPlane, m.onPhpHost]),
+    [
+      ['local_only', true, false],
+      ['papihost001', true, true],
+      ['remote_vault', false, true],
+    ]
+  );
+  assert.equal(merged[1].label, 'Local Label');
+});
+
+test('diagnoseSqlConnectionError classifies IONOS 1045 errors accurately for default PDO vs alias', () => {
+  const err =
+    "SQLSTATE[HY000] [1045] Access denied for user 'dbu922519'@'infong1630.clienthosting.eu' (using password: YES)";
+
+  const onDefault = diagnoseSqlConnectionError(err, { kind: 'default' });
+  assert.equal(onDefault.code, 'access_denied_1045');
+  assert.equal(onDefault.deniedUser, 'dbu922519');
+  assert.match(onDefault.title, /Default Host PDO/);
+  assert.match(onDefault.hint, /config\/config\.php/);
+
+  const onAlias = diagnoseSqlConnectionError(err, { kind: 'alias', alias: 'papihost001' });
+  assert.equal(onAlias.code, 'access_denied_1045');
+  assert.equal(onAlias.deniedUser, 'dbu922519');
+  assert.match(onAlias.title, /papihost001/);
+  assert.match(onAlias.hint, /hosting-data\.io/);
+});
+
 

@@ -1343,3 +1343,154 @@ export function parseMariaDbCredentialsSnippet(raw: string): ParsedMariaDbCreden
   return result;
 }
 
+export interface RemoteMariaDbHostRecord {
+  alias: string;
+  label: string;
+  provider: string;
+  host: string;
+  port: number;
+  socket: string;
+  database: string;
+  username: string;
+  password_preview: string;
+  has_password: boolean;
+  charset: MariaDbCharset;
+  tls_mode: MariaDbTlsMode;
+  allow_writes: boolean;
+  max_connections: number;
+  notes: string;
+  source: 'php_host' | 'config';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MergedExplorerTarget {
+  alias: string;
+  label: string;
+  database: string;
+  host: string;
+  username: string;
+  inControlPlane: boolean;
+  onPhpHost: boolean;
+  remoteSource?: 'php_host' | 'config';
+}
+
+export function mergeSqlExplorerTargets(
+  localProfiles: ReadonlyArray<
+    Pick<MariaDbPublicProfile, 'alias' | 'label' | 'database' | 'host' | 'username'>
+  >,
+  remoteProfiles: ReadonlyArray<
+    Pick<RemoteMariaDbHostRecord, 'alias' | 'label' | 'database' | 'host' | 'username' | 'source'>
+  >
+): MergedExplorerTarget[] {
+  const byAlias = new Map<string, MergedExplorerTarget>();
+
+  for (const remote of remoteProfiles) {
+    const alias = (remote.alias || '').trim().toLowerCase();
+    if (!alias) continue;
+    byAlias.set(alias, {
+      alias,
+      label: remote.label || alias,
+      database: remote.database || '',
+      host: remote.host || 'localhost',
+      username: remote.username || '',
+      inControlPlane: false,
+      onPhpHost: true,
+      remoteSource: remote.source,
+    });
+  }
+
+  for (const local of localProfiles) {
+    const alias = (local.alias || '').trim().toLowerCase();
+    if (!alias) continue;
+    const existing = byAlias.get(alias);
+    if (existing) {
+      byAlias.set(alias, {
+        ...existing,
+        label: local.label || existing.label,
+        database: local.database || existing.database,
+        host: local.host || existing.host,
+        username: local.username || existing.username,
+        inControlPlane: true,
+      });
+    } else {
+      byAlias.set(alias, {
+        alias,
+        label: local.label || alias,
+        database: local.database || '',
+        host: local.host || 'localhost',
+        username: local.username || '',
+        inControlPlane: true,
+        onPhpHost: false,
+      });
+    }
+  }
+
+  return Array.from(byAlias.values()).sort((a, b) => a.alias.localeCompare(b.alias));
+}
+
+export interface SqlErrorDiagnosis {
+  code: 'access_denied_1045' | 'db_access_denied_1044' | 'host_unreachable' | 'missing_dsn' | 'generic';
+  title: string;
+  hint: string;
+  deniedUser?: string;
+}
+
+export function diagnoseSqlConnectionError(
+  errorMessage: string,
+  target: { kind: 'default' } | { kind: 'alias'; alias: string }
+): SqlErrorDiagnosis {
+  const raw = (errorMessage || '').trim();
+  const targetLabel =
+    target.kind === 'default'
+      ? 'Default Host PDO (config/config.php db.dsn)'
+      : `MariaDB alias "${target.alias}"`;
+
+  const accessDeniedMatch = raw.match(/\[1045\]\s*Access denied for user\s*'([^']+)'/i);
+  if (accessDeniedMatch || /\b1045\b/.test(raw)) {
+    const deniedUser = accessDeniedMatch?.[1];
+    const userNote = deniedUser ? ` for user "${deniedUser}"` : '';
+    const locationHint =
+      target.kind === 'default'
+        ? `SQL Explorer is currently querying ${targetLabel}, not a MariaDB Vault alias. Either select a synced MariaDB alias above, or verify the db.dsn / db.username / db.password values in php-src/config/config.php.`
+        : `MariaDB rejected the password or username/hostname pairing${userNote} stored on the PHP host for ${targetLabel}. On IONOS/shared hosting, each dbu* user only authenticates against its exact db50*.hosting-data.io host — open MariaDB Databases to re-enter the password (check for leading/trailing spaces) and Sync & Test.`;
+    return {
+      code: 'access_denied_1045',
+      title: `Authentication rejected by MariaDB on ${targetLabel}`,
+      hint: locationHint,
+      deniedUser,
+    };
+  }
+
+  if (/\b1044\b/.test(raw) || /Access denied for user .* to database/i.test(raw)) {
+    return {
+      code: 'db_access_denied_1044',
+      title: `Database permission denied on ${targetLabel}`,
+      hint: 'The username/password authenticated, but this DB user does not have privileges on the configured database name (e.g. mismatched dbs* name for this dbu* user).',
+    };
+  }
+
+  if (/\b(2002|2005)\b/.test(raw) || /Name or service not known|No such file or directory|Connection refused/i.test(raw)) {
+    return {
+      code: 'host_unreachable',
+      title: `Cannot reach MariaDB server for ${targetLabel}`,
+      hint: 'Verify the MariaDB hostname (e.g. db50*.hosting-data.io on IONOS instead of localhost), port (3306), or Unix socket path.',
+    };
+  }
+
+  if (/Database DSN is not configured/i.test(raw)) {
+    return {
+      code: 'missing_dsn',
+      title: `No default PDO DSN configured in config/config.php`,
+      hint: 'Switch Query Target above to one of your synced MariaDB aliases, or configure db.dsn in php-src/config/config.php.',
+    };
+  }
+
+  return {
+    code: 'generic',
+    title: `Query error on ${targetLabel}`,
+    hint: '',
+  };
+}
+
+
