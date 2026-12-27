@@ -427,7 +427,7 @@ final class McpServer
             );
         } else {
             $instructions = sprintf(
-                'Authenticated as tier "member" (member "%s") on this PHP shared host. Manage your isolated SQLite databases and ZIP virtual filesystem%s.%s Call papihost_whoami to inspect your identity and allowed tools.',
+                'Authenticated as tier "member" (member "%s") on this PHP shared host. Manage your isolated SQLite databases, query any granted MariaDB aliases, and manage your ZIP virtual filesystem%s.%s Call papihost_whoami to inspect your identity and allowed tools.',
                 $memberId,
                 $allowEmail ? ', and send permitted outbound emails' : '',
                 $expiryNote

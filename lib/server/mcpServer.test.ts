@@ -81,8 +81,27 @@ const PLUGIN_TOOLS = [
   'papihost_plugins_check_updates',
 ] as const;
 
-test('admin scope lists all 82 MCP tools (including 25 domain/form + 21 plugin tools), 7 prompts, and plugin/host resources', async () => {
-  assert.equal(MCP_TOOLS.length, 82);
+const MARIADB_ADMIN_TOOLS = [
+  'papihost_mariadb_capabilities',
+  'papihost_mariadb_list',
+  'papihost_mariadb_upsert',
+  'papihost_mariadb_delete',
+  'papihost_mariadb_test',
+  'papihost_mariadb_grants_list',
+  'papihost_mariadb_grants_set',
+  'papihost_mariadb_grants_revoke',
+  'papihost_mariadb_tables',
+  'papihost_mariadb_describe',
+  'papihost_mariadb_query',
+] as const;
+
+const MARIADB_WORKSPACE_TOOLS = [
+  'papihost_workspace_mariadb_list',
+  'papihost_workspace_mariadb_query',
+] as const;
+
+test('admin scope lists all 95 MCP tools (including 25 domain/form, 21 plugin, and 13 MariaDB tools), 7 prompts, and plugin/host resources', async () => {
+  assert.equal(MCP_TOOLS.length, 95);
   assert.equal(MCP_PROMPTS.length, 7);
 
   const toolsRes = await handleMcpJsonRpc(
@@ -92,7 +111,7 @@ test('admin scope lists all 82 MCP tools (including 25 domain/form + 21 plugin t
   );
   assert.ok(toolsRes && !toolsRes.error);
   const tools = (toolsRes.result as { tools: Array<{ name: string }> }).tools;
-  assert.equal(tools.length, 82);
+  assert.equal(tools.length, 95);
 
   const toolNames = new Set(tools.map((t) => t.name));
   for (const required of [
@@ -121,6 +140,8 @@ test('admin scope lists all 82 MCP tools (including 25 domain/form + 21 plugin t
     'papihost_workspace_vfs_import',
     ...ALL_25_DOMAIN_AND_FORM_TOOLS,
     ...PLUGIN_TOOLS,
+    ...MARIADB_ADMIN_TOOLS,
+    ...MARIADB_WORKSPACE_TOOLS,
   ]) {
     assert.ok(toolNames.has(required), `Missing expected MCP tool: ${required}`);
   }
@@ -137,6 +158,17 @@ test('admin scope lists all 82 MCP tools (including 25 domain/form + 21 plugin t
     .sort();
   assert.equal(phpDomainAndFormTools.length, 25);
   assert.deepEqual(nextDomainAndFormTools, phpDomainAndFormTools);
+
+  // Verify exact parity with PHP McpServer.php for all 13 MariaDB tools (11 admin + 2 workspace)
+  const phpMariaDbTools = Array.from(
+    phpMcp.content.matchAll(/\$this->toolDef\(\s*'(papihost_(?:workspace_)?mariadb_[^']+)'/g),
+    (m) => m[1]
+  ).sort();
+  const nextMariaDbTools = MCP_TOOLS.map((t) => t.name)
+    .filter((name) => name.includes('mariadb_'))
+    .sort();
+  assert.equal(phpMariaDbTools.length, 13);
+  assert.deepEqual(nextMariaDbTools, phpMariaDbTools);
 
   // Verify all 19 native PHP papihost_plugins_* tools exist in Control Plane MCP_TOOLS
   const phpPluginTools = Array.from(
@@ -185,21 +217,27 @@ test('admin scope lists all 82 MCP tools (including 25 domain/form + 21 plugin t
   assert.ok(exParsed.examples.some((e) => e.slug === 'client-portal-site'));
 });
 
-test('member scope restricts tools, resources, and prompts strictly to member workspace (blocks all 25 domain/form tools)', async () => {
+test('member scope restricts tools, resources, and prompts strictly to member workspace (blocks admin domain/form/plugin/MariaDB tools)', async () => {
   const noEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_NO_EMAIL).map((t) => t.name);
-  assert.equal(noEmailTools.length, 12);
+  assert.equal(noEmailTools.length, 14);
   assert.ok(
     noEmailTools.every((name) => name === 'papihost_get_member' || name.startsWith('papihost_workspace_'))
   );
+  assert.ok(noEmailTools.includes('papihost_workspace_mariadb_list'));
+  assert.ok(noEmailTools.includes('papihost_workspace_mariadb_query'));
   assert.equal(noEmailTools.includes('papihost_send_email'), false);
   assert.equal(noEmailTools.includes('papihost_list_hosts'), false);
   assert.equal(noEmailTools.includes('papihost_create_member'), false);
 
   const withEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_WITH_EMAIL).map((t) => t.name);
-  assert.equal(withEmailTools.length, 13);
+  assert.equal(withEmailTools.length, 15);
   assert.ok(withEmailTools.includes('papihost_send_email'));
 
-  for (const adminOnlyTool of [...ALL_25_DOMAIN_AND_FORM_TOOLS, ...PLUGIN_TOOLS]) {
+  for (const adminOnlyTool of [
+    ...ALL_25_DOMAIN_AND_FORM_TOOLS,
+    ...PLUGIN_TOOLS,
+    ...MARIADB_ADMIN_TOOLS,
+  ]) {
     assert.equal(
       noEmailTools.includes(adminOnlyTool),
       false,
@@ -955,4 +993,193 @@ test('admin scope routes plugin tools to exact PHP plugins.* actions and manage-
   assert.equal(regJson.schema, 'papihost.plugin_registry/v1');
   assert.equal(regJson.plugins.length, 19);
 });
+
+test('MariaDB MCP tools route admin and workspace actions accurately and enforce member isolation', async () => {
+  const adminCases: Array<{
+    tool: string;
+    args: Record<string, unknown>;
+    expectedAction: string;
+    expectedPayload: Record<string, unknown>;
+  }> = [
+    {
+      tool: 'papihost_mariadb_capabilities',
+      args: { host_id: 'host-1' },
+      expectedAction: 'db.mariadb.capabilities',
+      expectedPayload: {},
+    },
+    {
+      tool: 'papihost_mariadb_list',
+      args: { host_id: 'host-1' },
+      expectedAction: 'db.mariadb.list',
+      expectedPayload: {},
+    },
+    {
+      tool: 'papihost_mariadb_grants_set',
+      args: {
+        host_id: 'host-1',
+        database_alias: 'shop_prod',
+        target_type: 'site',
+        target_id: 'shop.applh.com',
+        permission: 'read_write',
+        table_prefix: 'shop_',
+        max_rows: 5000,
+      },
+      expectedAction: 'db.mariadb.grants.set',
+      expectedPayload: {
+        database_alias: 'shop_prod',
+        target_type: 'site',
+        target_id: 'shop.applh.com',
+        permission: 'read_write',
+        table_prefix: 'shop_',
+        max_rows: 5000,
+      },
+    },
+    {
+      tool: 'papihost_mariadb_grants_list',
+      args: { host_id: 'host-1', target_type: 'workspace', target_id: 'mem_alice' },
+      expectedAction: 'db.mariadb.grants.list',
+      expectedPayload: { target_type: 'workspace', target_id: 'mem_alice' },
+    },
+    {
+      tool: 'papihost_mariadb_grants_revoke',
+      args: {
+        host_id: 'host-1',
+        database_alias: 'shop_prod',
+        target_type: 'workspace',
+        target_id: 'mem_alice',
+      },
+      expectedAction: 'db.mariadb.grants.revoke',
+      expectedPayload: {
+        database_alias: 'shop_prod',
+        target_type: 'workspace',
+        target_id: 'mem_alice',
+      },
+    },
+    {
+      tool: 'papihost_mariadb_query',
+      args: {
+        host_id: 'host-1',
+        alias: 'shop_prod',
+        sql: 'SELECT * FROM orders LIMIT 5',
+        params: [],
+        max_rows: 50,
+      },
+      expectedAction: 'db.mariadb.query',
+      expectedPayload: {
+        alias: 'shop_prod',
+        sql: 'SELECT * FROM orders LIMIT 5',
+        params: [],
+        max_rows: 50,
+      },
+    },
+  ];
+
+  for (const tc of adminCases) {
+    const calls: Array<{ hostId: string; action: string; payload: Record<string, unknown> }> = [];
+    const res = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: tc.tool,
+        method: 'tools/call',
+        params: { name: tc.tool, arguments: tc.args },
+      },
+      'mcp:mariadb-admin',
+      ADMIN_SCOPE,
+      {
+        invokeAgent: async (hostId, action, payload = {}) => {
+          calls.push({ hostId, action, payload });
+          return { ok: true, action, data: { ok: true }, httpStatus: 200, latencyMs: 4 };
+        },
+      }
+    );
+    assert.ok(res && !res.error);
+    assert.equal((res.result as { isError?: boolean }).isError, false);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].action, tc.expectedAction);
+    assert.deepEqual(calls[0].payload, tc.expectedPayload);
+    assert.equal('host_id' in calls[0].payload, false);
+  }
+
+  // Member token can list & query their own granted MariaDB aliases (member_id automatically pinned)
+  const memberCalls: Array<{ hostId: string; action: string; payload: Record<string, unknown> }> = [];
+  const memberListRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'ws-mdb-list',
+      method: 'tools/call',
+      params: { name: 'papihost_workspace_mariadb_list', arguments: {} },
+    },
+    'mcp:member-alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    {
+      invokeAgent: async (hostId, action, payload = {}) => {
+        memberCalls.push({ hostId, action, payload });
+        return { ok: true, action, data: { count: 1, databases: [] }, httpStatus: 200, latencyMs: 3 };
+      },
+    }
+  );
+  assert.ok(memberListRes && !memberListRes.error);
+  assert.equal((memberListRes.result as { isError?: boolean }).isError, false);
+  assert.equal(memberCalls[0].hostId, 'host-alpha');
+  assert.equal(memberCalls[0].action, 'workspace.mariadb.list');
+  assert.deepEqual(memberCalls[0].payload, { member_id: 'mem_alice' });
+
+  const memberQueryRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'ws-mdb-query',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_mariadb_query',
+        arguments: { alias: 'analytics_ro', mode: 'tables' },
+      },
+    },
+    'mcp:member-alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    {
+      invokeAgent: async (hostId, action, payload = {}) => {
+        memberCalls.push({ hostId, action, payload });
+        return { ok: true, action, data: { tables: [] }, httpStatus: 200, latencyMs: 3 };
+      },
+    }
+  );
+  assert.ok(memberQueryRes && !memberQueryRes.error);
+  assert.equal((memberQueryRes.result as { isError?: boolean }).isError, false);
+  assert.equal(memberCalls[1].action, 'workspace.mariadb.query');
+  assert.equal(memberCalls[1].payload.member_id, 'mem_alice');
+  assert.equal(memberCalls[1].payload.alias, 'analytics_ro');
+
+  // Member token cannot query another member's MariaDB grants or invoke admin MariaDB tools
+  const crossMemberMdb = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'ws-mdb-cross',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_mariadb_list',
+        arguments: { member_id: 'mem_bob' },
+      },
+    },
+    'mcp:member-alice',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  const crossResult = crossMemberMdb?.result as { isError?: boolean; content: Array<{ text: string }> };
+  assert.equal(crossResult.isError, true);
+  assert.match(crossResult.content[0].text, /scoped exclusively to member/i);
+
+  const adminMdbDenied = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'admin-mdb-denied',
+      method: 'tools/call',
+      params: { name: 'papihost_mariadb_grants_set', arguments: {} },
+    },
+    'mcp:member-alice',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  const deniedRes = adminMdbDenied?.result as { isError?: boolean; content: Array<{ text: string }> };
+  assert.equal(deniedRes.isError, true);
+  assert.match(deniedRes.content[0].text, /Access denied/i);
+});
+
 

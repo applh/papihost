@@ -15,11 +15,14 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Server,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { useHostProxy } from '@/hooks/use-host-proxy';
+import type { MariaDbAccessGrant } from '@/lib/mariadbCatalog';
 import WorkspaceMediaPlayer, { type PlayableMediaItem } from '@/components/media/WorkspaceMediaPlayer';
+import WorkspaceMariaDbTab, { type WorkspaceMariaDbGrant } from './WorkspaceMariaDbTab';
 import {
   arrayBufferToBase64,
   base64ToBlob,
@@ -76,11 +79,17 @@ export default function WorkspacesPanel({
 }: WorkspacesPanelProps) {
   const [members, setMembers] = useState<MemberRecord[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<string>(initialMemberId || '');
-  const [subTab, setSubTab] = useState<'sqlite' | 'vfs'>('sqlite');
+  const [subTab, setSubTab] = useState<'sqlite' | 'mariadb' | 'vfs'>('sqlite');
   const [quota, setQuota] = useState<WorkspaceQuotaMetrics | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Granted MariaDB state
+  const [mariaDbGrants, setMariaDbGrants] = useState<WorkspaceMariaDbGrant[]>([]);
+  const [localMariaDbGrants, setLocalMariaDbGrants] = useState<MariaDbAccessGrant[]>([]);
+  const [loadingMariaDb, setLoadingMariaDb] = useState(false);
+  const [mariaDbLoadError, setMariaDbLoadError] = useState<string | null>(null);
 
   // SQLite state
   const [databases, setDatabases] = useState<WorkspaceDbInfo[]>([]);
@@ -255,32 +264,111 @@ export default function WorkspacesPanel({
     [proxyCall]
   );
 
+  const loadWorkspaceMariaDbGrants = useCallback(
+    async (memberId: string) => {
+      if (!memberId) return;
+      setLoadingMariaDb(true);
+      setMariaDbLoadError(null);
+      try {
+        const [liveRes, localRes] = await Promise.all([
+          proxyCall('workspace.mariadb.list', { member_id: memberId }),
+          fetch(`/api/mariadb${activeHost?.id ? `?hostId=${encodeURIComponent(activeHost.id)}` : ''}`, {
+            headers: { Authorization: `Bearer ${token}` },
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null),
+        ]);
+
+        if (liveRes.ok) {
+          const list = Array.isArray(liveRes.data?.databases)
+            ? (liveRes.data.databases as WorkspaceMariaDbGrant[])
+            : [];
+          setMariaDbGrants(list);
+        } else {
+          setMariaDbGrants([]);
+          setMariaDbLoadError(
+            liveRes.error ||
+              'Could not fetch MariaDB grants from PHP host. Upgrade php-src on the host if needed.'
+          );
+        }
+
+        if (localRes && Array.isArray(localRes.grants)) {
+          const normalizedMember = memberId.trim().toLowerCase();
+          const matchingLocal = (localRes.grants as MariaDbAccessGrant[]).filter(
+            (g) => g.targetType === 'workspace' && g.targetId.trim().toLowerCase() === normalizedMember
+          );
+          setLocalMariaDbGrants(matchingLocal);
+        } else {
+          setLocalMariaDbGrants([]);
+        }
+      } finally {
+        setLoadingMariaDb(false);
+      }
+    },
+    [activeHost?.id, proxyCall, token]
+  );
+
   useEffect(() => {
     if (!selectedMemberId) return;
     let cancelled = false;
     (async () => {
-      const res = await proxyCall('workspace.status', { member_id: selectedMemberId });
+      const [statusRes, mariaLiveRes, mariaLocalRes] = await Promise.all([
+        proxyCall('workspace.status', { member_id: selectedMemberId }),
+        proxyCall('workspace.mariadb.list', { member_id: selectedMemberId }),
+        fetch(`/api/mariadb${activeHost?.id ? `?hostId=${encodeURIComponent(activeHost.id)}` : ''}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
       if (cancelled) return;
-      if (!res.ok) {
-        setError(res.error || 'Could not load workspace status.');
-        return;
+      if (!statusRes.ok) {
+        setError(statusRes.error || 'Could not load workspace status.');
+      } else {
+        setError(null);
+        setQuota((statusRes.data?.quota as WorkspaceQuotaMetrics) || null);
+        const dbs = (statusRes.data?.databases as WorkspaceDbInfo[]) || [];
+        setDatabases(dbs);
+        setSelectedDb((current) => {
+          if (current && dbs.some((d) => d.name === current)) return current;
+          return dbs[0]?.name || 'main';
+        });
       }
-      setError(null);
-      setQuota((res.data?.quota as WorkspaceQuotaMetrics) || null);
-      const dbs = (res.data?.databases as WorkspaceDbInfo[]) || [];
-      setDatabases(dbs);
-      setSelectedDb((current) => {
-        if (current && dbs.some((d) => d.name === current)) return current;
-        return dbs[0]?.name || 'main';
-      });
+
+      if (mariaLiveRes.ok) {
+        setMariaDbLoadError(null);
+        setMariaDbGrants(
+          Array.isArray(mariaLiveRes.data?.databases)
+            ? (mariaLiveRes.data.databases as WorkspaceMariaDbGrant[])
+            : []
+        );
+      } else {
+        setMariaDbGrants([]);
+        setMariaDbLoadError(
+          mariaLiveRes.error || 'Could not fetch MariaDB grants from PHP host.'
+        );
+      }
+
+      if (mariaLocalRes && Array.isArray(mariaLocalRes.grants)) {
+        const normalizedMember = selectedMemberId.trim().toLowerCase();
+        setLocalMariaDbGrants(
+          (mariaLocalRes.grants as MariaDbAccessGrant[]).filter(
+            (g) =>
+              g.targetType === 'workspace' &&
+              g.targetId.trim().toLowerCase() === normalizedMember
+          )
+        );
+      } else {
+        setLocalMariaDbGrants([]);
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [selectedMemberId, proxyCall]);
+  }, [selectedMemberId, activeHost?.id, proxyCall, token]);
 
   useEffect(() => {
-    if (!selectedMemberId) return;
+    if (!selectedMemberId || subTab === 'mariadb') return;
     let cancelled = false;
     (async () => {
       if (subTab === 'sqlite') {
@@ -710,6 +798,13 @@ export default function WorkspacesPanel({
     [filteredVfsEntries, selectedVfsPath]
   );
 
+  const pendingMariaDbCount = useMemo(() => {
+    const liveAliases = new Set(mariaDbGrants.map((g) => g.alias.toLowerCase()));
+    return localMariaDbGrants.filter(
+      (g) => g.enabled && !liveAliases.has(g.databaseAlias.toLowerCase())
+    ).length;
+  }, [mariaDbGrants, localMariaDbGrants]);
+
   function handleStepVfsMedia(delta: -1 | 1) {
     if (activeVfsIndex < 0) return;
     const nextEntry = filteredVfsEntries[activeVfsIndex + delta];
@@ -793,8 +888,8 @@ export default function WorkspacesPanel({
         <div>
           <h1 className="font-display text-xl font-bold text-slate-900">Virtual Workspaces</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Isolated per-member SQLite databases and atomic ZIP archive virtual filesystems on{' '}
-            <span className="font-medium text-slate-900">{activeHost.name}</span>.
+            Isolated per-member SQLite databases, granted MariaDB aliases, and atomic ZIP virtual
+            filesystems on <span className="font-medium text-slate-900">{activeHost.name}</span>.
           </p>
         </div>
 
@@ -831,6 +926,21 @@ export default function WorkspacesPanel({
             >
               <Database className="w-3.5 h-3.5" />
               <span>SQLite Databases</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('mariadb')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
+                subTab === 'mariadb'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Server className="w-3.5 h-3.5" />
+              <span>
+                MariaDB Grants ({mariaDbGrants.length}
+                {pendingMariaDbCount > 0 ? `+${pendingMariaDbCount}` : ''})
+              </span>
             </button>
             <button
               type="button"
@@ -878,11 +988,25 @@ export default function WorkspacesPanel({
             </div>
           </div>
 
-          <div className="flex items-center gap-5 text-xs text-slate-600 shrink-0 font-mono tabular-nums">
+          <div className="flex flex-wrap items-center gap-5 text-xs text-slate-600 shrink-0 font-mono tabular-nums">
             <div>
-              DBs: <span className="text-slate-900 font-medium">{quota.db_count}/{quota.max_dbs}</span>{' '}
+              SQLite: <span className="text-slate-900 font-medium">{quota.db_count}/{quota.max_dbs}</span>{' '}
               ({formatBytes(quota.db_bytes)})
             </div>
+            <button
+              type="button"
+              onClick={() => setSubTab('mariadb')}
+              className="text-left hover:text-blue-700 transition-colors"
+              title="Inspect granted MariaDB databases for this workspace"
+            >
+              MariaDB:{' '}
+              <span className="text-blue-700 font-medium">
+                {mariaDbGrants.length} granted
+              </span>
+              {pendingMariaDbCount > 0 && (
+                <span className="text-amber-700"> (+{pendingMariaDbCount} pending)</span>
+              )}
+            </button>
             <div>
               ZIP VFS:{' '}
               <span className="text-slate-900 font-medium">
@@ -906,7 +1030,20 @@ export default function WorkspacesPanel({
         </div>
       )}
 
-      {subTab === 'sqlite' ? (
+      {subTab === 'mariadb' ? (
+        <WorkspaceMariaDbTab
+          token={token}
+          activeHost={activeHost}
+          memberId={selectedMemberId}
+          liveGrants={mariaDbGrants}
+          localGrants={localMariaDbGrants}
+          loadingGrants={loadingMariaDb}
+          loadError={mariaDbLoadError}
+          proxyCall={proxyCall}
+          onReloadGrants={() => loadWorkspaceMariaDbGrants(selectedMemberId)}
+          onNavigate={onNavigate}
+        />
+      ) : subTab === 'sqlite' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Named SQLite DBs + Table List */}
           <section className="lg:col-span-4 bg-white border border-slate-200 rounded-xl overflow-hidden">

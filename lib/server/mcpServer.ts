@@ -1608,6 +1608,225 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  // --- MariaDB Multi-Database & Access Governance Tools (Admin Scope Only) ---
+  {
+    name: 'papihost_mariadb_capabilities',
+    description:
+      'Inspect MariaDB/MySQL PDO driver availability, vault encryption status, and configured max_rows limits on a PHP shared host.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_mariadb_list',
+    description:
+      'List all MariaDB database connection profiles registered on a PHP host (passwords are never returned) along with active grant counts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_mariadb_upsert',
+    description:
+      'Register or update an encrypted MariaDB database connection profile on a PHP host by alias.',
+    inputSchema: {
+      type: 'object',
+      required: ['alias', 'database', 'username'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        alias: { type: 'string', description: 'Short lowercase alias (e.g. app_primary, shop_prod).' },
+        label: { type: 'string', description: 'Human-readable display name.' },
+        provider: { type: 'string', description: 'Hosting provider label (e.g. IONOS, o2switch, cPanel).' },
+        host: { type: 'string', description: 'MariaDB server hostname (e.g. db50123.hosting-data.io or localhost).' },
+        port: { type: 'integer', minimum: 1, maximum: 65535, description: 'TCP port (default 3306).' },
+        socket: { type: 'string', description: 'Optional Unix socket path instead of TCP host/port.' },
+        database: { type: 'string', description: 'MariaDB schema / database name.' },
+        username: { type: 'string', description: 'MariaDB database username.' },
+        password: { type: 'string', description: 'Database password (omit on update to keep existing secret).' },
+        charset: { type: 'string', enum: ['utf8mb4', 'utf8mb3', 'latin1'], description: 'Connection charset (default utf8mb4).' },
+        tls_mode: { type: 'string', enum: ['preferred', 'required', 'disabled'], description: 'TLS transport policy.' },
+        allow_writes: { type: 'boolean', description: 'Allow write queries when permitted by grants (default false).' },
+        max_connections: { type: 'integer', minimum: 1, maximum: 200, description: 'Advisory shared-hosting connection budget.' },
+        notes: { type: 'string', description: 'Operational notes.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_mariadb_delete',
+    description: 'Delete a registered MariaDB database profile and all of its site/workspace grants on a PHP host.',
+    inputSchema: {
+      type: 'object',
+      required: ['alias'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        alias: { type: 'string', description: 'MariaDB alias to delete.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_mariadb_test',
+    description:
+      'Run a live PDO connection health check (SELECT VERSION()) against a registered MariaDB alias from the PHP host.',
+    inputSchema: {
+      type: 'object',
+      required: ['alias'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        alias: { type: 'string', description: 'MariaDB alias to test.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_mariadb_grants_list',
+    description:
+      'List MariaDB site and member workspace access grants on a PHP host, optionally filtered by database_alias, target_type, or target_id.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        database_alias: { type: 'string', description: 'Optional filter by MariaDB alias.' },
+        target_type: { type: 'string', enum: ['site', 'workspace'], description: 'Optional filter by target type.' },
+        target_id: { type: 'string', description: 'Optional filter by site domain hostname or member workspace ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_mariadb_grants_set',
+    description:
+      'Grant or update least-privilege MariaDB access for a site domain (used by plugins via $ctx->getMariaDb) or a member workspace (used by MCP tools).',
+    inputSchema: {
+      type: 'object',
+      required: ['database_alias', 'target_type', 'target_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        database_alias: { type: 'string', description: 'Registered MariaDB alias.' },
+        target_type: { type: 'string', enum: ['site', 'workspace'], description: 'Target kind: site (domain) or workspace (member).' },
+        target_id: { type: 'string', description: 'Domain hostname (for site) or member ID (for workspace).' },
+        permission: { type: 'string', enum: ['read_only', 'read_write'], description: 'SQL permission tier (default read_only).' },
+        allow_ddl: { type: 'boolean', description: 'Permit CREATE/ALTER/DROP when permission is read_write (default false).' },
+        table_prefix: { type: 'string', description: 'Optional enforced table prefix (e.g. shop_).' },
+        max_rows: { type: 'integer', minimum: 1, maximum: 50000, description: 'Max rows returned per API/MCP query (default 5000).' },
+        enabled: { type: 'boolean', description: 'Enable or pause grant (default true).' },
+        notes: { type: 'string', description: 'Access rationale.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_mariadb_grants_revoke',
+    description: 'Revoke a site or member workspace MariaDB access grant on a PHP host.',
+    inputSchema: {
+      type: 'object',
+      required: ['database_alias', 'target_type', 'target_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        database_alias: { type: 'string', description: 'Registered MariaDB alias.' },
+        target_type: { type: 'string', enum: ['site', 'workspace'], description: 'Target kind.' },
+        target_id: { type: 'string', description: 'Site hostname or member workspace ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_mariadb_tables',
+    description: 'List tables, storage engines, and estimated row counts in a registered MariaDB alias (admin scope).',
+    inputSchema: {
+      type: 'object',
+      required: ['alias'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        alias: { type: 'string', description: 'Registered MariaDB alias.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_mariadb_describe',
+    description: 'Describe column definitions for a table in a registered MariaDB alias (admin scope).',
+    inputSchema: {
+      type: 'object',
+      required: ['alias', 'table'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        alias: { type: 'string', description: 'Registered MariaDB alias.' },
+        table: { type: 'string', description: 'Table name to describe.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_mariadb_query',
+    description:
+      'Execute a single parameterized SQL query against a registered MariaDB alias (admin scope; respects alias allow_writes).',
+    inputSchema: {
+      type: 'object',
+      required: ['alias', 'sql'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        alias: { type: 'string', description: 'Registered MariaDB alias.' },
+        sql: { type: 'string', description: 'Single parameterized SQL statement.' },
+        params: { type: 'array', description: 'Optional positional bind parameters.' },
+        max_rows: { type: 'integer', minimum: 1, maximum: 50000, description: 'Maximum rows returned (default 100).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  // --- Member Workspace Granted MariaDB Tools (Member & Admin Scopes) ---
+  {
+    name: 'papihost_workspace_mariadb_list',
+    description:
+      'List all active MariaDB database aliases granted to a member workspace along with their SQL guardrails (permission, allow_ddl, table_prefix, max_rows).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: {
+          type: 'string',
+          description: 'Member workspace ID (optional for member-scoped tokens, which are automatically pinned).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_mariadb_query',
+    description:
+      'Inspect tables, describe schemas, or run a parameterized SQL query against a MariaDB alias granted to a member workspace. Strictly enforces grant permission, allow_ddl, table_prefix, and max_rows.',
+    inputSchema: {
+      type: 'object',
+      required: ['alias'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: {
+          type: 'string',
+          description: 'Member workspace ID (optional for member-scoped tokens, which are automatically pinned).',
+        },
+        alias: { type: 'string', description: 'Granted MariaDB database alias.' },
+        mode: {
+          type: 'string',
+          enum: ['tables', 'describe', 'query'],
+          description: 'Operation mode: tables, describe, or query (default query).',
+        },
+        table: { type: 'string', description: 'Table name when mode is describe.' },
+        sql: { type: 'string', description: 'Single parameterized SQL statement when mode is query.' },
+        params: { type: 'array', description: 'Positional bind parameters.' },
+        max_rows: { type: 'integer', minimum: 1, maximum: 50000, description: 'Max rows to return (clamped to grant max_rows).' },
+      },
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
@@ -1617,6 +1836,8 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_workspace_db_create',
   'papihost_workspace_db_drop',
   'papihost_workspace_db_query',
+  'papihost_workspace_mariadb_list',
+  'papihost_workspace_mariadb_query',
   'papihost_workspace_vfs_list',
   'papihost_workspace_vfs_read',
   'papihost_workspace_vfs_write',
@@ -1998,6 +2219,22 @@ async function executeTool(
           max_rows: typeof args.max_rows === 'number' ? args.max_rows : 100,
         },
       },
+      papihost_workspace_mariadb_list: {
+        action: 'workspace.mariadb.list',
+        payload: { member_id: memberId },
+      },
+      papihost_workspace_mariadb_query: {
+        action: 'workspace.mariadb.query',
+        payload: {
+          member_id: memberId,
+          alias: typeof args.alias === 'string' ? args.alias : '',
+          mode: typeof args.mode === 'string' ? args.mode : 'query',
+          table: typeof args.table === 'string' ? args.table : '',
+          sql: typeof args.sql === 'string' ? args.sql : '',
+          params: Array.isArray(args.params) ? args.params : [],
+          max_rows: typeof args.max_rows === 'number' ? args.max_rows : 200,
+        },
+      },
       papihost_workspace_vfs_list: {
         action: 'workspace.vfs.list',
         payload: {
@@ -2049,6 +2286,59 @@ async function executeTool(
       return toolResult({ error: `Unknown workspace MCP tool: ${name}` }, true);
     }
     return invokeHostAction(invokeAgent, hostId, wsMapped.action, wsMapped.payload, actor);
+  }
+
+  // --- MariaDB Multi-Database & Access Governance tools (Admin Scope Only) ---
+  if (name.startsWith('papihost_mariadb_')) {
+    const restArgs: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(args)) {
+      if (k !== 'host_id' && v !== undefined) {
+        restArgs[k] = v;
+      }
+    }
+
+    const mariaMap: Record<string, { action: string; payload: Record<string, unknown> }> = {
+      papihost_mariadb_capabilities: { action: 'db.mariadb.capabilities', payload: {} },
+      papihost_mariadb_list: { action: 'db.mariadb.list', payload: {} },
+      papihost_mariadb_upsert: { action: 'db.mariadb.upsert', payload: restArgs },
+      papihost_mariadb_delete: {
+        action: 'db.mariadb.delete',
+        payload: { alias: typeof args.alias === 'string' ? args.alias : '' },
+      },
+      papihost_mariadb_test: {
+        action: 'db.mariadb.test',
+        payload: { alias: typeof args.alias === 'string' ? args.alias : '' },
+      },
+      papihost_mariadb_grants_list: { action: 'db.mariadb.grants.list', payload: restArgs },
+      papihost_mariadb_grants_set: { action: 'db.mariadb.grants.set', payload: restArgs },
+      papihost_mariadb_grants_revoke: { action: 'db.mariadb.grants.revoke', payload: restArgs },
+      papihost_mariadb_tables: {
+        action: 'db.mariadb.tables',
+        payload: { alias: typeof args.alias === 'string' ? args.alias : '' },
+      },
+      papihost_mariadb_describe: {
+        action: 'db.mariadb.describe',
+        payload: {
+          alias: typeof args.alias === 'string' ? args.alias : '',
+          table: typeof args.table === 'string' ? args.table : '',
+        },
+      },
+      papihost_mariadb_query: {
+        action: 'db.mariadb.query',
+        payload: {
+          alias: typeof args.alias === 'string' ? args.alias : '',
+          sql: typeof args.sql === 'string' ? args.sql : '',
+          params: Array.isArray(args.params) ? args.params : [],
+          max_rows: typeof args.max_rows === 'number' ? args.max_rows : 100,
+        },
+      },
+    };
+
+    const mariaMapped = mariaMap[name];
+    if (!mariaMapped) {
+      return toolResult({ error: `Unknown MariaDB MCP tool: ${name}` }, true);
+    }
+    return invokeHostAction(invokeAgent, hostId, mariaMapped.action, mariaMapped.payload, actor);
   }
 
   // --- Multi-Domain Hosting tools (Admin Scope Only) ---
@@ -2859,8 +3149,8 @@ export async function handleMcpJsonRpc(
     case 'initialize': {
       const instructions =
         scope.kind === 'member'
-          ? `Authenticated as member "${scope.memberId}" on host "${scope.hostId}". You may inspect and mutate your isolated SQLite databases and ZIP virtual filesystem${scope.allowEmail ? ', and send permitted outbound emails' : ''}.`
-          : 'Use papihost_list_hosts to discover registered PHP shared hosting servers, then inspect health, manage files, deploy atomic bundles, query PDO databases, send emails, manage members, operate member SQLite & ZIP virtual workspaces, manage multi-domain hosting (single_html, proxy, zip_site, plugin_site Site Apps), or manage domain forms and submissions.';
+          ? `Authenticated as member "${scope.memberId}" on host "${scope.hostId}". You may inspect and mutate your isolated SQLite databases, query any granted MariaDB aliases (via papihost_workspace_mariadb_list / papihost_workspace_mariadb_query), and manage your ZIP virtual filesystem${scope.allowEmail ? ', and send permitted outbound emails' : ''}.`
+          : 'Use papihost_list_hosts to discover registered PHP shared hosting servers, then inspect health, manage files, deploy atomic bundles, manage and query PDO/MariaDB databases and site/workspace grants, send emails, manage members, operate member SQLite, MariaDB & ZIP virtual workspaces, manage multi-domain hosting (single_html, proxy, zip_site, plugin_site Site Apps), or manage domain forms and submissions.';
 
       return {
         jsonrpc: '2.0',
@@ -3148,13 +3438,13 @@ export async function handleMcpJsonRpc(
           jsonrpc: '2.0',
           id,
           result: {
-            description: 'Audit a member virtual workspace quota, SQLite databases, and ZIP VFS files.',
+            description: 'Audit a member virtual workspace quota, SQLite databases, granted MariaDB aliases, and ZIP VFS files.',
             messages: [
               {
                 role: 'user',
                 content: {
                   type: 'text',
-                  text: `Call papihost_workspace_status, papihost_workspace_db_list, and papihost_workspace_vfs_list for member "${targetMember}"${hostHint}. Summarize storage quota utilization, named SQLite databases, and virtual files stored in workspace.zip.`,
+                  text: `Call papihost_workspace_status, papihost_workspace_db_list, papihost_workspace_mariadb_list, and papihost_workspace_vfs_list for member "${targetMember}"${hostHint}. Summarize storage quota utilization, named SQLite databases, granted MariaDB aliases (with guardrails), and virtual files stored in workspace.zip.`,
                 },
               },
             ],

@@ -197,7 +197,10 @@ $rows = $stmt->fetchAll();`;
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(validation.value),
+        body: JSON.stringify({
+          ...validation.value,
+          hostId: activeHost?.id,
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
@@ -213,11 +216,16 @@ $rows = $stmt->fetchAll();`;
       setTablePrefix('');
       setNotes('');
       setPreviewKey(`${validation.value.targetType}:${validation.value.targetId}`);
+      const syncSuffix = activeHost
+        ? data.syncedToHost
+          ? ` Synced live to ${activeHost.name}.`
+          : ` Saved locally (${data.syncWarning || `sync from MariaDB Databases to push to ${activeHost.name}`}).`
+        : '';
       setBanner({
         kind: 'success',
         text: `Granted ${validation.value.targetType} "${validation.value.targetId}" ${
           validation.value.permission === 'read_write' ? 'Read & Write' : 'Read-Only'
-        } access to "${selectedProfile?.alias || effectiveDatabaseId}".`,
+        } access to "${selectedProfile?.alias || effectiveDatabaseId}".${syncSuffix}`,
       });
     } catch {
       setFormErrors(['Network error while saving access grant.']);
@@ -241,6 +249,7 @@ $rows = $stmt->fetchAll();`;
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
+          hostId: activeHost?.id,
           targetType: grant.targetType,
           targetId: grant.targetId,
           permission: nextPermission,
@@ -257,6 +266,14 @@ $rows = $stmt->fetchAll();`;
         return;
       }
       await onRefresh();
+      if (activeHost) {
+        setBanner({
+          kind: 'success',
+          text: data.syncedToHost
+            ? `Updated "${grant.targetId}" access to "${grant.databaseAlias}" and synced live to ${activeHost.name}.`
+            : `Updated "${grant.targetId}" locally (${data.syncWarning || `sync to apply on ${activeHost.name}`}).`,
+        });
+      }
     } catch {
       setBanner({ kind: 'error', text: 'Network error while updating access grant.' });
     } finally {
@@ -268,10 +285,10 @@ $rows = $stmt->fetchAll();`;
     setBusyGrantId(grant.id);
     setBanner(null);
     try {
+      const query = new URLSearchParams({ grantId: grant.id });
+      if (activeHost?.id) query.set('hostId', activeHost.id);
       const res = await fetch(
-        `/api/mariadb/${encodeURIComponent(grant.databaseId)}/grants?grantId=${encodeURIComponent(
-          grant.id
-        )}`,
+        `/api/mariadb/${encodeURIComponent(grant.databaseId)}/grants?${query.toString()}`,
         {
           method: 'DELETE',
           headers: { Authorization: `Bearer ${token}` },
@@ -284,9 +301,14 @@ $rows = $stmt->fetchAll();`;
       }
       setConfirmRevokeId(null);
       await onRefresh();
+      const syncSuffix = activeHost
+        ? data.syncedToHost
+          ? ` Synced live to ${activeHost.name}.`
+          : ` (${data.syncWarning || 'local revoke only'})`
+        : '';
       setBanner({
         kind: 'success',
-        text: `Revoked "${grant.targetId}" access to "${grant.databaseAlias}".`,
+        text: `Revoked "${grant.targetId}" access to "${grant.databaseAlias}".${syncSuffix}`,
       });
     } catch {
       setBanner({ kind: 'error', text: 'Network error while revoking access grant.' });
@@ -368,8 +390,8 @@ $rows = $stmt->fetchAll();`;
             </p>
           </div>
           {activeHost && (
-            <span className="text-xs text-slate-500 whitespace-nowrap shrink-0">
-              Sync changes from MariaDB Databases tab to apply on {activeHost.name}
+            <span className="text-xs text-emerald-700 whitespace-nowrap shrink-0">
+              Auto-syncs live to {activeHost.name}
             </span>
           )}
         </div>

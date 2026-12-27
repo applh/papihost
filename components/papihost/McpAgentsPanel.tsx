@@ -142,6 +142,27 @@ function buildPresets(defaultHostId: string): PresetItem[] {
       modes: ['direct-php'],
     },
     {
+      id: 'tools/call:mariadb_list_direct',
+      label: 'tools/call (papihost_mariadb_list)',
+      method: 'tools/call',
+      params: '{"name":"papihost_mariadb_list","arguments":{}}',
+      modes: ['direct-php'],
+    },
+    {
+      id: 'tools/call:mariadb_grants_direct',
+      label: 'tools/call (papihost_mariadb_grants_list)',
+      method: 'tools/call',
+      params: '{"name":"papihost_mariadb_grants_list","arguments":{}}',
+      modes: ['direct-php'],
+    },
+    {
+      id: 'tools/call:ws_mariadb_direct',
+      label: 'tools/call (papihost_workspace_mariadb_list)',
+      method: 'tools/call',
+      params: '{"name":"papihost_workspace_mariadb_list","arguments":{"member_id":"ada-dev"}}',
+      modes: ['direct-php'],
+    },
+    {
       id: 'tools/call:releases_direct',
       label: 'tools/call (papihost_list_releases)',
       method: 'tools/call',
@@ -188,6 +209,20 @@ function buildPresets(defaultHostId: string): PresetItem[] {
       label: 'tools/call (papihost_workspace_status)',
       method: 'tools/call',
       params: `{"name":"papihost_workspace_status","arguments":${withHost('"member_id":"ada-dev"')}}`,
+      modes: ['control-plane'],
+    },
+    {
+      id: 'tools/call:mariadb_list_proxy',
+      label: 'tools/call (papihost_mariadb_list)',
+      method: 'tools/call',
+      params: `{"name":"papihost_mariadb_list","arguments":${withHost()}}`,
+      modes: ['control-plane'],
+    },
+    {
+      id: 'tools/call:ws_mariadb_proxy',
+      label: 'tools/call (papihost_workspace_mariadb_list)',
+      method: 'tools/call',
+      params: `{"name":"papihost_workspace_mariadb_list","arguments":${withHost('"member_id":"ada-dev"')}}`,
       modes: ['control-plane'],
     },
   ];
