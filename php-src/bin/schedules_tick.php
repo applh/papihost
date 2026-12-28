@@ -3,33 +3,24 @@
 declare(strict_types=1);
 
 /**
- * PapiHost MCP v1.4 Scheduled Webhooks CLI cron runner.
- *
- * Shared-hosting crontab example (every minute):
+ * CLI cron job: claims and executes all due PapiHost workspace scheduled webhooks.
+ * Example crontab (every minute):
  *   * * * * * /usr/bin/php /path/to/papihost/bin/schedules_tick.php >/dev/null 2>&1
  */
 
-$root = dirname(__DIR__);
-require_once $root . '/bootstrap.php';
+require_once dirname(__DIR__) . '/src/bootstrap.php';
 
-$configFile = $root . '/config/config.php';
-if (!is_file($configFile)) {
-    fwrite(STDERR, "PapiHost config/config.php not found.\n");
+if (!PapiHost\isConfigured()) {
+    fwrite(STDERR, "PapiHost is not configured yet.\n");
     exit(1);
 }
 
-$config = require $configFile;
-if (!is_array($config)) {
-    fwrite(STDERR, "Invalid PapiHost config/config.php.\n");
-    exit(1);
-}
-
+$config = PapiHost\loadConfig();
 $security = new PapiHost\Security($config);
-$schedules = new PapiHost\ScheduleManager($security, $config);
+$manager = new PapiHost\ScheduleManager($security, $config);
 
-$result = $schedules->tickDueSchedules('cron', 25);
-if (PHP_SAPI === 'cli') {
-    echo json_encode($result, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) . "\n";
-}
+$limit = isset($argv[1]) && is_numeric($argv[1]) ? (int) $argv[1] : 25;
+$result = $manager->tickDueSchedules($limit);
 
-return $result;
+echo json_encode($result, JSON_UNESCAPED_SLASHES) . "\n";
+exit(0);

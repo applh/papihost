@@ -364,22 +364,36 @@ export function verifyMcpAccess(req: NextRequest): {
   actor: string;
   scope: McpTokenScope;
   policy?: McpTokenPolicy;
+  reason?: 'missing' | 'expired' | 'invalid';
+  error?: string;
 } {
   const token = extractBearerToken(req);
-  if (!token) return { ok: false, actor: 'anonymous', scope: { kind: 'admin' } };
+  if (!token) {
+    return {
+      ok: false,
+      actor: 'anonymous',
+      scope: { kind: 'admin' },
+      reason: 'missing',
+      error: 'Unauthorized. Provide Authorization: Bearer <MCP_TOKEN>.',
+    };
+  }
 
   // 1. Allow authenticated admin session token (for in-console MCP Playground)
   if (verifySessionToken(token)) {
     return { ok: true, actor: 'console-admin', scope: { kind: 'admin' } };
   }
 
-  // 2. Check static environment token from PAPIHOST_CONFIG
+  // 2. Check static environment tokens (PAPIHOST_CONFIG.mcp or PAPIHOST_MCP_TOKEN)
   const { mcpToken: envMcp } = resolvePapiHostEnv();
   if (envMcp.length > 0 && timingSafeEqualsString(token, envMcp)) {
     return { ok: true, actor: 'env-mcp-token', scope: { kind: 'admin' } };
   }
+  const directEnvMcp = (process.env.PAPIHOST_MCP_TOKEN || '').trim();
+  if (directEnvMcp.length > 0 && timingSafeEqualsString(token, directEnvMcp)) {
+    return { ok: true, actor: 'env-direct-mcp-token', scope: { kind: 'admin' } };
+  }
 
-  // 3. Check generated hashed MCP tokens
+  // 3. Check generated hashed MCP tokens stored in Control Plane auth.json
   const stored = readAuthFile();
   const incomingHash = crypto.createHash('sha256').update(token).digest();
   for (const item of stored.mcpTokens) {
@@ -389,7 +403,13 @@ export function verifyMcpAccess(req: NextRequest): {
       if (policy?.expires_at) {
         const expMs = Date.parse(policy.expires_at);
         if (Number.isFinite(expMs) && Date.now() > expMs) {
-          return { ok: false, actor: 'expired', scope: { kind: 'admin' } };
+          return {
+            ok: false,
+            actor: 'expired',
+            scope: { kind: 'admin' },
+            reason: 'expired',
+            error: `MCP token "${item.label}" expired at ${policy.expires_at}. Issue a new token in MCP & AI Agents.`,
+          };
         }
       }
       const nowMs = Date.now();
@@ -405,7 +425,14 @@ export function verifyMcpAccess(req: NextRequest): {
     }
   }
 
-  return { ok: false, actor: 'invalid', scope: { kind: 'admin' } };
+  return {
+    ok: false,
+    actor: 'invalid',
+    scope: { kind: 'admin' },
+    reason: 'invalid',
+    error:
+      'Invalid Control Plane MCP bearer token. Issue a Control Plane token in MCP & AI Agents (/api/mcp) or use a Direct PHP token against your PHP host /mcp endpoint.',
+  };
 }
 
 // --- SSRF Protection ---

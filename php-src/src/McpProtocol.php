@@ -4,117 +4,79 @@ declare(strict_types=1);
 namespace PapiHost;
 
 /**
- * Shared MCP 2025-03-26 / v1.4.0 protocol helpers:
- * - Parameter alias normalization (snake_case <-> camelCase)
- * - Scoped token policy sanitization & enforcement
- * - Standardized structuredContent + isError envelope builders
- * - Tool annotations & outputSchema inference
- * - /.well-known/mcp.json discovery manifest builder
+ * Shared MCP v1.4 protocol helpers: policy sanitization & enforcement,
+ * argument alias normalization, exception classification, structured tool
+ * envelopes, tool annotations/output schemas, and /.well-known/mcp.json builder.
  */
 final class McpProtocol
 {
-    public const SERVER_VERSION = '1.4.0';
     public const PROTOCOL_VERSION = '2025-03-26';
+    public const SERVER_NAME = 'papihost-php-mcp';
+    public const SERVER_VERSION = '1.4.0';
+
+    /** @var string[] */
+    private const ALLOWED_CAPABILITIES = [
+        'sqlite',
+        'mariadb',
+        'vfs',
+        'kv',
+        'schedules',
+        'email',
+        'files',
+        'deploy',
+        'domains',
+        'forms',
+        'plugins',
+        'members',
+        'backups',
+        'cron',
+        'tokens',
+        'hosts',
+    ];
+
+    /** @var string[] */
+    private const META_TOOLS = [
+        'papihost_whoami',
+        'papihost_server_status',
+    ];
 
     /** @var array<string, string> */
-    private const GLOBAL_CAMEL_MAP = [
+    private const ARG_ALIASES = [
+        'hostId' => 'host_id',
         'memberId' => 'member_id',
+        'db' => 'db_name',
         'dbName' => 'db_name',
-        'autoCreate' => 'auto_create',
         'dryRun' => 'dry_run',
-        'readOnly' => 'read_only',
+        'autoCreate' => 'auto_create',
         'maxRows' => 'max_rows',
-        'ifMatch' => 'if_match',
+        'maxDepth' => 'max_depth',
+        'maxMatches' => 'max_matches',
         'ttlSeconds' => 'ttl_seconds',
         'ttlMode' => 'ttl_mode',
-        'vfsPath' => 'vfs_path',
         'fromPath' => 'from_path',
         'toPath' => 'to_path',
-        'contentBase64' => 'content_base64',
-        'idempotencyKey' => 'idempotency_key',
-        'replyTo' => 'reply_to',
-        'vfsAttachments' => 'vfs_attachments',
-        'fromName' => 'from_name',
-        'fromEmail' => 'from_email',
-        'cronExpr' => 'cron_expr',
-        'intervalSeconds' => 'interval_seconds',
-        'signingSecret' => 'signing_secret',
-        'maxRetries' => 'max_retries',
         'scheduleId' => 'schedule_id',
-        'expiresInSeconds' => 'expires_in_seconds',
+        'signingSecret' => 'signing_secret',
+        'intervalSeconds' => 'interval_seconds',
+        'maxRetries' => 'max_retries',
         'allowEmail' => 'allow_email',
-        'clearOpcache' => 'clear_opcache',
-        'stripRoot' => 'strip_root',
-        'preservePaths' => 'preserve_paths',
-        'maintenanceMode' => 'maintenance_mode',
-        'zipBase64' => 'zip_base64',
-        'uploadId' => 'upload_id',
-        'chunkIndex' => 'chunk_index',
-        'totalChunks' => 'total_chunks',
-        'chunkBase64' => 'chunk_base64',
-        'expectedSha256' => 'expected_sha256',
-        'maxResults' => 'max_results',
-        'isRegex' => 'is_regex',
-        'caseSensitive' => 'case_sensitive',
-        'includeContent' => 'include_content',
+        'expiresAt' => 'expires_at',
+        'expiresInHours' => 'expires_in_hours',
+        'expiresInDays' => 'expires_in_days',
+        'idempotencyKey' => 'idempotency_key',
+        'vfsAttachments' => 'vfs_attachments',
+        'messageId' => 'message_id',
+        'replyTo' => 'reply_to',
+        'fromName' => 'from_name',
+        'includeRevoked' => 'include_revoked',
+        'includeHtml' => 'include_html',
+        'tokenId' => 'token_id',
+        'ifMatch' => 'if_match',
+        'quotaMb' => 'quota_mb',
+        'roleExpiresAt' => 'role_expires_at',
     ];
 
     /**
-     * Normalizes camelCase & convenience parameter aliases into canonical snake_case keys.
-     *
-     * @param array<string, mixed> $args
-     * @return array<string, mixed>
-     */
-    public static function normalizeArguments(string $toolName, array $args): array
-    {
-        $out = $args;
-
-        foreach (self::GLOBAL_CAMEL_MAP as $camel => $snake) {
-            if (!array_key_exists($snake, $out) && array_key_exists($camel, $out)) {
-                $out[$snake] = $out[$camel];
-            }
-        }
-
-        // Preserve MariaDB `database` parameter while allowing `database` -> `db_name` for SQLite workspace tools
-        $isSqliteWorkspaceTool = str_starts_with($toolName, 'papihost_workspace_db_');
-        if ($isSqliteWorkspaceTool && !array_key_exists('db_name', $out) && array_key_exists('database', $out)) {
-            $out['db_name'] = $out['database'];
-        }
-        if ($isSqliteWorkspaceTool && !array_key_exists('db_name', $out) && array_key_exists('db', $out)) {
-            $out['db_name'] = $out['db'];
-        }
-
-        // Support `cron` shorthand for schedules
-        if (str_starts_with($toolName, 'papihost_workspace_schedule_') && !array_key_exists('cron_expr', $out) && array_key_exists('cron', $out)) {
-            $out['cron_expr'] = $out['cron'];
-        }
-
-        // Support `from` / `to` aliases for VFS move
-        if ($toolName === 'papihost_workspace_vfs_move') {
-            if (!array_key_exists('from_path', $out) && array_key_exists('from', $out)) {
-                $out['from_path'] = $out['from'];
-            }
-            if (!array_key_exists('to_path', $out) && array_key_exists('to', $out)) {
-                $out['to_path'] = $out['to'];
-            }
-        }
-
-        // Support `ttl` shorthand on KV / VFS
-        if (
-            (str_starts_with($toolName, 'papihost_workspace_kv_') || str_starts_with($toolName, 'papihost_workspace_vfs_'))
-            && !array_key_exists('ttl_seconds', $out)
-            && array_key_exists('ttl', $out)
-        ) {
-            $out['ttl_seconds'] = $out['ttl'];
-        }
-
-        return $out;
-    }
-
-    /**
-     * Sanitizes a token policy object to safe bounded primitives.
-     *
-     * @param mixed $raw
      * @return array<string, mixed>|null
      */
     public static function sanitizePolicy(mixed $raw): ?array
@@ -125,72 +87,73 @@ final class McpProtocol
 
         $policy = [];
 
-        if (isset($raw['tenant']) && is_string($raw['tenant'])) {
-            $tenant = strtolower(trim($raw['tenant']));
-            if ($tenant !== '' && preg_match('/^[a-z0-9._-]{1,64}$/', $tenant) === 1) {
-                $policy['tenant'] = $tenant;
-            }
-        }
-
-        $prefixFields = [
-            'allowed_db_prefixes',
-            'allowed_vfs_prefixes',
-            'allowed_kv_prefixes',
-            'allowed_schedule_prefixes',
-        ];
-
-        foreach ($prefixFields as $field) {
-            if (!isset($raw[$field]) || !is_array($raw[$field])) {
-                continue;
-            }
-            $clean = [];
-            foreach ($raw[$field] as $item) {
-                if (!is_string($item)) {
+        if (isset($raw['capabilities']) && is_array($raw['capabilities'])) {
+            $caps = [];
+            foreach ($raw['capabilities'] as $cap) {
+                if (!is_string($cap)) {
                     continue;
                 }
-                $val = trim($item);
-                if ($val === '' || str_contains($val, '..') || str_contains($val, "\0")) {
-                    continue;
+                $c = strtolower(trim($cap));
+                if ($c !== '' && in_array($c, self::ALLOWED_CAPABILITIES, true) && !in_array($c, $caps, true)) {
+                    $caps[] = $c;
                 }
-                if (strlen($val) > 120) {
-                    $val = substr($val, 0, 120);
-                }
-                $clean[] = $val;
-                if (count($clean) >= 32) {
+                if (count($caps) >= 32) {
                     break;
                 }
             }
-            if (count($clean) > 0) {
-                $policy[$field] = array_values(array_unique($clean));
+            if (count($caps) > 0) {
+                $policy['capabilities'] = $caps;
             }
         }
 
-        if (isset($raw['capabilities']) && is_array($raw['capabilities'])) {
-            $allowedCaps = ['sqlite', 'mariadb', 'vfs', 'email', 'kv', 'schedules', 'files', 'deploy', 'domains', 'plugins', 'admin'];
-            $caps = [];
-            foreach ($raw['capabilities'] as $cap) {
-                if (is_string($cap)) {
-                    $c = strtolower(trim($cap));
-                    if (in_array($c, $allowedCaps, true)) {
-                        $caps[] = $c;
-                    }
+        if (isset($raw['allowed_dbs']) && is_array($raw['allowed_dbs'])) {
+            $dbs = self::sanitizeStringList($raw['allowed_dbs'], 64, 48, true);
+            if (count($dbs) > 0) {
+                $policy['allowed_dbs'] = $dbs;
+            }
+        }
+
+        if (isset($raw['allowed_vfs_prefixes']) && is_array($raw['allowed_vfs_prefixes'])) {
+            $prefixes = [];
+            foreach ($raw['allowed_vfs_prefixes'] as $item) {
+                if (!is_string($item)) {
+                    continue;
+                }
+                $norm = ltrim(str_replace('\\', '/', trim($item)), '/');
+                if ($norm !== '' && strlen($norm) <= 160 && !in_array($norm, $prefixes, true)) {
+                    $prefixes[] = $norm;
+                }
+                if (count($prefixes) >= 64) {
+                    break;
                 }
             }
-            if (count($caps) > 0) {
-                $policy['capabilities'] = array_values(array_unique($caps));
+            if (count($prefixes) > 0) {
+                $policy['allowed_vfs_prefixes'] = $prefixes;
             }
         }
 
-        if (array_key_exists('read_only', $raw)) {
-            $policy['read_only'] = (bool) $raw['read_only'];
+        if (isset($raw['allowed_kv_prefixes']) && is_array($raw['allowed_kv_prefixes'])) {
+            $kvPrefixes = self::sanitizeStringList($raw['allowed_kv_prefixes'], 64, 120, false);
+            if (count($kvPrefixes) > 0) {
+                $policy['allowed_kv_prefixes'] = $kvPrefixes;
+            }
         }
-        if (array_key_exists('email_sandbox', $raw)) {
-            $policy['email_sandbox'] = (bool) $raw['email_sandbox'];
+
+        if (($raw['read_only'] ?? false) === true) {
+            $policy['read_only'] = true;
         }
+
         if (isset($raw['email_daily_cap']) && is_numeric($raw['email_daily_cap'])) {
-            $cap = (int) $raw['email_daily_cap'];
-            if ($cap >= 0 && $cap <= 100000) {
+            $cap = (int) floor((float) $raw['email_daily_cap']);
+            if ($cap >= 0 && $cap <= 10000) {
                 $policy['email_daily_cap'] = $cap;
+            }
+        }
+
+        if (isset($raw['expires_at']) && is_string($raw['expires_at']) && trim($raw['expires_at']) !== '') {
+            $ts = strtotime(trim($raw['expires_at']));
+            if ($ts !== false) {
+                $policy['expires_at'] = gmdate('c', $ts);
             }
         }
 
@@ -198,257 +161,212 @@ final class McpProtocol
     }
 
     /**
-     * Checks whether a value matches at least one allowed prefix (supports optional trailing `*`).
-     *
-     * @param string[] $prefixes
-     */
-    public static function matchesPrefix(string $value, array $prefixes): bool
-    {
-        if (count($prefixes) === 0) {
-            return true;
-        }
-        $normalized = ltrim(str_replace('\\', '/', trim($value)), '/');
-        foreach ($prefixes as $prefix) {
-            $p = ltrim(str_replace('\\', '/', trim($prefix)), '/');
-            if ($p === '*' || $p === '') {
-                return true;
-            }
-            if (str_ends_with($p, '*')) {
-                $stem = substr($p, 0, -1);
-                if ($stem === '' || str_starts_with($normalized, $stem)) {
-                    return true;
-                }
-            } elseif (str_starts_with($normalized, $p)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Infers the capability pillar for a tool name.
-     */
-    public static function inferToolCapability(string $toolName): ?string
-    {
-        if (str_starts_with($toolName, 'papihost_workspace_db_')) {
-            return 'sqlite';
-        }
-        if (str_contains($toolName, 'mariadb')) {
-            return 'mariadb';
-        }
-        if (str_starts_with($toolName, 'papihost_workspace_vfs_')) {
-            return 'vfs';
-        }
-        if (str_contains($toolName, 'email')) {
-            return 'email';
-        }
-        if (str_starts_with($toolName, 'papihost_workspace_kv_')) {
-            return 'kv';
-        }
-        if (str_starts_with($toolName, 'papihost_workspace_schedule_') || str_starts_with($toolName, 'papihost_workspace_webhook_') || $toolName === 'papihost_schedules_tick') {
-            return 'schedules';
-        }
-        if (str_starts_with($toolName, 'papihost_domain_') || str_starts_with($toolName, 'papihost_form_')) {
-            return 'domains';
-        }
-        if (str_starts_with($toolName, 'papihost_plugin_')) {
-            return 'plugins';
-        }
-        if (in_array($toolName, ['papihost_list_files', 'papihost_read_file', 'papihost_write_file', 'papihost_delete_file', 'papihost_mkdir', 'papihost_search_files'], true)) {
-            return 'files';
-        }
-        if (str_contains($toolName, 'deploy') || str_contains($toolName, 'rollback') || str_contains($toolName, 'upgrade_project') || str_contains($toolName, 'stage_zip')) {
-            return 'deploy';
-        }
-        return null;
-    }
-
-    /**
-     * Enforces scoped token policy before tool execution.
-     *
      * @param array<string, mixed>|null $policy
      * @param array<string, mixed> $args
+     * @throws McpException
      */
-    public static function enforceTokenPolicy(
-        ?array $policy,
-        string $toolName,
-        array $args,
-        bool $isMutating
-    ): void {
+    public static function enforceTokenPolicy(?array $policy, string $toolName, array $args, bool $isMutating): void
+    {
         if ($policy === null || count($policy) === 0) {
             return;
         }
 
-        // Introspection tools are always allowed
-        if (in_array($toolName, ['papihost_whoami', 'papihost_server_status', 'papihost_workspace_summary'], true)) {
+        if (isset($policy['expires_at']) && is_string($policy['expires_at'])) {
+            $expTs = strtotime($policy['expires_at']);
+            if ($expTs !== false && time() > $expTs) {
+                throw new McpException(McpException::UNAUTHORIZED, 'MCP token policy expiration timestamp has passed.', [], 401);
+            }
+        }
+
+        if (in_array($toolName, self::META_TOOLS, true)) {
             return;
         }
 
-        // 1. Read-only policy guardrail
-        $dryRun = (bool) ($args['dry_run'] ?? false);
-        if (!empty($policy['read_only']) && $isMutating && !$dryRun) {
+        $isDryRun = (bool) ($args['dry_run'] ?? false);
+        if (($policy['read_only'] ?? false) === true && $isMutating && !$isDryRun) {
             throw new McpException(
                 McpException::FORBIDDEN,
-                "Token policy is read-only and cannot invoke mutating tool '{$toolName}'.",
-                ['tool' => $toolName, 'policy_rule' => 'read_only'],
+                sprintf('Access denied by read_only token policy: tool "%s" performs a write operation.', $toolName),
+                ['tool' => $toolName],
                 403
             );
         }
 
-        // 2. Capability allowlist
         if (isset($policy['capabilities']) && is_array($policy['capabilities']) && count($policy['capabilities']) > 0) {
             $cap = self::inferToolCapability($toolName);
             if ($cap !== null && !in_array($cap, $policy['capabilities'], true)) {
                 throw new McpException(
                     McpException::FORBIDDEN,
-                    "Token policy does not grant '{$cap}' capability for tool '{$toolName}'.",
-                    ['tool' => $toolName, 'required_capability' => $cap],
+                    sprintf('Access denied by token policy: capability "%s" is not enabled for this token.', $cap),
+                    ['capability' => $cap, 'tool' => $toolName],
                     403
                 );
             }
         }
 
-        // 3. SQLite DB prefix fence
-        if (str_starts_with($toolName, 'papihost_workspace_db_') && isset($policy['allowed_db_prefixes']) && is_array($policy['allowed_db_prefixes'])) {
-            $dbName = (string) ($args['db_name'] ?? '');
-            if ($dbName !== '' && !self::matchesPrefix($dbName, $policy['allowed_db_prefixes'])) {
+        if (isset($policy['allowed_dbs']) && is_array($policy['allowed_dbs']) && count($policy['allowed_dbs']) > 0) {
+            $dbCandidate = '';
+            if (isset($args['db_name']) && is_string($args['db_name']) && trim($args['db_name']) !== '') {
+                $dbCandidate = strtolower(trim($args['db_name']));
+            } elseif (isset($args['alias']) && is_string($args['alias']) && trim($args['alias']) !== '') {
+                $dbCandidate = strtolower(trim($args['alias']));
+            }
+            if ($dbCandidate !== '' && !in_array($dbCandidate, $policy['allowed_dbs'], true)) {
                 throw new McpException(
                     McpException::FORBIDDEN,
-                    "Database '{$dbName}' is outside this token's allowed_db_prefixes policy.",
-                    ['db_name' => $dbName, 'allowed_db_prefixes' => $policy['allowed_db_prefixes']],
+                    sprintf('Access denied by token policy: database "%s" is not in allowed_dbs.', $dbCandidate),
+                    ['db' => $dbCandidate],
                     403
                 );
             }
         }
 
-        // 4. VFS path prefix fence
         if (
-            (str_starts_with($toolName, 'papihost_workspace_vfs_') || $toolName === 'papihost_workspace_db_backup_to_vfs')
-            && isset($policy['allowed_vfs_prefixes'])
-            && is_array($policy['allowed_vfs_prefixes'])
+            isset($policy['allowed_vfs_prefixes']) &&
+            is_array($policy['allowed_vfs_prefixes']) &&
+            count($policy['allowed_vfs_prefixes']) > 0 &&
+            str_contains($toolName, '_vfs_')
         ) {
-            $pathsToCheck = [];
-            foreach (['path', 'vfs_path', 'from_path', 'to_path', 'prefix'] as $key) {
-                if (isset($args[$key]) && is_string($args[$key]) && trim($args[$key]) !== '') {
-                    $pathsToCheck[] = trim($args[$key]);
+            foreach (['path', 'from_path', 'to_path', 'prefix'] as $key) {
+                if (!isset($args[$key]) || !is_string($args[$key]) || trim($args[$key]) === '') {
+                    continue;
                 }
-            }
-            foreach ($pathsToCheck as $p) {
-                if (!self::matchesPrefix($p, $policy['allowed_vfs_prefixes'])) {
+                $candidate = ltrim(str_replace('\\', '/', trim($args[$key])), '/');
+                $allowed = false;
+                foreach ($policy['allowed_vfs_prefixes'] as $prefix) {
+                    if (is_string($prefix) && str_starts_with($candidate, $prefix)) {
+                        $allowed = true;
+                        break;
+                    }
+                }
+                if (!$allowed) {
                     throw new McpException(
                         McpException::FORBIDDEN,
-                        "VFS path '{$p}' is outside this token's allowed_vfs_prefixes policy.",
-                        ['path' => $p, 'allowed_vfs_prefixes' => $policy['allowed_vfs_prefixes']],
+                        sprintf('Access denied by token policy: VFS path "%s" is outside allowed_vfs_prefixes.', $candidate),
+                        ['path' => $candidate],
                         403
                     );
                 }
             }
         }
 
-        // 5. KV prefix fence
-        if (str_starts_with($toolName, 'papihost_workspace_kv_') && isset($policy['allowed_kv_prefixes']) && is_array($policy['allowed_kv_prefixes'])) {
-            $k = (string) ($args['key'] ?? ($args['prefix'] ?? ''));
-            if ($k !== '' && !self::matchesPrefix($k, $policy['allowed_kv_prefixes'])) {
-                throw new McpException(
-                    McpException::FORBIDDEN,
-                    "KV key '{$k}' is outside this token's allowed_kv_prefixes policy.",
-                    ['key' => $k, 'allowed_kv_prefixes' => $policy['allowed_kv_prefixes']],
-                    403
-                );
+        if (
+            isset($policy['allowed_kv_prefixes']) &&
+            is_array($policy['allowed_kv_prefixes']) &&
+            count($policy['allowed_kv_prefixes']) > 0 &&
+            str_contains($toolName, '_kv_')
+        ) {
+            $kvKey = '';
+            if (isset($args['key']) && is_string($args['key']) && trim($args['key']) !== '') {
+                $kvKey = trim($args['key']);
+            } elseif (isset($args['prefix']) && is_string($args['prefix']) && trim($args['prefix']) !== '') {
+                $kvKey = trim($args['prefix']);
             }
-        }
-
-        // 6. Schedule prefix fence
-        if (str_starts_with($toolName, 'papihost_workspace_schedule_') && isset($policy['allowed_schedule_prefixes']) && is_array($policy['allowed_schedule_prefixes'])) {
-            $name = (string) ($args['name'] ?? '');
-            if ($name !== '' && !self::matchesPrefix($name, $policy['allowed_schedule_prefixes'])) {
-                throw new McpException(
-                    McpException::FORBIDDEN,
-                    "Schedule name '{$name}' is outside this token's allowed_schedule_prefixes policy.",
-                    ['name' => $name, 'allowed_schedule_prefixes' => $policy['allowed_schedule_prefixes']],
-                    403
-                );
+            if ($kvKey !== '') {
+                $allowed = false;
+                foreach ($policy['allowed_kv_prefixes'] as $prefix) {
+                    if (is_string($prefix) && str_starts_with($kvKey, $prefix)) {
+                        $allowed = true;
+                        break;
+                    }
+                }
+                if (!$allowed) {
+                    throw new McpException(
+                        McpException::FORBIDDEN,
+                        sprintf('Access denied by token policy: KV key "%s" is outside allowed_kv_prefixes.', $kvKey),
+                        ['key' => $kvKey],
+                        403
+                    );
+                }
             }
         }
     }
 
     /**
-     * Classifies arbitrary exceptions into standardized MCP v1.4 typed error codes.
-     *
+     * @param array<string, mixed> $rawArgs
+     * @return array<string, mixed>
+     */
+    public static function normalizeArguments(string $toolName, array $rawArgs): array
+    {
+        $normalized = $rawArgs;
+        foreach (self::ARG_ALIASES as $alias => $canonical) {
+            if (array_key_exists($alias, $rawArgs) && !array_key_exists($canonical, $normalized)) {
+                $normalized[$canonical] = $rawArgs[$alias];
+            }
+        }
+        if (array_key_exists('by', $rawArgs) && !array_key_exists('delta', $normalized)) {
+            $normalized['delta'] = $rawArgs['by'];
+        }
+        if (array_key_exists('delta', $rawArgs) && !array_key_exists('by', $normalized)) {
+            $normalized['by'] = $rawArgs['delta'];
+        }
+        if (array_key_exists('id', $rawArgs) && !array_key_exists('schedule_id', $normalized) && str_contains($toolName, 'schedule')) {
+            $normalized['schedule_id'] = $rawArgs['id'];
+        }
+        return $normalized;
+    }
+
+    /**
      * @return array{code: string, message: string, details: array<string, mixed>}
      */
     public static function classifyException(\Throwable $e): array
     {
         if ($e instanceof McpException) {
             return [
-                'code' => $e->errorCode(),
+                'code' => $e->getErrorCode(),
                 'message' => $e->getMessage(),
-                'details' => $e->details(),
+                'details' => $e->getDetails(),
             ];
         }
 
         $msg = $e->getMessage();
         $lower = strtolower($msg);
 
-        if (str_contains($lower, 'not found') && (str_contains($lower, 'database') || str_contains($lower, 'db'))) {
-            $code = McpException::DB_NOT_FOUND;
-        } elseif (str_contains($lower, 'not found') || str_contains($lower, 'does not exist')) {
-            $code = McpException::FILE_NOT_FOUND;
-        } elseif (str_contains($lower, 'conflict') || str_contains($lower, 'already exists') || str_contains($lower, 'etag') || str_contains($lower, 'if_match')) {
-            $code = McpException::CONFLICT;
-        } elseif (str_contains($lower, 'quota') || str_contains($lower, 'exceeds') || str_contains($lower, 'limit reached')) {
-            $code = McpException::QUOTA_EXCEEDED;
-        } elseif (str_contains($lower, 'rate limit') || str_contains($lower, 'too many')) {
-            $code = McpException::RATE_LIMITED;
-        } elseif (str_contains($lower, 'unauthorized') || str_contains($lower, 'bearer')) {
-            $code = McpException::UNAUTHORIZED;
-        } elseif (str_contains($lower, 'forbidden') || str_contains($lower, 'not permitted') || str_contains($lower, 'read-only') || str_contains($lower, 'blocked') || str_contains($lower, 'requires')) {
-            $code = McpException::FORBIDDEN;
-        } elseif (str_contains($lower, 'timeout') || str_contains($lower, 'timed out')) {
-            $code = McpException::TIMEOUT;
-        } elseif (
-            str_contains($lower, 'invalid') ||
-            str_contains($lower, 'required') ||
-            str_contains($lower, 'must be') ||
-            str_contains($lower, 'empty') ||
-            str_contains($lower, 'missing')
-        ) {
-            $code = McpException::VALIDATION_ERROR;
-        } else {
-            $code = McpException::INTERNAL_ERROR;
+        if ($e instanceof \InvalidArgumentException) {
+            return ['code' => McpException::VALIDATION_ERROR, 'message' => $msg, 'details' => []];
+        }
+        if (str_contains($lower, 'unauthorized') || str_contains($lower, 'expired')) {
+            return ['code' => McpException::UNAUTHORIZED, 'message' => $msg, 'details' => []];
+        }
+        if (str_contains($lower, 'forbidden') || str_contains($lower, 'access denied') || str_contains($lower, 'read-only')) {
+            return ['code' => McpException::FORBIDDEN, 'message' => $msg, 'details' => []];
+        }
+        if (str_contains($lower, 'rate limit')) {
+            return ['code' => McpException::RATE_LIMITED, 'message' => $msg, 'details' => []];
+        }
+        if (str_contains($lower, 'quota') || str_contains($lower, 'daily cap') || str_contains($lower, 'exceeds')) {
+            return ['code' => McpException::QUOTA_EXCEEDED, 'message' => $msg, 'details' => []];
+        }
+        if (str_contains($lower, 'already exists') || str_contains($lower, 'conflict') || str_contains($lower, 'etag')) {
+            return ['code' => McpException::CONFLICT, 'message' => $msg, 'details' => []];
+        }
+        if (str_contains($lower, 'not found') || str_contains($lower, 'does not exist')) {
+            $code = str_contains($lower, 'database') ? McpException::DB_NOT_FOUND : McpException::FILE_NOT_FOUND;
+            return ['code' => $code, 'message' => $msg, 'details' => []];
         }
 
-        return [
-            'code' => $code,
-            'message' => $msg,
-            'details' => [],
-        ];
+        return ['code' => McpException::INTERNAL_ERROR, 'message' => $msg, 'details' => []];
     }
 
     /**
-     * Builds an MCP 2025-03-26 compliant tool success result with structuredContent + text fallback.
-     *
-     * @param array<string, mixed> $payload
+     * @param array<string, mixed> $data
      * @return array<string, mixed>
      */
-    public static function toolSuccess(array $payload): array
+    public static function toolSuccess(array $data): array
     {
-        $structured = array_merge(['ok' => true], $payload);
         return [
             'content' => [
                 [
                     'type' => 'text',
-                    'text' => json_encode($structured, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) ?: '{}',
+                    'text' => json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}',
                 ],
             ],
-            'structuredContent' => $structured,
+            'structuredContent' => $data,
             'isError' => false,
         ];
     }
 
     /**
-     * Builds an MCP 2025-03-26 compliant tool error result with isError: true and typed error code.
-     *
      * @param array<string, mixed> $details
      * @return array<string, mixed>
      */
@@ -457,7 +375,7 @@ final class McpProtocol
         $structured = [
             'ok' => false,
             'code' => $code,
-            'message' => $message,
+            'error' => $message,
         ];
         if (count($details) > 0) {
             $structured['details'] = $details;
@@ -467,7 +385,7 @@ final class McpProtocol
             'content' => [
                 [
                     'type' => 'text',
-                    'text' => json_encode($structured, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) ?: '{}',
+                    'text' => json_encode($structured, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}',
                 ],
             ],
             'structuredContent' => $structured,
@@ -476,36 +394,40 @@ final class McpProtocol
     }
 
     /**
-     * Infers MCP 2025-03-26 ToolAnnotations from a tool name & mutating classification.
-     *
-     * @return array<string, bool>
+     * @return array<string, mixed>
      */
-    public static function inferToolAnnotations(string $name, bool $isMutating): array
+    public static function inferOutputSchema(string $toolName): array
     {
-        $destructive = $isMutating && (
-            str_contains($name, 'delete') ||
-            str_contains($name, 'drop') ||
-            str_contains($name, 'revoke') ||
-            str_contains($name, 'purge') ||
-            str_contains($name, 'uninstall') ||
-            str_contains($name, 'rollback')
-        );
+        return [
+            'type' => 'object',
+            'additionalProperties' => true,
+        ];
+    }
 
-        $idempotent = !$isMutating || (
-            str_contains($name, '_set') ||
-            str_contains($name, '_write') ||
-            str_contains($name, '_put') ||
-            str_contains($name, '_toggle') ||
-            str_contains($name, '_delete')
-        );
+    /**
+     * @return array{readOnlyHint: bool, destructiveHint: bool, idempotentHint: bool, openWorldHint: bool}
+     */
+    public static function inferToolAnnotations(string $toolName, bool $isMutating): array
+    {
+        $destructive = false;
+        foreach (['_delete', '_drop', '_revoke', '_uninstall', '_purge', '_rollback'] as $kw) {
+            if (str_contains($toolName, $kw)) {
+                $destructive = true;
+                break;
+            }
+        }
 
-        $openWorld = (
-            str_contains($name, 'email') ||
-            str_contains($name, 'webhook') ||
-            str_contains($name, 'schedule') ||
-            str_contains($name, 'from_url') ||
-            str_contains($name, 'proxy')
-        );
+        $openWorld = str_contains($toolName, 'email')
+            || str_contains($toolName, 'webhook')
+            || str_contains($toolName, 'fetch_url')
+            || str_contains($toolName, 'registry')
+            || str_contains($toolName, 'proxy')
+            || str_contains($toolName, 'schedule');
+
+        $idempotent = !$isMutating
+            || str_contains($toolName, '_set')
+            || str_contains($toolName, '_upsert')
+            || str_contains($toolName, '_write');
 
         return [
             'readOnlyHint' => !$isMutating,
@@ -516,83 +438,108 @@ final class McpProtocol
     }
 
     /**
-     * Returns a lightweight JSON Schema describing structuredContent for MCP 2025-03-26 tools.
-     *
-     * @return array<string, mixed>
-     */
-    public static function inferOutputSchema(string $name): array
-    {
-        return [
-            'type' => 'object',
-            'properties' => [
-                'ok' => ['type' => 'boolean'],
-                'code' => ['type' => 'string'],
-                'message' => ['type' => 'string'],
-                'dry_run' => ['type' => 'boolean'],
-            ],
-            'required' => ['ok'],
-            'additionalProperties' => true,
-        ];
-    }
-
-    /**
-     * Builds the unauthenticated /.well-known/mcp.json discovery manifest.
-     *
      * @return array<string, mixed>
      */
     public static function buildWellKnownManifest(string $baseUrl): array
     {
-        $trimmed = rtrim($baseUrl, '/');
+        $normalized = rtrim($baseUrl, '/');
         return [
-            'name' => 'papihost-php',
-            'server' => [
-                'name' => 'papihost-php',
-                'version' => self::SERVER_VERSION,
-            ],
+            'schema_version' => '1.0',
+            'name' => self::SERVER_NAME,
+            'version' => self::SERVER_VERSION,
             'protocol_version' => self::PROTOCOL_VERSION,
-            'endpoint' => $trimmed . '/mcp',
-            'fallback_endpoint' => $trimmed . '/index.php?__route=mcp',
-            'transport' => [
-                'type' => 'streamable-http',
-                'json' => true,
-                'sse_post_framing' => true,
-                'get_sse_stream' => false,
-            ],
+            'transport' => 'streamable-http',
+            'endpoint' => $normalized . '/mcp',
+            'fallback_endpoint' => $normalized . '/index.php?__route=mcp',
             'auth' => [
                 'type' => 'bearer',
                 'header' => 'Authorization',
                 'scheme' => 'Bearer',
-                'tiers' => ['root_admin', 'admin', 'member'],
-                'scoped_policies' => true,
+                'token_prefix' => 'ph_mcp_',
             ],
             'capabilities' => [
                 'tools' => true,
                 'resources' => true,
-                'resource_templates' => true,
+                'resourceTemplates' => true,
                 'prompts' => true,
-                'structured_content' => true,
-                'output_schema' => true,
-                'annotations' => true,
-                'dry_run' => true,
-                'sqlite_batch' => true,
-                'mariadb_batch' => true,
-                'vfs_sidecar_etag_ttl' => true,
-                'email_idempotency_sandbox' => true,
-                'kv_store' => true,
-                'scheduled_webhooks' => true,
-            ],
-            'error_codes' => [
-                McpException::DB_NOT_FOUND,
-                McpException::FILE_NOT_FOUND,
-                McpException::CONFLICT,
-                McpException::VALIDATION_ERROR,
-                McpException::QUOTA_EXCEEDED,
-                McpException::RATE_LIMITED,
-                McpException::UNAUTHORIZED,
-                McpException::FORBIDDEN,
-                McpException::TIMEOUT,
-                McpException::INTERNAL_ERROR,
+                'structuredContent' => true,
+                'scopedTokenPolicies' => true,
             ],
         ];
+    }
+
+    private static function inferToolCapability(string $toolName): ?string
+    {
+        if (in_array($toolName, self::META_TOOLS, true)) {
+            return null;
+        }
+        if (str_contains($toolName, '_mariadb_')) {
+            return 'mariadb';
+        }
+        if (str_contains($toolName, '_db_')) {
+            return 'sqlite';
+        }
+        if (str_contains($toolName, '_vfs_')) {
+            return 'vfs';
+        }
+        if (str_contains($toolName, '_kv_')) {
+            return 'kv';
+        }
+        if (str_contains($toolName, '_schedule') || str_contains($toolName, '_webhook')) {
+            return 'schedules';
+        }
+        if (str_contains($toolName, 'email')) {
+            return 'email';
+        }
+        if (str_contains($toolName, '_domains_')) {
+            return 'domains';
+        }
+        if (str_contains($toolName, '_forms_')) {
+            return 'forms';
+        }
+        if (str_contains($toolName, '_plugins_')) {
+            return 'plugins';
+        }
+        if (str_contains($toolName, '_member') || str_contains($toolName, '_php_token')) {
+            return 'members';
+        }
+        if (str_contains($toolName, '_deploy') || str_contains($toolName, '_upgrade') || str_contains($toolName, '_release')) {
+            return 'deploy';
+        }
+        if (str_contains($toolName, '_backup') || str_contains($toolName, '_rollback')) {
+            return 'backups';
+        }
+        if (str_contains($toolName, '_cron')) {
+            return 'cron';
+        }
+        if (str_contains($toolName, '_file') || str_contains($toolName, '_mkdir') || str_contains($toolName, '_logs')) {
+            return 'files';
+        }
+        return null;
+    }
+
+    /**
+     * @param array<int, mixed> $items
+     * @return string[]
+     */
+    private static function sanitizeStringList(array $items, int $maxItems, int $maxLength, bool $lowercase): array
+    {
+        $out = [];
+        foreach ($items as $item) {
+            if (!is_string($item)) {
+                continue;
+            }
+            $val = trim($item);
+            if ($lowercase) {
+                $val = strtolower($val);
+            }
+            if ($val !== '' && strlen($val) <= $maxLength && !in_array($val, $out, true)) {
+                $out[] = $val;
+            }
+            if (count($out) >= $maxItems) {
+                break;
+            }
+        }
+        return $out;
     }
 }

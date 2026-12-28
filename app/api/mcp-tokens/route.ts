@@ -40,7 +40,7 @@ const TokenPolicySchema = z
   .optional();
 
 const CreateTokenSchema = z.object({
-  label: z.string().min(2).max(64),
+  label: z.string().trim().min(2, 'Token label must be at least 2 characters.').max(64),
   scope: TokenScopeSchema.optional(),
   policy: TokenPolicySchema,
 });
@@ -60,6 +60,17 @@ export const POST = withAdminRoute(async (req) => {
     fallbackValidationMessage: 'Provide a label (2-64 chars) and valid scope/policy.',
   });
   if (!parsed.ok) return parsed.response;
+
+  const rawExpires = parsed.data.policy?.expires_at?.trim();
+  if (rawExpires) {
+    const expMs = Date.parse(rawExpires);
+    if (!Number.isFinite(expMs)) {
+      return jsonError('Invalid policy.expires_at timestamp. Use a valid ISO-8601 date.', 400);
+    }
+    if (expMs <= Date.now()) {
+      return jsonError('Token expiration date must be in the future.', 400);
+    }
+  }
 
   const created = createMcpToken(parsed.data.label, parsed.data.scope, parsed.data.policy);
   const scopeNote =

@@ -469,7 +469,7 @@ final class MemberManager
             $clauses[] = 'revoked_at IS NULL';
         }
 
-        $sql = 'SELECT id, member_id, label, token_prefix, scope, allow_email, expires_at, revoked_at, last_used_at, created_by, created_at FROM mcp_tokens';
+        $sql = 'SELECT id, member_id, label, token_prefix, scope, allow_email, policy_json, expires_at, revoked_at, last_used_at, created_by, created_at FROM mcp_tokens';
         if (count($clauses) > 0) {
             $sql .= ' WHERE ' . implode(' AND ', $clauses);
         }

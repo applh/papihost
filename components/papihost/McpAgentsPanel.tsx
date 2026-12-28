@@ -327,6 +327,15 @@ export default function McpAgentsPanel({
 
   const [creatingToken, setCreatingToken] = useState(false);
   const [newlyCreatedToken, setNewlyCreatedToken] = useState<string | null>(null);
+  const [newlyCreatedTarget, setNewlyCreatedTarget] = useState<'control-plane' | 'direct-php'>(
+    'control-plane'
+  );
+  const [testingNewToken, setTestingNewToken] = useState(false);
+  const [newTokenTestResult, setNewTokenTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [controlPlaneCustomToken, setControlPlaneCustomToken] = useState('');
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -379,8 +388,11 @@ export default function McpAgentsPanel({
   const mcpUrl = endpointMode === 'direct-php' ? directPhpMcpUrl : controlPlaneMcpUrl;
   const displayToken =
     endpointMode === 'direct-php'
-      ? '<YOUR_PHP_HOST_MCP_TOKEN>'
-      : newlyCreatedToken || '<YOUR_MCP_BEARER_TOKEN>';
+      ? (newlyCreatedTarget === 'direct-php' && newlyCreatedToken) ||
+        customDirectToken.trim() ||
+        '<YOUR_PHP_HOST_MCP_TOKEN>'
+      : (newlyCreatedTarget === 'control-plane' && newlyCreatedToken) ||
+        '<YOUR_CONTROL_PLANE_MCP_TOKEN>';
 
   const presets = useMemo(() => {
     const all = buildPresets(targetHost?.id || '');
@@ -593,11 +605,164 @@ ${JSON.stringify(
     }
   }
 
+  async function handleTestControlPlaneToken(rawToken: string) {
+    setTestingNewToken(true);
+    setNewTokenTestResult(null);
+    const started = performance.now();
+    try {
+      const res = await fetch('/api/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'MCP-Protocol-Version': '2025-03-26',
+          Authorization: `Bearer ${rawToken}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: Date.now(),
+          method: 'tools/call',
+          params: { name: 'papihost_whoami', arguments: {} },
+        }),
+      });
+      const durationMs = Math.round(performance.now() - started);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || data.error) {
+        const errMsg =
+          data?.error?.message || data?.error || `Token rejected (HTTP ${res.status}).`;
+        setNewTokenTestResult({ ok: false, message: errMsg });
+      } else {
+        const sc = data?.result?.structuredContent;
+        const actor = typeof sc?.actor === 'string' ? sc.actor : 'verified';
+        const tier = typeof sc?.tier === 'string' ? sc.tier : 'admin';
+        const toolsCount = typeof sc?.toolsCount === 'number' ? sc.toolsCount : null;
+        setNewTokenTestResult({
+          ok: true,
+          message: `Verified on /api/mcp (HTTP ${res.status} · ${actor} · ${tier}${toolsCount !== null ? ` · ${toolsCount} tools` : ''})`,
+        });
+      }
+      setRpcOutput({
+        status: res.status,
+        durationMs,
+        targetLabel: '/api/mcp (issued bearer token)',
+        body: data ? JSON.stringify(data, null, 2) : `HTTP ${res.status}`,
+        hasStructuredContent: Boolean(data?.result?.structuredContent),
+      });
+    } catch {
+      setNewTokenTestResult({
+        ok: false,
+        message: 'Network error while verifying token against /api/mcp.',
+      });
+    } finally {
+      setTestingNewToken(false);
+    }
+  }
+
   async function handleCreateToken(e: React.FormEvent) {
     e.preventDefault();
     setTokenError(null);
+    setNewTokenTestResult(null);
+
+    const trimmedLabel = newTokenLabel.trim();
+    if (trimmedLabel.length < 2) {
+      setTokenError('Token label must be at least 2 characters.');
+      return;
+    }
+
+    if (policyExpiresAt.trim()) {
+      const expMs = Date.parse(policyExpiresAt.trim());
+      if (!Number.isFinite(expMs)) {
+        setTokenError('Invalid expiration date/time.');
+        return;
+      }
+      if (expMs <= Date.now()) {
+        setTokenError('Token expiration date must be in the future.');
+        return;
+      }
+    }
+
     setCreatingToken(true);
     try {
+      const draftPolicy = buildDraftPolicy();
+
+      // Mint directly on the active PHP host when in Direct PHP (/mcp) mode
+      if (endpointMode === 'direct-php') {
+        if (!targetHost?.id) {
+          setTokenError(
+            'No PHP host is registered yet. Register a host first or switch to Control Plane (/api/mcp) mode.'
+          );
+          return;
+        }
+        const memberIdClean = scopeMemberId.trim().toLowerCase();
+        if (tokenScopeKind === 'member' && !memberIdClean) {
+          setTokenError('Enter the member ID for a member-scoped Direct PHP token.');
+          return;
+        }
+
+        const proxyPayload: Record<string, unknown> = {
+          scope: tokenScopeKind,
+          label: trimmedLabel,
+          allow_email: tokenScopeKind === 'admin' ? true : scopeAllowEmail,
+        };
+        if (memberIdClean) {
+          proxyPayload.member_id = memberIdClean;
+        }
+        if (draftPolicy?.expires_at) {
+          proxyPayload.expires_at = draftPolicy.expires_at;
+        }
+        if (draftPolicy) {
+          proxyPayload.policy = draftPolicy;
+        }
+
+        const res = await fetch(`/api/hosts/${encodeURIComponent(targetHost.id)}/proxy`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            action: 'tokens.create',
+            payload: proxyPayload,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          setTokenError(
+            'Your console admin session expired. Sign out and sign in again to issue tokens.'
+          );
+          return;
+        }
+        const mintedRaw = data?.data?.token;
+        if (!res.ok || !data.ok || typeof mintedRaw !== 'string') {
+          setTokenError(
+            data.error ||
+              data?.data?.error ||
+              `Could not mint Direct PHP /mcp token on ${targetHost.name}.`
+          );
+          return;
+        }
+
+        setNewlyCreatedToken(mintedRaw);
+        setNewlyCreatedTarget('direct-php');
+        setDirectTokenSource('custom');
+        setCustomDirectToken(mintedRaw);
+        setNewTokenLabel('');
+        if (tokenScopeKind === 'member') {
+          setScopeMemberId('');
+        }
+        setPolicyReadOnly(false);
+        setPolicyCapabilities([]);
+        setPolicyAllowedDbs('');
+        setPolicyAllowedVfsPrefixes('');
+        setPolicyAllowedKvPrefixes('');
+        setPolicyEmailDailyCap('');
+        setPolicyExpiresAt('');
+        onClearTokenDraft?.();
+        void onRefreshActivity?.();
+        return;
+      }
+
+      // Control Plane (/api/mcp) token issuance
       const scope =
         tokenScopeKind === 'member'
           ? {
@@ -613,7 +778,6 @@ ${JSON.stringify(
         return;
       }
 
-      const draftPolicy = buildDraftPolicy();
       const res = await fetch('/api/mcp-tokens', {
         method: 'POST',
         headers: {
@@ -621,17 +785,25 @@ ${JSON.stringify(
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          label: newTokenLabel,
+          label: trimmedLabel,
           scope,
           ...(draftPolicy ? { policy: draftPolicy } : {}),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setTokenError(
+          'Your console admin session expired. Sign out and sign in again to issue tokens.'
+        );
+        return;
+      }
       if (!res.ok || !data.ok) {
         setTokenError(data.error || 'Could not create MCP token.');
         return;
       }
       setNewlyCreatedToken(data.token.token);
+      setNewlyCreatedTarget('control-plane');
+      setControlPlaneCustomToken(data.token.token);
       setNewTokenLabel('');
       if (tokenScopeKind === 'member') {
         setScopeMemberId('');
@@ -757,13 +929,14 @@ ${JSON.stringify(
       }
 
       // Control Plane Proxy (/api/mcp)
+      const bearerForControlPlane = controlPlaneCustomToken.trim() || token;
       const res = await fetch('/api/mcp', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json, text/event-stream',
           'MCP-Protocol-Version': '2025-03-26',
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${bearerForControlPlane}`,
         },
         body: JSON.stringify(rpcBody),
       });
@@ -787,7 +960,9 @@ ${JSON.stringify(
       setRpcOutput({
         status: res.status,
         durationMs,
-        targetLabel: '/api/mcp (console session)',
+        targetLabel: controlPlaneCustomToken.trim()
+          ? '/api/mcp (custom MCP token)'
+          : '/api/mcp (console session)',
         body: formatted,
         hasStructuredContent,
       });
@@ -1168,13 +1343,15 @@ ${JSON.stringify(
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <section className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
-            <div className="flex items-center gap-2">
-              <KeyRound className="w-4 h-4 text-blue-600" />
-              <h2 className="font-display text-sm font-semibold text-slate-900">
-                Control Plane MCP Tokens
+            <div className="flex items-center gap-2 min-w-0">
+              <KeyRound className="w-4 h-4 text-blue-600 shrink-0" />
+              <h2 className="font-display text-sm font-semibold text-slate-900 truncate">
+                {endpointMode === 'direct-php'
+                  ? 'Direct PHP /mcp Tokens'
+                  : 'Control Plane MCP Tokens'}
               </h2>
             </div>
-            <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md">
+            <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md shrink-0">
               <button
                 type="button"
                 onClick={() => setTokenScopeKind('admin')}
@@ -1196,6 +1373,21 @@ ${JSON.stringify(
             </div>
           </div>
 
+          <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 leading-relaxed">
+            {endpointMode === 'direct-php' ? (
+              <>
+                Mints a token stored in <span className="font-mono text-slate-900">members.sqlite</span> on{' '}
+                <span className="font-medium text-slate-900">{targetHost?.name || 'your PHP host'}</span>.
+                Valid only for Direct PHP <span className="font-mono text-slate-900">{directPhpMcpUrl}</span>.
+              </>
+            ) : (
+              <>
+                Issues a token stored in Control Plane <span className="font-mono text-slate-900">auth.json</span>.
+                Valid only for <span className="font-mono text-slate-900">/api/mcp</span> (do not send to Direct PHP <span className="font-mono">/mcp</span>).
+              </>
+            )}
+          </div>
+
           <form onSubmit={handleCreateToken} className="space-y-3">
             <div className="flex items-center gap-2">
               <input
@@ -1206,7 +1398,9 @@ ${JSON.stringify(
                 placeholder={
                   tokenScopeKind === 'member'
                     ? 'Token label (e.g. Ada Workspace Agent)'
-                    : 'Agent label (e.g. AI Studio Build)'
+                    : endpointMode === 'direct-php'
+                      ? 'Direct PHP label (e.g. Cursor Direct Agent)'
+                      : 'Agent label (e.g. AI Studio Build)'
                 }
                 className="flex-1 h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
               />
@@ -1216,7 +1410,13 @@ ${JSON.stringify(
                 className="h-9 px-3.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Issue Token</span>
+                <span>
+                  {creatingToken
+                    ? 'Issuing...'
+                    : endpointMode === 'direct-php'
+                      ? 'Mint PHP Token'
+                      : 'Issue Token'}
+                </span>
               </button>
             </div>
 
@@ -1406,9 +1606,11 @@ ${JSON.stringify(
           )}
 
           {newlyCreatedToken && (
-            <div className="bg-amber-50 border border-amber-200 rounded-lg p-3.5 space-y-2">
+            <div className="bg-amber-50 border border-amber-200 rounded-lg p-3.5 space-y-2.5">
               <div className="text-xs font-semibold text-amber-900">
-                Copy this token now — it is stored as a SHA-256 hash and will not be shown again.
+                {newlyCreatedTarget === 'direct-php'
+                  ? `Direct PHP /mcp Token minted (${directPhpMcpUrl}) — copy now, shown once.`
+                  : 'Control Plane /api/mcp Token issued — copy now, shown once.'}
               </div>
               <div className="flex items-center gap-2">
                 <code className="flex-1 font-mono text-xs bg-white border border-amber-200 rounded px-2.5 py-1.5 text-slate-900 break-all">
@@ -1422,6 +1624,40 @@ ${JSON.stringify(
                   {copiedKey === 'newtok' ? 'Copied' : 'Copy'}
                 </button>
               </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {newlyCreatedTarget === 'control-plane' ? (
+                  <button
+                    type="button"
+                    disabled={testingNewToken}
+                    onClick={() => void handleTestControlPlaneToken(newlyCreatedToken)}
+                    className="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-[11px] font-medium rounded inline-flex items-center gap-1.5"
+                  >
+                    <Play className="w-3 h-3" />
+                    <span>{testingNewToken ? 'Verifying...' : 'Verify Token on /api/mcp'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={runningProbe}
+                    onClick={() => void handleRunDirectProbe()}
+                    className="h-7 px-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-[11px] font-medium rounded inline-flex items-center gap-1.5"
+                  >
+                    <Play className="w-3 h-3" />
+                    <span>Loaded in Conformance Test · Run Probe</span>
+                  </button>
+                )}
+              </div>
+              {newTokenTestResult && (
+                <div
+                  className={`text-[11px] font-mono px-2.5 py-1.5 rounded border ${
+                    newTokenTestResult.ok
+                      ? 'bg-green-50 border-green-200 text-green-800'
+                      : 'bg-red-50 border-red-200 text-red-700'
+                  }`}
+                >
+                  {newTokenTestResult.message}
+                </div>
+              )}
             </div>
           )}
 
@@ -1644,6 +1880,25 @@ ${JSON.stringify(
                 className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg"
               />
             </div>
+
+            {endpointMode === 'control-plane' && (
+              <div>
+                <label
+                  htmlFor="cp-inspector-token"
+                  className="block text-xs font-medium text-slate-700 mb-1.5"
+                >
+                  Control Plane Bearer Token (optional — defaults to console session)
+                </label>
+                <input
+                  id="cp-inspector-token"
+                  type="password"
+                  value={controlPlaneCustomToken}
+                  onChange={(e) => setControlPlaneCustomToken(e.target.value)}
+                  placeholder="Leave blank for admin session, or paste ph_mcp_..."
+                  className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">

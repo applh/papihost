@@ -302,7 +302,7 @@ final class Security
         return [
             'ok' => false,
             'status' => 401,
-            'error' => 'Invalid MCP bearer token.',
+            'error' => 'Invalid Direct PHP MCP bearer token. Use a token from config/config.php (mcp.token / PAPIHOST_MCP_TOKEN) or a token minted on this PHP host (not a Next.js Control Plane token).',
         ];
     }
 
@@ -440,6 +440,31 @@ final class Security
         $auth = $this->getHeader('Authorization');
         if ($auth === '' && isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
             $auth = trim((string) $_SERVER['REDIRECT_HTTP_AUTHORIZATION']);
+        }
+        if ($auth === '' && isset($_SERVER['REDIRECT_REDIRECT_HTTP_AUTHORIZATION'])) {
+            $auth = trim((string) $_SERVER['REDIRECT_REDIRECT_HTTP_AUTHORIZATION']);
+        }
+        if ($auth === '' && function_exists('apache_request_headers')) {
+            $headers = @apache_request_headers();
+            if (is_array($headers)) {
+                foreach ($headers as $k => $v) {
+                    if (is_string($k) && strcasecmp($k, 'Authorization') === 0 && is_string($v)) {
+                        $auth = trim($v);
+                        break;
+                    }
+                }
+            }
+        }
+        if ($auth === '' && function_exists('getallheaders')) {
+            $headers = @getallheaders();
+            if (is_array($headers)) {
+                foreach ($headers as $k => $v) {
+                    if (is_string($k) && strcasecmp($k, 'Authorization') === 0 && is_string($v)) {
+                        $auth = trim($v);
+                        break;
+                    }
+                }
+            }
         }
         if ($auth === '') {
             return '';

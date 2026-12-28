@@ -3,18 +3,24 @@ declare(strict_types=1);
 
 namespace PapiHost;
 
+use PapiHost\Core\AgentConfig;
+
 /**
- * Per-member durable SQLite Key-Value & atomic TTL counter store (MCP v1.4).
- * Stored in `<workspaces_dir>/<member_id>/kv.sqlite`.
+ * Per-member SQLite-backed Key-Value store with optional TTL expiration
+ * and atomic counter increments.
  */
 final class KvStoreManager
 {
+    private const MAX_KEY_LENGTH = 160;
+    private const MAX_VALUE_BYTES = 262144; // 256 KB
+    private const MAX_KEYS_PER_MEMBER = 2000;
+
     private Security $security;
+
     /** @var array<string, mixed> */
     private array $config;
 
-    private const MAX_KEYS_PER_MEMBER = 5000;
-    private const MAX_VALUE_BYTES = 262144; // 256 KiB
+    private ?\PDO $pdo = null;
 
     /**
      * @param array<string, mixed> $config
@@ -25,53 +31,85 @@ final class KvStoreManager
         $this->config = $config;
     }
 
+    private function connect(): \PDO
+    {
+        if ($this->pdo instanceof \PDO) {
+            return $this->pdo;
+        }
+        if (!extension_loaded('pdo_sqlite')) {
+            throw new McpException(McpException::INTERNAL_ERROR, 'PDO SQLite extension is required for KV store.');
+        }
+
+        $dataDir = AgentConfig::dataDir($this->config);
+        if (!is_dir($dataDir)) {
+            @mkdir($dataDir, 0750, true);
+        }
+        $dbPath = $dataDir . DIRECTORY_SEPARATOR . 'kv_store.sqlite';
+        $pdo = new \PDO('sqlite:' . $dbPath, null, null, [
+            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
+            \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
+        ]);
+        $pdo->exec('PRAGMA journal_mode = WAL;');
+        $pdo->exec('PRAGMA busy_timeout = 5000;');
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS workspace_kv (
+                member_id TEXT NOT NULL,
+                kv_key TEXT NOT NULL,
+                value_json TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                expires_at INTEGER NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (member_id, kv_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_workspace_kv_expires ON workspace_kv(expires_at);'
+        );
+
+        $this->pdo = $pdo;
+        return $pdo;
+    }
+
+    private function validateKey(string $key): string
+    {
+        $trimmed = trim($key);
+        if ($trimmed === '' || strlen($trimmed) > self::MAX_KEY_LENGTH || preg_match('/[\r\n\0]/', $trimmed) === 1) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'KV key must be 1-160 printable characters.');
+        }
+        return $trimmed;
+    }
+
+    private function purgeExpired(\PDO $pdo, string $memberId, int $now): void
+    {
+        $stmt = $pdo->prepare('DELETE FROM workspace_kv WHERE member_id = ? AND expires_at IS NOT NULL AND expires_at <= ?');
+        $stmt->execute([$memberId, $now]);
+    }
+
     /**
      * @return array<string, mixed>
      */
     public function get(string $memberId, string $key): array
     {
-        $member = $this->normalizeMemberId($memberId);
-        $cleanKey = $this->normalizeKey($key);
-        $pdo = $this->openDb($member);
+        $cleanKey = $this->validateKey($key);
+        $pdo = $this->connect();
         $now = time();
+        $this->purgeExpired($pdo, $memberId, $now);
 
-        $stmt = $pdo->prepare('SELECT key, value_json, counter_value, expires_at, updated_at FROM kv_entries WHERE key = ?');
-        $stmt->execute([$cleanKey]);
-        $row = $stmt->fetch(\PDO::FETCH_ASSOC);
-
+        $stmt = $pdo->prepare('SELECT kv_key, value_json, size_bytes, expires_at, updated_at FROM workspace_kv WHERE member_id = ? AND kv_key = ? LIMIT 1');
+        $stmt->execute([$memberId, $cleanKey]);
+        $row = $stmt->fetch();
         if (!is_array($row)) {
             return [
-                'member_id' => $member,
-                'key' => $cleanKey,
                 'found' => false,
+                'key' => $cleanKey,
                 'value' => null,
-                'expires_at' => null,
-                'ttl_remaining_seconds' => null,
             ];
         }
 
-        $expiresAt = $row['expires_at'] !== null ? (int) $row['expires_at'] : null;
-        if ($expiresAt !== null && $expiresAt <= $now) {
-            $del = $pdo->prepare('DELETE FROM kv_entries WHERE key = ?');
-            $del->execute([$cleanKey]);
-            return [
-                'member_id' => $member,
-                'key' => $cleanKey,
-                'found' => false,
-                'expired' => true,
-                'value' => null,
-                'expires_at' => null,
-                'ttl_remaining_seconds' => null,
-            ];
-        }
-
-        $decoded = json_decode((string) $row['value_json'], true);
+        $expiresAt = isset($row['expires_at']) && $row['expires_at'] !== null ? (int) $row['expires_at'] : null;
         return [
-            'member_id' => $member,
-            'key' => $cleanKey,
             'found' => true,
-            'value' => $decoded,
-            'counter_value' => $row['counter_value'] !== null ? (int) $row['counter_value'] : null,
+            'key' => (string) $row['kv_key'],
+            'value' => json_decode((string) $row['value_json'], true),
+            'size_bytes' => (int) $row['size_bytes'],
             'expires_at' => $expiresAt !== null ? gmdate('c', $expiresAt) : null,
             'ttl_remaining_seconds' => $expiresAt !== null ? max(0, $expiresAt - $now) : null,
             'updated_at' => (string) $row['updated_at'],
@@ -81,87 +119,63 @@ final class KvStoreManager
     /**
      * @return array<string, mixed>
      */
-    public function set(
-        string $memberId,
-        string $key,
-        mixed $value,
-        ?int $ttlSeconds = null,
-        bool $dryRun = false
-    ): array {
-        $member = $this->normalizeMemberId($memberId);
-        $cleanKey = $this->normalizeKey($key);
-
-        if ($ttlSeconds !== null && ($ttlSeconds < 1 || $ttlSeconds > 31536000)) {
-            throw new McpException(McpException::VALIDATION_ERROR, 'ttl_seconds must be between 1 and 31536000.');
+    public function set(string $memberId, string $key, mixed $value, ?int $ttlSeconds = null, bool $dryRun = false): array
+    {
+        if ($this->security->isReadOnly() && !$dryRun) {
+            throw new McpException(McpException::FORBIDDEN, 'Host is configured in read-only mode.', [], 403);
         }
-
+        $cleanKey = $this->validateKey($key);
         $encoded = json_encode($value, JSON_UNESCAPED_SLASHES);
         if ($encoded === false) {
             throw new McpException(McpException::VALIDATION_ERROR, 'KV value must be JSON-serializable.');
         }
-        if (strlen($encoded) > self::MAX_VALUE_BYTES) {
-            throw new McpException(
-                McpException::QUOTA_EXCEEDED,
-                'KV value exceeds maximum size of ' . self::MAX_VALUE_BYTES . ' bytes.'
-            );
+        $sizeBytes = strlen($encoded);
+        if ($sizeBytes > self::MAX_VALUE_BYTES) {
+            throw new McpException(McpException::QUOTA_EXCEEDED, 'KV value exceeds 256 KB maximum.', [], 413);
         }
 
         $now = time();
-        $expiresAt = $ttlSeconds !== null ? $now + $ttlSeconds : null;
-        $counterVal = is_int($value) ? $value : null;
-
+        $expiresAt = ($ttlSeconds !== null && $ttlSeconds > 0) ? ($now + min($ttlSeconds, 31536000)) : null;
         if ($dryRun) {
             return [
                 'dry_run' => true,
-                'member_id' => $member,
                 'key' => $cleanKey,
-                'size_bytes' => strlen($encoded),
+                'size_bytes' => $sizeBytes,
                 'expires_at' => $expiresAt !== null ? gmdate('c', $expiresAt) : null,
             ];
         }
 
-        $pdo = $this->openDb($member);
-        $this->pruneExpired($pdo, $now);
+        $pdo = $this->connect();
+        $this->purgeExpired($pdo, $memberId, $now);
 
-        $existsStmt = $pdo->prepare('SELECT 1 FROM kv_entries WHERE key = ?');
-        $existsStmt->execute([$cleanKey]);
-        $existed = $existsStmt->fetchColumn() !== false;
-
-        if (!$existed) {
-            $count = (int) $pdo->query('SELECT COUNT(*) FROM kv_entries')->fetchColumn();
-            if ($count >= self::MAX_KEYS_PER_MEMBER) {
-                throw new McpException(
-                    McpException::QUOTA_EXCEEDED,
-                    'KV store key limit reached (' . self::MAX_KEYS_PER_MEMBER . ' keys).'
-                );
-            }
+        $countStmt = $pdo->prepare('SELECT COUNT(*) FROM workspace_kv WHERE member_id = ? AND kv_key != ?');
+        $countStmt->execute([$memberId, $cleanKey]);
+        if ((int) $countStmt->fetchColumn() >= self::MAX_KEYS_PER_MEMBER) {
+            throw new McpException(McpException::QUOTA_EXCEEDED, 'Maximum KV key count reached for this workspace.', [], 413);
         }
 
         $nowIso = gmdate('c', $now);
         $stmt = $pdo->prepare(
-            'INSERT INTO kv_entries (key, value_json, counter_value, expires_at, updated_at)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(key) DO UPDATE SET
+            'INSERT INTO workspace_kv (member_id, kv_key, value_json, size_bytes, expires_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(member_id, kv_key) DO UPDATE SET
                value_json = excluded.value_json,
-               counter_value = excluded.counter_value,
+               size_bytes = excluded.size_bytes,
                expires_at = excluded.expires_at,
                updated_at = excluded.updated_at'
         );
-        $stmt->execute([$cleanKey, $encoded, $counterVal, $expiresAt, $nowIso]);
+        $stmt->execute([$memberId, $cleanKey, $encoded, $sizeBytes, $expiresAt, $nowIso]);
 
         return [
-            'member_id' => $member,
+            'ok' => true,
             'key' => $cleanKey,
-            'size_bytes' => strlen($encoded),
-            'created' => !$existed,
+            'size_bytes' => $sizeBytes,
             'expires_at' => $expiresAt !== null ? gmdate('c', $expiresAt) : null,
             'updated_at' => $nowIso,
         ];
     }
 
     /**
-     * Atomic integer increment with fixed or sliding TTL window.
-     *
      * @return array<string, mixed>
      */
     public function incr(
@@ -172,103 +186,66 @@ final class KvStoreManager
         string $ttlMode = 'fixed',
         bool $dryRun = false
     ): array {
-        $member = $this->normalizeMemberId($memberId);
-        $cleanKey = $this->normalizeKey($key);
-        $mode = strtolower(trim($ttlMode)) === 'sliding' ? 'sliding' : 'fixed';
+        if ($this->security->isReadOnly() && !$dryRun) {
+            throw new McpException(McpException::FORBIDDEN, 'Host is configured in read-only mode.', [], 403);
+        }
+        $cleanKey = $this->validateKey($key);
+        $pdo = $this->connect();
+        $now = time();
+        $this->purgeExpired($pdo, $memberId, $now);
 
-        if ($ttlSeconds !== null && ($ttlSeconds < 1 || $ttlSeconds > 31536000)) {
-            throw new McpException(McpException::VALIDATION_ERROR, 'ttl_seconds must be between 1 and 31536000.');
+        $stmt = $pdo->prepare('SELECT value_json, expires_at FROM workspace_kv WHERE member_id = ? AND kv_key = ? LIMIT 1');
+        $stmt->execute([$memberId, $cleanKey]);
+        $row = $stmt->fetch();
+
+        $current = 0;
+        $existingExp = null;
+        if (is_array($row)) {
+            $decoded = json_decode((string) $row['value_json'], true);
+            if (!is_int($decoded) && !is_float($decoded) && !is_numeric($decoded)) {
+                throw new McpException(McpException::CONFLICT, 'Existing KV value is not numeric and cannot be incremented.', [], 409);
+            }
+            $current = (int) $decoded;
+            $existingExp = isset($row['expires_at']) && $row['expires_at'] !== null ? (int) $row['expires_at'] : null;
         }
 
-        $pdo = $this->openDb($member);
-        $now = time();
+        $next = $current + $delta;
+        $expiresAt = $existingExp;
+        if ($ttlSeconds !== null && $ttlSeconds > 0) {
+            if ($existingExp === null || strtolower(trim($ttlMode)) === 'sliding') {
+                $expiresAt = $now + min($ttlSeconds, 31536000);
+            }
+        }
 
         if ($dryRun) {
-            $current = $this->get($member, $cleanKey);
-            $prev = ($current['found'] && is_numeric($current['value'])) ? (int) $current['value'] : 0;
             return [
                 'dry_run' => true,
-                'member_id' => $member,
                 'key' => $cleanKey,
-                'previous_value' => $prev,
-                'value' => $prev + $delta,
-                'delta' => $delta,
-                'ttl_mode' => $mode,
+                'value' => $next,
+                'expires_at' => $expiresAt !== null ? gmdate('c', $expiresAt) : null,
             ];
         }
 
-        $pdo->exec('BEGIN IMMEDIATE');
-        try {
-            $stmt = $pdo->prepare('SELECT value_json, counter_value, expires_at FROM kv_entries WHERE key = ?');
-            $stmt->execute([$cleanKey]);
-            $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+        $encoded = (string) json_encode($next);
+        $nowIso = gmdate('c', $now);
+        $up = $pdo->prepare(
+            'INSERT INTO workspace_kv (member_id, kv_key, value_json, size_bytes, expires_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(member_id, kv_key) DO UPDATE SET
+               value_json = excluded.value_json,
+               size_bytes = excluded.size_bytes,
+               expires_at = excluded.expires_at,
+               updated_at = excluded.updated_at'
+        );
+        $up->execute([$memberId, $cleanKey, $encoded, strlen($encoded), $expiresAt, $nowIso]);
 
-            $isExpired = false;
-            $prevValue = 0;
-            $existingExpires = null;
-
-            if (is_array($row)) {
-                $existingExpires = $row['expires_at'] !== null ? (int) $row['expires_at'] : null;
-                if ($existingExpires !== null && $existingExpires <= $now) {
-                    $isExpired = true;
-                    $existingExpires = null;
-                } else {
-                    if ($row['counter_value'] !== null) {
-                        $prevValue = (int) $row['counter_value'];
-                    } else {
-                        $decoded = json_decode((string) $row['value_json'], true);
-                        if (!is_int($decoded) && !is_float($decoded)) {
-                            throw new McpException(
-                                McpException::CONFLICT,
-                                "KV key '{$cleanKey}' holds a non-numeric value and cannot be incremented."
-                            );
-                        }
-                        $prevValue = (int) $decoded;
-                    }
-                }
-            }
-
-            $nextValue = $prevValue + $delta;
-            if (!is_array($row) || $isExpired) {
-                $nextExpires = $ttlSeconds !== null ? $now + $ttlSeconds : null;
-            } elseif ($mode === 'sliding' && $ttlSeconds !== null) {
-                $nextExpires = $now + $ttlSeconds;
-            } elseif ($existingExpires === null && $ttlSeconds !== null) {
-                $nextExpires = $now + $ttlSeconds;
-            } else {
-                $nextExpires = $existingExpires;
-            }
-
-            $nowIso = gmdate('c', $now);
-            $upsert = $pdo->prepare(
-                'INSERT INTO kv_entries (key, value_json, counter_value, expires_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?)
-                 ON CONFLICT(key) DO UPDATE SET
-                   value_json = excluded.value_json,
-                   counter_value = excluded.counter_value,
-                   expires_at = excluded.expires_at,
-                   updated_at = excluded.updated_at'
-            );
-            $upsert->execute([$cleanKey, (string) $nextValue, $nextValue, $nextExpires, $nowIso]);
-            $pdo->exec('COMMIT');
-
-            return [
-                'member_id' => $member,
-                'key' => $cleanKey,
-                'previous_value' => $prevValue,
-                'value' => $nextValue,
-                'delta' => $delta,
-                'ttl_mode' => $mode,
-                'expires_at' => $nextExpires !== null ? gmdate('c', $nextExpires) : null,
-                'ttl_remaining_seconds' => $nextExpires !== null ? max(0, $nextExpires - $now) : null,
-                'updated_at' => $nowIso,
-            ];
-        } catch (\Throwable $e) {
-            if ($pdo->inTransaction()) {
-                $pdo->exec('ROLLBACK');
-            }
-            throw $e;
-        }
+        return [
+            'ok' => true,
+            'key' => $cleanKey,
+            'value' => $next,
+            'expires_at' => $expiresAt !== null ? gmdate('c', $expiresAt) : null,
+            'updated_at' => $nowIso,
+        ];
     }
 
     /**
@@ -276,85 +253,66 @@ final class KvStoreManager
      */
     public function delete(string $memberId, string $key, bool $dryRun = false): array
     {
-        $member = $this->normalizeMemberId($memberId);
-        $cleanKey = $this->normalizeKey($key);
-        $pdo = $this->openDb($member);
-
-        $existsStmt = $pdo->prepare('SELECT 1 FROM kv_entries WHERE key = ?');
-        $existsStmt->execute([$cleanKey]);
-        $existed = $existsStmt->fetchColumn() !== false;
-
-        if ($dryRun) {
-            return [
-                'dry_run' => true,
-                'member_id' => $member,
-                'key' => $cleanKey,
-                'would_delete' => $existed,
-            ];
+        if ($this->security->isReadOnly() && !$dryRun) {
+            throw new McpException(McpException::FORBIDDEN, 'Host is configured in read-only mode.', [], 403);
         }
-
-        $del = $pdo->prepare('DELETE FROM kv_entries WHERE key = ?');
-        $del->execute([$cleanKey]);
-
+        $cleanKey = $this->validateKey($key);
+        if ($dryRun) {
+            return ['dry_run' => true, 'key' => $cleanKey];
+        }
+        $pdo = $this->connect();
+        $stmt = $pdo->prepare('DELETE FROM workspace_kv WHERE member_id = ? AND kv_key = ?');
+        $stmt->execute([$memberId, $cleanKey]);
         return [
-            'member_id' => $member,
+            'ok' => true,
             'key' => $cleanKey,
-            'deleted' => $del->rowCount() > 0,
+            'deleted' => $stmt->rowCount() > 0,
         ];
     }
 
     /**
-     * @param string[]|null $allowedPrefixes
      * @return array<string, mixed>
      */
-    public function list(
-        string $memberId,
-        string $prefix = '',
-        int $limit = 100,
-        ?array $allowedPrefixes = null
-    ): array {
-        $member = $this->normalizeMemberId($memberId);
-        $limit = max(1, min(500, $limit));
-        $pdo = $this->openDb($member);
+    public function list(string $memberId, string $prefix = '', int $limit = 100): array
+    {
+        $pdo = $this->connect();
         $now = time();
-        $this->pruneExpired($pdo, $now);
+        $this->purgeExpired($pdo, $memberId, $now);
 
-        if ($prefix !== '') {
+        $safeLimit = max(1, min(200, $limit));
+        $cleanPrefix = trim($prefix);
+        if ($cleanPrefix !== '') {
             $stmt = $pdo->prepare(
-                'SELECT key, value_json, counter_value, expires_at, updated_at
-                 FROM kv_entries
-                 WHERE key LIKE ?
-                 ORDER BY key ASC
-                 LIMIT ?'
+                'SELECT kv_key, value_json, size_bytes, expires_at, updated_at
+                 FROM workspace_kv
+                 WHERE member_id = ? AND kv_key LIKE ?
+                 ORDER BY kv_key ASC LIMIT ?'
             );
-            $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $prefix) . '%';
-            $stmt->bindValue(1, $escaped, \PDO::PARAM_STR);
-            $stmt->bindValue(2, $limit, \PDO::PARAM_INT);
+            $stmt->bindValue(1, $memberId, \PDO::PARAM_STR);
+            $stmt->bindValue(2, str_replace(['%', '_'], ['\\%', '\\_'], $cleanPrefix) . '%', \PDO::PARAM_STR);
+            $stmt->bindValue(3, $safeLimit, \PDO::PARAM_INT);
             $stmt->execute();
         } else {
             $stmt = $pdo->prepare(
-                'SELECT key, value_json, counter_value, expires_at, updated_at
-                 FROM kv_entries
-                 ORDER BY key ASC
-                 LIMIT ?'
+                'SELECT kv_key, value_json, size_bytes, expires_at, updated_at
+                 FROM workspace_kv
+                 WHERE member_id = ?
+                 ORDER BY kv_key ASC LIMIT ?'
             );
-            $stmt->bindValue(1, $limit, \PDO::PARAM_INT);
+            $stmt->bindValue(1, $memberId, \PDO::PARAM_STR);
+            $stmt->bindValue(2, $safeLimit, \PDO::PARAM_INT);
             $stmt->execute();
         }
 
         $entries = [];
-        while ($row = $stmt->fetch(\PDO::FETCH_ASSOC)) {
-            $k = (string) $row['key'];
-            if ($allowedPrefixes !== null && count($allowedPrefixes) > 0 && !McpProtocol::matchesPrefix($k, $allowedPrefixes)) {
-                continue;
-            }
-            $expiresAt = $row['expires_at'] !== null ? (int) $row['expires_at'] : null;
+        foreach ($stmt->fetchAll() as $row) {
             $rawJson = (string) $row['value_json'];
+            $expiresAt = isset($row['expires_at']) && $row['expires_at'] !== null ? (int) $row['expires_at'] : null;
             $entries[] = [
-                'key' => $k,
+                'key' => (string) $row['kv_key'],
                 'value' => json_decode($rawJson, true),
-                'size_bytes' => strlen($rawJson),
-                'counter_value' => $row['counter_value'] !== null ? (int) $row['counter_value'] : null,
+                'value_preview' => strlen($rawJson) > 160 ? substr($rawJson, 0, 160) . '…' : $rawJson,
+                'size_bytes' => (int) $row['size_bytes'],
                 'expires_at' => $expiresAt !== null ? gmdate('c', $expiresAt) : null,
                 'ttl_remaining_seconds' => $expiresAt !== null ? max(0, $expiresAt - $now) : null,
                 'updated_at' => (string) $row['updated_at'],
@@ -362,64 +320,8 @@ final class KvStoreManager
         }
 
         return [
-            'member_id' => $member,
-            'prefix' => $prefix,
             'count' => count($entries),
             'entries' => $entries,
         ];
-    }
-
-    private function pruneExpired(\PDO $pdo, int $now): void
-    {
-        $stmt = $pdo->prepare('DELETE FROM kv_entries WHERE expires_at IS NOT NULL AND expires_at <= ?');
-        $stmt->execute([$now]);
-    }
-
-    private function openDb(string $memberId): \PDO
-    {
-        if (!extension_loaded('pdo_sqlite')) {
-            throw new McpException(McpException::INTERNAL_ERROR, 'PDO SQLite extension is required for KV store.');
-        }
-
-        $workspacesRoot = (string) ($this->config['workspaces_dir'] ?? (rtrim((string) $this->config['data_dir'], DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'workspaces'));
-        $memberDir = rtrim($workspacesRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $memberId;
-        $this->security->ensureDirectory($memberDir);
-
-        $dbPath = $memberDir . DIRECTORY_SEPARATOR . 'kv.sqlite';
-        $pdo = new \PDO('sqlite:' . $dbPath, null, null, [
-            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-            \PDO::ATTR_TIMEOUT => 5,
-        ]);
-        $pdo->exec('PRAGMA journal_mode = WAL');
-        $pdo->exec('PRAGMA busy_timeout = 5000');
-        $pdo->exec(
-            'CREATE TABLE IF NOT EXISTS kv_entries (
-                key TEXT PRIMARY KEY,
-                value_json TEXT NOT NULL,
-                counter_value INTEGER NULL,
-                expires_at INTEGER NULL,
-                updated_at TEXT NOT NULL
-            )'
-        );
-        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_kv_expires_at ON kv_entries(expires_at)');
-        return $pdo;
-    }
-
-    private function normalizeMemberId(string $memberId): string
-    {
-        $clean = strtolower(trim($memberId));
-        if ($clean === '' || preg_match('/^[a-z0-9][a-z0-9._-]{0,63}$/', $clean) !== 1) {
-            throw new McpException(McpException::VALIDATION_ERROR, 'Invalid member_id.');
-        }
-        return $clean;
-    }
-
-    private function normalizeKey(string $key): string
-    {
-        $clean = trim($key);
-        if ($clean === '' || strlen($clean) > 256 || str_contains($clean, "\0") || str_contains($clean, '..')) {
-            throw new McpException(McpException::VALIDATION_ERROR, 'Invalid KV key (must be 1..256 chars without null bytes or ..).');
-        }
-        return $clean;
     }
 }

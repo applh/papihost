@@ -20,7 +20,7 @@ test('all 5 Ecosystem Showcases pass cross-reference validation against EXAMPLE_
   assert.equal(siteAppStacks.length, 4);
   assert.equal(staticStacks.length, 1);
 
-  const mcpToolNames = new Set(MCP_TOOLS.map((t) => t.name));
+  const mcpToolNames = new Set<string>(MCP_TOOLS.map((t) => t.name));
   for (const stack of ECOSYSTEM_SHOWCASES) {
     for (const step of stack.mcpPlaybook) {
       assert.ok(

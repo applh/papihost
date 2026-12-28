@@ -1862,6 +1862,7 @@ final class McpServer
                 'expires_at' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC expiration date.'],
                 'expires_in_hours' => ['type' => 'number', 'description' => 'Optional duration in hours.'],
                 'expires_in_days' => ['type' => 'number', 'description' => 'Optional duration in days.'],
+                'policy' => ['type' => 'object', 'description' => 'Optional v1.4 scoped policy (read_only, capabilities, allowed_dbs, allowed_vfs_prefixes, allowed_kv_prefixes, email_daily_cap, expires_at).'],
             ]),
             $this->toolDef('papihost_revoke_php_token', 'Revoke a direct PHP /mcp Bearer token immediately by token_id.', [
                 'token_id' => ['type' => 'string', 'description' => 'Token ID (ptok_...).'],

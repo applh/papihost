@@ -54,7 +54,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error: 'Unauthorized. Provide Authorization: Bearer <MCP_TOKEN>.',
+        error: access.error || 'Unauthorized. Provide Authorization: Bearer <MCP_TOKEN>.',
       },
       {
         status: 401,
@@ -106,7 +106,7 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error: 'Unauthorized. Provide Authorization: Bearer <MCP_TOKEN>.',
+        error: access.error || 'Unauthorized. Provide Authorization: Bearer <MCP_TOKEN>.',
       },
       {
         status: 401,
@@ -133,7 +133,7 @@ export async function POST(req: NextRequest) {
         id: null,
         error: {
           code: -32001,
-          message: 'Unauthorized. Provide Authorization: Bearer <MCP_TOKEN>.',
+          message: access.error || 'Unauthorized. Provide Authorization: Bearer <MCP_TOKEN>.',
         },
       },
       {

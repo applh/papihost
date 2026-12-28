@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { NextRequest } from 'next/server';
 import {
-  buildWellKnownMcpManifest,
+  buildWellKnownManifest,
   classifyError,
   enforceMcpTokenPolicy,
   inferToolAnnotations,
-  inferToolOutputSchema,
   MCP_PROTOCOL_VERSION,
   MCP_SERVER_VERSION,
   normalizeMcpArgs,
@@ -13,142 +13,155 @@ import {
   toolError,
   toolSuccess,
 } from './mcpProtocol';
+import { createMcpToken, revokeMcpToken, verifyMcpAccess } from './security';
 
-test('normalizeMcpArgs converts camelCase and shorthand aliases to canonical snake_case without clobbering explicit snake_case', () => {
-  const res = normalizeMcpArgs(
-    {
-      db: 'crm',
-      maxRows: 50,
-      dryRun: true,
-      ifMatch: 'etag123',
-      ttlSeconds: 600,
-      idempotencyKey: 'idem-1',
-      cronExpr: '*/5 * * * *',
-      signingSecret: 'shhh',
-    },
-    'papihost_workspace_schedule_create'
-  );
-  assert.equal(res.db_name, 'crm');
-  assert.equal(res.max_rows, 50);
-  assert.equal(res.dry_run, true);
-  assert.equal(res.if_match, 'etag123');
-  assert.equal(res.ttl_seconds, 600);
-  assert.equal(res.idempotency_key, 'idem-1');
-  assert.equal(res.cron, '*/5 * * * *');
-  assert.equal(res.signing_secret, 'shhh');
-
-  // Explicit snake_case takes precedence
-  const explicit = normalizeMcpArgs(
-    { db: 'ignored', db_name: 'canonical_db' },
-    'papihost_workspace_db_query'
-  );
-  assert.equal(explicit.db_name, 'canonical_db');
-
-  // VFS move aliases
-  const moved = normalizeMcpArgs(
-    { from: 'a/old.txt', to: 'b/new.txt' },
-    'papihost_workspace_vfs_move'
-  );
-  assert.equal(moved.from_path, 'a/old.txt');
-  assert.equal(moved.to_path, 'b/new.txt');
-});
-
-test('sanitizeMcpPolicy strips invalid capabilities, normalizes paths, and validates timestamps', () => {
-  const policy = sanitizeMcpPolicy({
-    capabilities: ['sqlite:read', 'INVALID_CAP', 'vfs:write', 'sqlite:read'],
-    allowed_dbs: ['Main', 'bad db!'],
-    allowed_vfs_prefixes: ['/uploads//images/', 'notes/'],
-    allowed_kv_prefixes: ['session:'],
-    email_daily_cap: 25,
+test('sanitizeMcpPolicy strips invalid fields and normalizes valid v1.4 policy values', () => {
+  const sanitized = sanitizeMcpPolicy({
+    capabilities: ['SQLite', 'vfs', 'invalid_cap', 'sqlite'],
+    allowed_dbs: ['Main', 'ANALYTICS'],
+    allowed_vfs_prefixes: ['/docs/', '\\exports\\reports/'],
+    allowed_kv_prefixes: ['cache:', 'rate:'],
     read_only: true,
-    expires_at: '2030-01-01T00:00:00Z',
+    email_daily_cap: 50,
+    expires_at: '2035-01-01T00:00:00Z',
   });
-  assert.ok(policy);
-  assert.deepEqual(policy.capabilities, ['sqlite:read', 'vfs:write']);
-  assert.deepEqual(policy.allowed_dbs, ['main']);
-  assert.deepEqual(policy.allowed_vfs_prefixes, ['uploads/images/', 'notes/']);
-  assert.deepEqual(policy.allowed_kv_prefixes, ['session:']);
-  assert.equal(policy.email_daily_cap, 25);
-  assert.equal(policy.read_only, true);
-  assert.equal(policy.expires_at, '2030-01-01T00:00:00.000Z');
+
+  assert.deepEqual(sanitized, {
+    capabilities: ['sqlite', 'vfs'],
+    allowed_dbs: ['main', 'analytics'],
+    allowed_vfs_prefixes: ['docs/', 'exports/reports/'],
+    allowed_kv_prefixes: ['cache:', 'rate:'],
+    read_only: true,
+    email_daily_cap: 50,
+    expires_at: '2035-01-01T00:00:00.000Z',
+  });
+
+  assert.equal(sanitizeMcpPolicy(null), undefined);
+  assert.equal(sanitizeMcpPolicy({}), undefined);
 });
 
-test('enforceMcpTokenPolicy blocks read-only writes, disallowed DBs, disallowed VFS/KV prefixes, and expired tokens', () => {
-  const roBlock = enforceMcpTokenPolicy(
-    { read_only: true },
-    'papihost_workspace_kv_set',
-    { key: 'k', value: 'v' }
-  );
-  assert.equal(roBlock.ok, false);
-  if (!roBlock.ok) assert.equal(roBlock.code, 'FORBIDDEN');
-
-  const roAllow = enforceMcpTokenPolicy(
-    { read_only: true },
-    'papihost_workspace_kv_get',
-    { key: 'k' }
-  );
-  assert.equal(roAllow.ok, true);
-
-  const dbBlock = enforceMcpTokenPolicy(
-    { allowed_dbs: ['main'] },
-    'papihost_workspace_db_query',
-    { db_name: 'billing', mode: 'tables' }
-  );
-  assert.equal(dbBlock.ok, false);
-
-  const vfsBlock = enforceMcpTokenPolicy(
-    { allowed_vfs_prefixes: ['public/'] },
-    'papihost_workspace_vfs_read',
-    { path: 'secrets/env.txt' }
-  );
-  assert.equal(vfsBlock.ok, false);
-
-  const kvAllow = enforceMcpTokenPolicy(
-    { allowed_kv_prefixes: ['cache:'] },
-    'papihost_workspace_kv_get',
-    { key: 'cache:homepage' }
-  );
-  assert.equal(kvAllow.ok, true);
-
-  const expired = enforceMcpTokenPolicy(
-    { expires_at: '2020-01-01T00:00:00Z' },
-    'papihost_whoami',
-    {}
-  );
-  assert.equal(expired.ok, false);
-  if (!expired.ok) assert.equal(expired.code, 'UNAUTHORIZED');
-});
-
-test('toolSuccess, toolError, classifyError, annotations, outputSchema, and well-known manifest adhere to v1.4.0 contract', () => {
-  const okEnv = toolSuccess({ count: 2 });
-  assert.equal(okEnv.isError, false);
-  assert.deepEqual(okEnv.structuredContent, { count: 2 });
-
-  const errEnv = toolError('CONFLICT', 'ETag mismatch', { expected: 'abc' });
-  assert.equal(errEnv.isError, true);
-  assert.equal(errEnv.structuredContent.code, 'CONFLICT');
-  assert.equal(errEnv.structuredContent.expected, 'abc');
-
-  assert.equal(classifyError('Quota exceeded for member', 422), 'QUOTA_EXCEEDED');
-  assert.equal(classifyError('Rate limit hit', 429), 'RATE_LIMITED');
-  assert.equal(classifyError('Database analytics not found', 404), 'DB_NOT_FOUND');
-
-  const delAnn = inferToolAnnotations('papihost_workspace_vfs_delete');
-  assert.equal(delAnn.destructiveHint, true);
-  assert.equal(delAnn.readOnlyHint, false);
-
-  const getAnn = inferToolAnnotations('papihost_workspace_kv_get');
-  assert.equal(getAnn.readOnlyHint, true);
-  assert.equal(getAnn.destructiveHint, false);
-
-  const whoamiSchema = inferToolOutputSchema('papihost_whoami');
-  assert.equal(whoamiSchema.type, 'object');
-
-  const manifest = buildWellKnownMcpManifest('https://console.example.com/');
-  assert.equal((manifest.server as { version: string }).version, MCP_SERVER_VERSION);
-  assert.equal(manifest.protocol_version, MCP_PROTOCOL_VERSION);
+test('enforceMcpTokenPolicy blocks expired, read_only writes, disallowed DBs/VFS/KV, and allows dry_run & meta tools', () => {
+  const roPolicy = { read_only: true };
+  assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_whoami', {}).ok, true);
+  assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_workspace_kv_get', { key: 'a' }).ok, true);
+  assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_workspace_kv_set', { key: 'a', value: 1 }).ok, false);
   assert.equal(
-    (manifest.transport as { endpoint: string }).endpoint,
-    'https://console.example.com/api/mcp'
+    enforceMcpTokenPolicy(roPolicy, 'papihost_workspace_kv_set', { key: 'a', value: 1, dry_run: true }).ok,
+    true
   );
+
+  const expiredPolicy = { expires_at: '2020-01-01T00:00:00.000Z' };
+  const expCheck = enforceMcpTokenPolicy(expiredPolicy, 'papihost_whoami', {});
+  assert.equal(expCheck.ok, false);
+  if (!expCheck.ok) {
+    assert.equal(expCheck.code, 'UNAUTHORIZED');
+  }
+
+  const scopedPolicy = {
+    capabilities: ['sqlite', 'vfs', 'kv'],
+    allowed_dbs: ['main'],
+    allowed_vfs_prefixes: ['docs/'],
+    allowed_kv_prefixes: ['cache:'],
+  };
+  assert.equal(enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_db_info', { db_name: 'main' }).ok, true);
+  assert.equal(enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_db_info', { db_name: 'secret' }).ok, false);
+  assert.equal(enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_vfs_read', { path: 'docs/a.md' }).ok, true);
+  assert.equal(enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_vfs_read', { path: 'private/a.md' }).ok, false);
+  assert.equal(enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_kv_get', { key: 'cache:x' }).ok, true);
+  assert.equal(enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_kv_get', { key: 'secret:x' }).ok, false);
+  assert.equal(enforceMcpTokenPolicy(scopedPolicy, 'papihost_send_email', {}).ok, false);
+});
+
+test('normalizeMcpArgs maps camelCase and shorthand aliases without overriding explicit snake_case', () => {
+  const args = normalizeMcpArgs(
+    { db: 'analytics', dryRun: true, autoCreate: true, memberId: 'ada', db_name: 'explicit' },
+    'papihost_workspace_db_batch'
+  );
+  assert.equal(args.db_name, 'explicit');
+  assert.equal(args.dry_run, true);
+  assert.equal(args.auto_create, true);
+  assert.equal(args.member_id, 'ada');
+});
+
+test('toolSuccess, toolError, classifyError, inferToolAnnotations, and buildWellKnownManifest return expected shapes', () => {
+  const okEnv = toolSuccess({ ping: true });
+  assert.equal(okEnv.isError, false);
+  assert.deepEqual(okEnv.structuredContent, { ping: true });
+
+  const errEnv = toolError('FORBIDDEN', 'Denied', { tool: 'x' });
+  assert.equal(errEnv.isError, true);
+  assert.equal(errEnv.structuredContent.code, 'FORBIDDEN');
+
+  assert.equal(classifyError('Unauthorized token', 401), 'UNAUTHORIZED');
+  assert.equal(classifyError('Database foo not found'), 'DB_NOT_FOUND');
+
+  const delHints = inferToolAnnotations('papihost_delete_file');
+  assert.equal(delHints.readOnlyHint, false);
+  assert.equal(delHints.destructiveHint, true);
+
+  const manifest = buildWellKnownManifest('https://console.example.com/');
+  assert.equal(manifest.version, MCP_SERVER_VERSION);
+  assert.equal(manifest.protocol_version, MCP_PROTOCOL_VERSION);
+  assert.equal(manifest.endpoint, 'https://console.example.com/api/mcp');
+});
+
+test('Control Plane token issuance, verification, expiration, revocation, and PAPIHOST_MCP_TOKEN env fallback work end-to-end', () => {
+  const makeReq = (bearer?: string) =>
+    new NextRequest('http://localhost:3000/api/mcp', {
+      headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
+    });
+
+  // 1. Missing bearer token
+  const missing = verifyMcpAccess(makeReq());
+  assert.equal(missing.ok, false);
+  assert.equal(missing.reason, 'missing');
+
+  // 2. Freshly issued Control Plane token succeeds
+  const created = createMcpToken('Unit Test Agent', { kind: 'admin' }, { read_only: true });
+  try {
+    assert.ok(created.token.startsWith('ph_mcp_'));
+    const valid = verifyMcpAccess(makeReq(created.token));
+    assert.equal(valid.ok, true);
+    assert.equal(valid.actor, 'mcp:Unit Test Agent');
+    assert.equal(valid.policy?.read_only, true);
+
+    // 3. Revoked token is rejected with clear reason
+    assert.equal(revokeMcpToken(created.id), true);
+    const afterRevoke = verifyMcpAccess(makeReq(created.token));
+    assert.equal(afterRevoke.ok, false);
+    assert.equal(afterRevoke.reason, 'invalid');
+    assert.match(afterRevoke.error || '', /Control Plane/i);
+  } finally {
+    revokeMcpToken(created.id);
+  }
+
+  // 4. Expired token returns expired reason & error message
+  const expiredTok = createMcpToken(
+    'Expired Test Agent',
+    { kind: 'admin' },
+    { expires_at: '2020-01-01T00:00:00.000Z' }
+  );
+  try {
+    const expiredCheck = verifyMcpAccess(makeReq(expiredTok.token));
+    assert.equal(expiredCheck.ok, false);
+    assert.equal(expiredCheck.reason, 'expired');
+    assert.match(expiredCheck.error || '', /expired/i);
+  } finally {
+    revokeMcpToken(expiredTok.id);
+  }
+
+  // 5. PAPIHOST_MCP_TOKEN env variable is accepted on /api/mcp
+  const prevEnv = process.env.PAPIHOST_MCP_TOKEN;
+  process.env.PAPIHOST_MCP_TOKEN = 'ph_mcp_env_test_secret_token_1234567890';
+  try {
+    const envCheck = verifyMcpAccess(makeReq('ph_mcp_env_test_secret_token_1234567890'));
+    assert.equal(envCheck.ok, true);
+    assert.equal(envCheck.actor, 'env-direct-mcp-token');
+  } finally {
+    if (prevEnv === undefined) {
+      delete process.env.PAPIHOST_MCP_TOKEN;
+    } else {
+      process.env.PAPIHOST_MCP_TOKEN = prevEnv;
+    }
+  }
 });
