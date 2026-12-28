@@ -85,6 +85,10 @@ final class FrontController
         $isManagement = self::isManagementHost($config ?? [], $srv);
 
         // 1. Prioritized PapiHost system routes (restricted to management_hosts when configured)
+        if ($route['type'] === 'well_known_mcp') {
+            $this->sendWellKnownMcpManifest($srv);
+        }
+
         if ($isManagement && $route['type'] === 'mcp') {
             (new McpServer())->handleHttpRequest();
         }
@@ -228,6 +232,10 @@ final class FrontController
         $explicitRoute = strtolower(trim((string) ($query['__route'] ?? '')));
         $explicitSeo = strtolower(trim((string) ($query['__seo'] ?? '')));
 
+        if ($explicitRoute === 'well-known-mcp' || $path === '/.well-known/mcp.json') {
+            return ['type' => 'well_known_mcp'];
+        }
+
         if ($explicitRoute === 'mcp' || $path === '/mcp') {
             return ['type' => 'mcp'];
         }
@@ -340,16 +348,20 @@ final class FrontController
             ];
         }
 
-        $access = $this->workspaceAccessOverride ?? new MemberWorkspaceAccess($config, $srv);
-        if (!$access->authorize($memberId, $entryPath)) {
-            return [
-                'status' => 403,
-                'headers' => HttpFileResponder::buildForbiddenHeaders(),
-                'message' => '403 Forbidden',
-                'entry' => null,
-                'store' => null,
-                'config' => null,
-            ];
+        $query = $this->queryOverride ?? $_GET;
+        $presignedAuthorized = $this->verifyPresignedWorkspaceDownload($config, $memberId, $entryPath, $query);
+        if (!$presignedAuthorized) {
+            $access = $this->workspaceAccessOverride ?? new MemberWorkspaceAccess($config, $srv);
+            if (!$access->authorize($memberId, $entryPath)) {
+                return [
+                    'status' => 403,
+                    'headers' => HttpFileResponder::buildForbiddenHeaders(),
+                    'message' => '403 Forbidden',
+                    'entry' => null,
+                    'store' => null,
+                    'config' => null,
+                ];
+            }
         }
 
         $cacheConfig = CacheConfig::fromArray($config);
@@ -405,6 +417,63 @@ final class FrontController
             'store' => $store,
             'config' => $cacheConfig,
         ];
+    }
+
+    /**
+     * Emits the unauthenticated /.well-known/mcp.json discovery manifest (MCP v1.4).
+     *
+     * @param array<string, mixed> $srv
+     */
+    private function sendWellKnownMcpManifest(array $srv): never
+    {
+        $scheme = (!empty($srv['HTTPS']) && strtolower((string) $srv['HTTPS']) !== 'off') ? 'https' : 'http';
+        if (!empty($srv['HTTP_X_FORWARDED_PROTO'])) {
+            $proto = strtolower(trim(explode(',', (string) $srv['HTTP_X_FORWARDED_PROTO'])[0]));
+            if ($proto === 'https' || $proto === 'http') {
+                $scheme = $proto;
+            }
+        }
+        $host = trim((string) ($srv['HTTP_HOST'] ?? 'localhost'));
+        $baseUrl = $scheme . '://' . $host;
+        $manifest = McpProtocol::buildWellKnownManifest($baseUrl);
+
+        http_response_code(200);
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: public, max-age=300');
+        echo json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+        exit;
+    }
+
+    /**
+     * Verifies a short-lived HMAC-SHA256 presigned workspace VFS download query (?exp=...&sig=...).
+     *
+     * @param array<string, mixed> $config
+     * @param array<string, mixed> $query
+     */
+    private function verifyPresignedWorkspaceDownload(
+        array $config,
+        string $memberId,
+        string $entryPath,
+        array $query
+    ): bool {
+        $exp = isset($query['exp']) ? trim((string) $query['exp']) : '';
+        $sig = isset($query['sig']) ? strtolower(trim((string) $query['sig'])) : '';
+        if ($exp === '' || $sig === '' || !ctype_digit($exp)) {
+            return false;
+        }
+        $expTs = (int) $exp;
+        if ($expTs < time() || $expTs > time() + 86400 * 8) {
+            return false;
+        }
+        $secret = (string) ($config['hmac_secret'] ?? '');
+        if ($secret === '' || str_starts_with($secret, 'REPLACE_WITH_')) {
+            return false;
+        }
+        $normalizedMember = strtolower(trim($memberId));
+        $normalizedPath = ltrim(str_replace('\\', '/', trim($entryPath)), '/');
+        $canonical = "vfs-download\n{$normalizedMember}\n{$normalizedPath}\n{$expTs}";
+        $expected = hash_hmac('sha256', $canonical, $secret);
+        return hash_equals($expected, $sig);
     }
 
     /**

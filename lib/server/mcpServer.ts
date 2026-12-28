@@ -1,10 +1,26 @@
 import { EXAMPLE_PLUGINS } from '../examplePlugins';
 import { runAgentSelfUpgrade, type AgentUpgradeStep } from './agentUpgrade';
 import { listPublicHosts, recordActivity } from './hosts';
+import {
+  classifyError,
+  enforceMcpTokenPolicy,
+  inferToolAnnotations,
+  inferToolOutputSchema,
+  MCP_PROTOCOL_VERSION,
+  MCP_SERVER_NAME,
+  MCP_SERVER_VERSION,
+  normalizeMcpArgs,
+  toolError,
+  toolSuccess,
+  type McpTokenPolicy,
+  type McpToolResultEnvelope,
+} from './mcpProtocol';
 import { callPhpAgent } from './phpClient';
 import { listPhpSrcFiles, readPhpSrcFile } from './phpSrc';
 import { buildDefaultRegistryFeed } from './pluginSigning';
 import type { McpTokenScope } from './security';
+
+export { MCP_PROTOCOL_VERSION, MCP_SERVER_VERSION };
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -24,9 +40,32 @@ export interface JsonRpcResponse {
   };
 }
 
-export const MCP_PROTOCOL_VERSION = '2025-03-26';
-
 export const MCP_TOOLS = [
+  {
+    name: 'papihost_whoami',
+    description:
+      'Inspect the authenticated MCP token identity, scope (admin or member workspace), active v1.4 scoped token policy, server version, and permitted tool count.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_server_status',
+    description:
+      'Inspect PapiHost MCP Server v1.4.0 capabilities, protocol version, registered hosts count (for admin), and optional remote PHP host health snapshot.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: {
+          type: 'string',
+          description: 'Optional host ID to probe remote PHP runtime health alongside control plane status.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
   {
     name: 'papihost_list_hosts',
     description:
@@ -446,6 +485,55 @@ export const MCP_TOOLS = [
         html: { type: 'string', description: 'Optional HTML email body.' },
         reply_to: { type: 'string', description: 'Optional Reply-To email address.' },
         from_name: { type: 'string', description: 'Optional sender display name.' },
+        idempotency_key: {
+          type: 'string',
+          description: 'Optional idempotency key to prevent duplicate sends on retries.',
+        },
+        sandbox: {
+          type: 'boolean',
+          description: 'Record the email in the delivery ledger without transmitting over SMTP/mail().',
+        },
+        dry_run: {
+          type: 'boolean',
+          description: 'Validate recipients, headers, and attachments without delivering.',
+        },
+        vfs_attachments: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional member VFS file paths to attach as multipart/mixed.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_email_status',
+    description:
+      'Look up the delivery status and metadata of a previously sent email by message_id or idempotency_key.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        message_id: { type: 'string', description: 'Delivery message ID returned by papihost_send_email.' },
+        idempotency_key: { type: 'string', description: 'Idempotency key used when sending the email.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_schedules_tick',
+    description:
+      'Trigger a host-wide due scheduled webhook tick (processes due recurring workspace webhooks with atomic lease claims).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 50,
+          description: 'Maximum due schedules to dispatch in this tick (default 10).',
+        },
       },
       additionalProperties: false,
     },
@@ -626,6 +714,95 @@ export const MCP_TOOLS = [
           description: 'Positional bind parameters for the prepared statement.',
         },
         max_rows: { type: 'integer', minimum: 1, maximum: 500 },
+        auto_create: { type: 'boolean', description: 'Auto-create database if missing (default false).' },
+        read_only: { type: 'boolean', description: 'Enforce SQLite query_only read-only execution.' },
+        dry_run: { type: 'boolean', description: 'Execute inside a rolled-back transaction preview.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_db_query_readonly',
+    description:
+      'Execute a strictly read-only SQLite query (PRAGMA query_only = ON) inside a member named database.',
+    inputSchema: {
+      type: 'object',
+      required: ['sql'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        db_name: { type: 'string', description: 'Named SQLite database (default "main").' },
+        sql: { type: 'string', description: 'Read-only SQL statement (SELECT, PRAGMA, EXPLAIN, WITH).' },
+        params: {
+          type: 'array',
+          items: { type: ['string', 'number', 'boolean', 'null'] },
+          description: 'Positional bind parameters.',
+        },
+        max_rows: { type: 'integer', minimum: 1, maximum: 500 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_db_batch',
+    description:
+      'Execute up to 250 parameterized SQLite statements atomically in a single transaction with optional dry_run rollback.',
+    inputSchema: {
+      type: 'object',
+      required: ['statements'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        db_name: { type: 'string', description: 'Named SQLite database (default "main").' },
+        statements: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 250,
+          items: {
+            type: 'object',
+            required: ['sql'],
+            properties: {
+              sql: { type: 'string' },
+              params: { type: 'array', items: { type: ['string', 'number', 'boolean', 'null'] } },
+            },
+          },
+          description: 'Ordered array of parameterized SQL statements to execute atomically.',
+        },
+        auto_create: { type: 'boolean', description: 'Auto-create database if missing (default false).' },
+        dry_run: { type: 'boolean', description: 'Run inside a transaction and roll back all writes.' },
+        max_rows: { type: 'integer', minimum: 1, maximum: 500 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_db_info',
+    description:
+      'Inspect SQLite database diagnostics: file size, page count, journal mode, schema version, FTS5 availability, tables, indexes, and row estimates.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        db_name: { type: 'string', description: 'Named SQLite database (default "main").' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_db_backup_to_vfs',
+    description:
+      'Create a consistent snapshot backup of a member SQLite database directly into their ZIP VFS archive.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        db_name: { type: 'string', description: 'Named SQLite database (default "main").' },
+        dest_path: {
+          type: 'string',
+          description: 'Optional destination VFS path (defaults to backups/<db>-<timestamp>.sqlite).',
+        },
       },
       additionalProperties: false,
     },
@@ -674,6 +851,19 @@ export const MCP_TOOLS = [
         path: { type: 'string', description: 'Virtual file path inside workspace.zip.' },
         content: { type: 'string', description: 'File contents (UTF-8 or base64).' },
         encoding: { type: 'string', enum: ['utf-8', 'base64'], description: 'Content encoding (default utf-8).' },
+        if_match: {
+          type: 'string',
+          description: 'Optional expected SHA-256 ETag for optimistic concurrency (CONFLICT on mismatch).',
+        },
+        overwrite: {
+          type: 'boolean',
+          description: 'Set false to fail with CONFLICT if the target path already exists (default true).',
+        },
+        ttl_seconds: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Optional expiration TTL in seconds tracked in the VFS sidecar index.',
+        },
       },
       additionalProperties: false,
     },
@@ -717,6 +907,248 @@ export const MCP_TOOLS = [
         member_id: { type: 'string', description: 'Target member ID.' },
         zip_base64: { type: 'string', description: 'Base64-encoded ZIP archive.' },
         mode: { type: 'string', enum: ['replace', 'merge'], description: 'Import mode (default replace).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_stat',
+    description:
+      'Inspect metadata for a single file inside a member ZIP VFS (size, SHA-256 ETag, MIME type, modified timestamp, and TTL expiry).',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        path: { type: 'string', description: 'Virtual file path inside workspace.zip.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_move',
+    description:
+      'Atomically rename or move a file inside a member ZIP VFS with optional overwrite guard and metadata preservation.',
+    inputSchema: {
+      type: 'object',
+      required: ['from_path', 'to_path'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        from_path: { type: 'string', description: 'Existing virtual file path.' },
+        to_path: { type: 'string', description: 'Destination virtual file path.' },
+        overwrite: { type: 'boolean', description: 'Allow overwriting an existing destination file (default false).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_search',
+    description:
+      'Search inside text files in a member ZIP VFS by substring with optional prefix filter and max match cap.',
+    inputSchema: {
+      type: 'object',
+      required: ['query'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        query: { type: 'string', description: 'Case-insensitive text substring to search for.' },
+        prefix: { type: 'string', description: 'Optional directory prefix filter.' },
+        max_matches: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum matches to return (default 50).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_presign_download',
+    description:
+      'Mint a short-lived HMAC-SHA256 presigned download URL for a file inside a member ZIP VFS.',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        path: { type: 'string', description: 'Virtual file path inside workspace.zip.' },
+        ttl_seconds: { type: 'integer', minimum: 10, maximum: 86400, description: 'Signature validity in seconds (default 300).' },
+      },
+      additionalProperties: false,
+    },
+  },
+
+  // --- Member Virtual Workspace: Key-Value Store (KV) ---
+  {
+    name: 'papihost_workspace_kv_get',
+    description: 'Read a key from a member isolated SQLite key-value store (respecting TTL expiration).',
+    inputSchema: {
+      type: 'object',
+      required: ['key'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        key: { type: 'string', description: 'Key name.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_kv_set',
+    description: 'Store a string or JSON value in a member key-value store with optional TTL expiration.',
+    inputSchema: {
+      type: 'object',
+      required: ['key', 'value'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        key: { type: 'string', description: 'Key name.' },
+        value: { description: 'Value to store (string, number, boolean, array, or object).' },
+        ttl_seconds: { type: 'integer', minimum: 1, description: 'Optional TTL expiration in seconds.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_kv_incr',
+    description: 'Atomically increment an integer counter in a member key-value store with optional fixed or sliding TTL.',
+    inputSchema: {
+      type: 'object',
+      required: ['key'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        key: { type: 'string', description: 'Counter key name.' },
+        by: { type: 'integer', description: 'Delta to add (default 1, may be negative).' },
+        ttl_seconds: { type: 'integer', minimum: 1, description: 'Optional TTL expiration in seconds.' },
+        ttl_mode: { type: 'string', enum: ['fixed', 'sliding'], description: 'TTL refresh policy (default fixed).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_kv_delete',
+    description: 'Delete a key from a member isolated key-value store.',
+    inputSchema: {
+      type: 'object',
+      required: ['key'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        key: { type: 'string', description: 'Key name to delete.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_kv_list',
+    description: 'List active keys in a member key-value store with optional prefix filter and cursor pagination.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        prefix: { type: 'string', description: 'Optional key prefix filter.' },
+        limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum entries (default 100).' },
+        cursor: { type: 'string', description: 'Optional pagination cursor.' },
+      },
+      additionalProperties: false,
+    },
+  },
+
+  // --- Member Virtual Workspace: Scheduled Webhooks & Outbound Webhooks ---
+  {
+    name: 'papihost_workspace_schedule_create',
+    description:
+      'Register a recurring HTTPS webhook schedule for a member workspace using a 5-field cron expression or interval_seconds, with optional HMAC-SHA256 signing_secret.',
+    inputSchema: {
+      type: 'object',
+      required: ['url'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        name: { type: 'string', description: 'Human-readable schedule name.' },
+        cron: { type: 'string', description: '5-field UTC cron expression (e.g. "0 * * * *").' },
+        interval_seconds: { type: 'integer', minimum: 60, description: 'Alternative fixed interval in seconds (>= 60).' },
+        url: { type: 'string', description: 'Public HTTPS webhook target URL (SSRF-guarded).' },
+        method: { type: 'string', enum: ['POST', 'PUT', 'GET'], description: 'HTTP method (default POST).' },
+        headers: { type: 'object', description: 'Optional custom HTTP headers.' },
+        payload: { description: 'Optional JSON body payload.' },
+        signing_secret: { type: 'string', description: 'Optional HMAC-SHA256 secret stored encrypted at rest.' },
+        max_retries: { type: 'integer', minimum: 0, maximum: 5, description: 'Retry count on failure (default 2).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_schedule_list',
+    description: 'List recurring webhook schedules configured inside a member workspace.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_schedule_delete',
+    description: 'Delete a recurring webhook schedule from a member workspace.',
+    inputSchema: {
+      type: 'object',
+      required: ['schedule_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        schedule_id: { type: 'string', description: 'Schedule ID to delete.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_schedule_runs',
+    description: 'List execution history and HTTP status codes for a member workspace webhook schedule.',
+    inputSchema: {
+      type: 'object',
+      required: ['schedule_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        schedule_id: { type: 'string', description: 'Schedule ID to inspect.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Max recent runs (default 25).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_schedule_run_now',
+    description: 'Immediately trigger a member workspace webhook schedule outside its normal cron cadence.',
+    inputSchema: {
+      type: 'object',
+      required: ['schedule_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        schedule_id: { type: 'string', description: 'Schedule ID to execute immediately.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_webhook_send',
+    description:
+      'Send a one-off SSRF-guarded outbound HTTPS webhook from a member workspace with optional HMAC-SHA256 signature.',
+    inputSchema: {
+      type: 'object',
+      required: ['url'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        url: { type: 'string', description: 'Public HTTPS webhook target URL.' },
+        method: { type: 'string', enum: ['POST', 'PUT', 'GET'], description: 'HTTP method (default POST).' },
+        headers: { type: 'object', description: 'Optional custom HTTP headers.' },
+        payload: { description: 'Optional JSON payload.' },
+        signing_secret: { type: 'string', description: 'Optional HMAC-SHA256 signing secret.' },
       },
       additionalProperties: false,
     },
@@ -1823,6 +2255,41 @@ export const MCP_TOOLS = [
         sql: { type: 'string', description: 'Single parameterized SQL statement when mode is query.' },
         params: { type: 'array', description: 'Positional bind parameters.' },
         max_rows: { type: 'integer', minimum: 1, maximum: 50000, description: 'Max rows to return (clamped to grant max_rows).' },
+        read_only: { type: 'boolean', description: 'Force read-only validation even on read_write grants.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_mariadb_batch',
+    description:
+      'Execute up to 250 parameterized SQL statements atomically inside a single transaction against a granted MariaDB alias with optional dry_run rollback.',
+    inputSchema: {
+      type: 'object',
+      required: ['alias', 'statements'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: {
+          type: 'string',
+          description: 'Member workspace ID (optional for member-scoped tokens, which are automatically pinned).',
+        },
+        alias: { type: 'string', description: 'Granted MariaDB database alias.' },
+        statements: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 250,
+          items: {
+            type: 'object',
+            required: ['sql'],
+            properties: {
+              sql: { type: 'string' },
+              params: { type: 'array' },
+            },
+          },
+          description: 'Ordered array of parameterized MariaDB statements.',
+        },
+        dry_run: { type: 'boolean', description: 'Execute inside a transaction and roll back all mutations.' },
+        max_rows: { type: 'integer', minimum: 1, maximum: 50000 },
       },
       additionalProperties: false,
     },
@@ -1830,31 +2297,68 @@ export const MCP_TOOLS = [
 ] as const;
 
 const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
+  'papihost_whoami',
+  'papihost_server_status',
   'papihost_get_member',
   'papihost_workspace_status',
   'papihost_workspace_db_list',
   'papihost_workspace_db_create',
   'papihost_workspace_db_drop',
   'papihost_workspace_db_query',
+  'papihost_workspace_db_query_readonly',
+  'papihost_workspace_db_batch',
+  'papihost_workspace_db_info',
+  'papihost_workspace_db_backup_to_vfs',
   'papihost_workspace_mariadb_list',
   'papihost_workspace_mariadb_query',
+  'papihost_workspace_mariadb_batch',
   'papihost_workspace_vfs_list',
   'papihost_workspace_vfs_read',
   'papihost_workspace_vfs_write',
   'papihost_workspace_vfs_delete',
   'papihost_workspace_vfs_export',
   'papihost_workspace_vfs_import',
+  'papihost_workspace_vfs_stat',
+  'papihost_workspace_vfs_move',
+  'papihost_workspace_vfs_search',
+  'papihost_workspace_vfs_presign_download',
+  'papihost_workspace_kv_get',
+  'papihost_workspace_kv_set',
+  'papihost_workspace_kv_incr',
+  'papihost_workspace_kv_delete',
+  'papihost_workspace_kv_list',
+  'papihost_workspace_schedule_create',
+  'papihost_workspace_schedule_list',
+  'papihost_workspace_schedule_delete',
+  'papihost_workspace_schedule_runs',
+  'papihost_workspace_schedule_run_now',
+  'papihost_workspace_webhook_send',
 ]);
 
-export function getPermittedToolsForScope(scope: McpTokenScope) {
-  if (scope.kind === 'admin') {
-    return MCP_TOOLS;
-  }
-  return MCP_TOOLS.filter((tool) => {
-    if (MEMBER_SCOPED_WORKSPACE_TOOLS.has(tool.name)) return true;
-    if (tool.name === 'papihost_send_email' && scope.allowEmail) return true;
-    return false;
-  });
+export function getPermittedToolsForScope(scope: McpTokenScope, policy?: McpTokenPolicy) {
+  const baseTools =
+    scope.kind === 'admin'
+      ? MCP_TOOLS
+      : MCP_TOOLS.filter((tool) => {
+          if (MEMBER_SCOPED_WORKSPACE_TOOLS.has(tool.name)) return true;
+          if (
+            (tool.name === 'papihost_send_email' || tool.name === 'papihost_email_status') &&
+            scope.allowEmail
+          ) {
+            return true;
+          }
+          return false;
+        });
+
+  const filtered = policy
+    ? baseTools.filter((tool) => enforceMcpTokenPolicy(policy, tool.name, {}).ok)
+    : baseTools;
+
+  return filtered.map((tool) => ({
+    ...tool,
+    annotations: inferToolAnnotations(tool.name),
+    outputSchema: inferToolOutputSchema(tool.name),
+  }));
 }
 
 export const MCP_PROMPTS = [
@@ -1969,27 +2473,47 @@ function resolveMemberId(
   return { error: 'Missing required "member_id" argument.' };
 }
 
-function toolResult(data: unknown, isError = false) {
-  return {
-    content: [
-      {
-        type: 'text',
-        text: typeof data === 'string' ? data : JSON.stringify(data, null, 2),
-      },
-    ],
-    isError,
-  };
+function toolResult(data: unknown, isError = false): McpToolResultEnvelope {
+  if (!isError) {
+    return toolSuccess(data);
+  }
+  const errObj =
+    data && typeof data === 'object' && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : null;
+  const rawMessage =
+    typeof data === 'string'
+      ? data
+      : typeof errObj?.error === 'string'
+        ? errObj.error
+        : typeof errObj?.message === 'string'
+          ? errObj.message
+          : 'MCP tool error.';
+  const httpStatus = typeof errObj?.httpStatus === 'number' ? errObj.httpStatus : undefined;
+  const code = classifyError(rawMessage, httpStatus);
+  const extra: Record<string, unknown> = {};
+  if (errObj) {
+    for (const [k, v] of Object.entries(errObj)) {
+      if (k !== 'error' && k !== 'message' && k !== 'code' && k !== 'ok') {
+        extra[k] = v;
+      }
+    }
+  }
+  return toolError(code, rawMessage, extra);
 }
 
 function isToolPermitted(name: string, scope: McpTokenScope): boolean {
   if (scope.kind === 'admin') return true;
   if (MEMBER_SCOPED_WORKSPACE_TOOLS.has(name)) return true;
-  if (name === 'papihost_send_email' && scope.allowEmail) return true;
+  if ((name === 'papihost_send_email' || name === 'papihost_email_status') && scope.allowEmail) {
+    return true;
+  }
   return false;
 }
 
 export interface HandleMcpJsonRpcOptions {
   invokeAgent?: typeof callPhpAgent;
+  policy?: McpTokenPolicy;
 }
 
 async function invokeHostAction(
@@ -1998,23 +2522,33 @@ async function invokeHostAction(
   action: string,
   payload: Record<string, unknown>,
   actor: string
-): Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }> {
+): Promise<McpToolResultEnvelope> {
   try {
     const res = await invokeAgent(hostId, action, payload, actor);
-    return toolResult(res.ok ? res.data : { error: res.error, httpStatus: res.httpStatus }, !res.ok);
+    if (res.ok) {
+      return toolSuccess(res.data);
+    }
+    const errMsg = res.error || `Host action "${action}" failed.`;
+    return toolError(classifyError(errMsg, res.httpStatus), errMsg, {
+      httpStatus: res.httpStatus,
+      action,
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Host action failed.';
-    return toolResult({ error: message }, true);
+    return toolError(classifyError(message), message, { action });
   }
 }
 
 async function executeTool(
   name: string,
-  args: Record<string, unknown>,
+  rawArgs: Record<string, unknown>,
   actor: string,
   scope: McpTokenScope,
-  invokeAgent: typeof callPhpAgent = callPhpAgent
-): Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }> {
+  invokeAgent: typeof callPhpAgent = callPhpAgent,
+  policy?: McpTokenPolicy
+): Promise<McpToolResultEnvelope> {
+  const args = normalizeMcpArgs(rawArgs, name);
+
   if (!isToolPermitted(name, scope)) {
     recordActivity({
       actor,
@@ -2023,12 +2557,67 @@ async function executeTool(
       status: 'error',
       detail: 'Access denied for member-scoped MCP token',
     });
-    return toolResult(
-      {
-        error: `Access denied: tool "${name}" is not permitted for this member-scoped MCP token.`,
-      },
-      true
+    return toolError(
+      'FORBIDDEN',
+      `Access denied: tool "${name}" is not permitted for this member-scoped MCP token.`
     );
+  }
+
+  const policyCheck = enforceMcpTokenPolicy(policy, name, args);
+  if (!policyCheck.ok) {
+    recordActivity({
+      actor,
+      hostId: scope.kind === 'member' ? scope.hostId : undefined,
+      action: `mcp:${name}`,
+      status: 'error',
+      detail: `Blocked by token policy (${policyCheck.code})`,
+    });
+    return toolError(policyCheck.code, policyCheck.message);
+  }
+
+  if (name === 'papihost_whoami') {
+    const permittedTools = getPermittedToolsForScope(scope, policy);
+    return toolSuccess({
+      actor,
+      tier: scope.kind === 'member' ? 'member' : 'admin',
+      scope,
+      policy: policy ?? null,
+      server: MCP_SERVER_NAME,
+      serverVersion: MCP_SERVER_VERSION,
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      toolsCount: permittedTools.length,
+    });
+  }
+
+  if (name === 'papihost_server_status') {
+    const hosts = scope.kind === 'admin' ? listPublicHosts() : [];
+    const statusPayload: Record<string, unknown> = {
+      ok: true,
+      server: MCP_SERVER_NAME,
+      version: MCP_SERVER_VERSION,
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      scope: scope.kind,
+      discoveryUrl: '/.well-known/mcp.json',
+      capabilities: {
+        structuredContent: true,
+        toolAnnotations: true,
+        outputSchema: true,
+        resourceTemplates: true,
+        scopedTokenPolicies: true,
+        kvStore: true,
+        scheduledWebhooks: true,
+        mariadbBatch: true,
+        sqliteBatch: true,
+      },
+      ...(scope.kind === 'admin' ? { registeredHostsCount: hosts.length } : {}),
+    };
+    if (typeof args.host_id === 'string' && args.host_id.trim() && scope.kind === 'admin') {
+      const healthRes = await invokeAgent(args.host_id.trim(), 'health', {}, actor);
+      statusPayload.remoteHostHealth = healthRes.ok
+        ? healthRes.data
+        : { ok: false, error: healthRes.error, httpStatus: healthRes.httpStatus };
+    }
+    return toolSuccess(statusPayload);
   }
 
   if (name === 'papihost_list_hosts') {
@@ -2039,7 +2628,7 @@ async function executeTool(
       status: 'ok',
       detail: `Returned ${hosts.length} host(s)`,
     });
-    return toolResult({ count: hosts.length, hosts });
+    return toolSuccess({ count: hosts.length, hosts });
   }
 
   if (name === 'papihost_get_php_src') {
@@ -2047,10 +2636,10 @@ async function executeTool(
     if (file) {
       try {
         const found = readPhpSrcFile(file);
-        if (!found) return toolResult({ error: `File not found in php-src: ${file}` }, true);
-        return toolResult(found);
+        if (!found) return toolError('FILE_NOT_FOUND', `File not found in php-src: ${file}`);
+        return toolSuccess(found);
       } catch (err) {
-        return toolResult({ error: err instanceof Error ? err.message : 'Invalid path.' }, true);
+        return toolError('VALIDATION_ERROR', err instanceof Error ? err.message : 'Invalid path.');
       }
     }
     const all = listPhpSrcFiles().map((f) => ({
@@ -2058,7 +2647,7 @@ async function executeTool(
       size: f.size,
       sha256: f.sha256,
     }));
-    return toolResult({ count: all.length, files: all });
+    return toolSuccess({ count: all.length, files: all });
   }
 
   const resolved = resolveHostId(args.host_id, scope);
@@ -2067,23 +2656,55 @@ async function executeTool(
   }
   const hostId = resolved.hostId;
 
-  // --- Email tools ---
+  // --- Email & Schedule Tick tools ---
   if (name === 'papihost_send_email') {
+    const payload: Record<string, unknown> = {
+      to: args.to,
+      cc: args.cc,
+      bcc: args.bcc,
+      subject: typeof args.subject === 'string' ? args.subject : '',
+      text: typeof args.text === 'string' ? args.text : '',
+      html: typeof args.html === 'string' ? args.html : '',
+      reply_to: typeof args.reply_to === 'string' ? args.reply_to : '',
+      from_name: typeof args.from_name === 'string' ? args.from_name : '',
+      actor,
+    };
+    if (typeof args.idempotency_key === 'string' && args.idempotency_key.trim()) {
+      payload.idempotency_key = args.idempotency_key.trim();
+    }
+    if (typeof args.sandbox === 'boolean') payload.sandbox = args.sandbox;
+    if (typeof args.dry_run === 'boolean') payload.dry_run = args.dry_run;
+    if (Array.isArray(args.vfs_attachments)) {
+      payload.vfs_attachments = args.vfs_attachments.filter((p): p is string => typeof p === 'string');
+    }
+    if (scope.kind === 'member') {
+      payload.member_id = scope.memberId;
+    } else if (typeof args.member_id === 'string' && args.member_id.trim()) {
+      payload.member_id = args.member_id.trim().toLowerCase();
+    }
+    if (typeof policy?.email_daily_cap === 'number') {
+      payload.email_daily_cap = policy.email_daily_cap;
+    }
+    return invokeHostAction(invokeAgent, hostId, 'email.send', payload, actor);
+  }
+
+  if (name === 'papihost_email_status') {
+    const payload: Record<string, unknown> = {};
+    if (typeof args.message_id === 'string' && args.message_id.trim()) {
+      payload.message_id = args.message_id.trim();
+    }
+    if (typeof args.idempotency_key === 'string' && args.idempotency_key.trim()) {
+      payload.idempotency_key = args.idempotency_key.trim();
+    }
+    return invokeHostAction(invokeAgent, hostId, 'email.status', payload, actor);
+  }
+
+  if (name === 'papihost_schedules_tick') {
     return invokeHostAction(
       invokeAgent,
       hostId,
-      'email.send',
-      {
-        to: args.to,
-        cc: args.cc,
-        bcc: args.bcc,
-        subject: typeof args.subject === 'string' ? args.subject : '',
-        text: typeof args.text === 'string' ? args.text : '',
-        html: typeof args.html === 'string' ? args.html : '',
-        reply_to: typeof args.reply_to === 'string' ? args.reply_to : '',
-        from_name: typeof args.from_name === 'string' ? args.from_name : '',
-        actor,
-      },
+      'schedules.tick',
+      { limit: typeof args.limit === 'number' ? args.limit : 10 },
       actor
     );
   }
@@ -2217,6 +2838,47 @@ async function executeTool(
           sql: typeof args.sql === 'string' ? args.sql : '',
           params: Array.isArray(args.params) ? args.params : [],
           max_rows: typeof args.max_rows === 'number' ? args.max_rows : 100,
+          ...(typeof args.auto_create === 'boolean' ? { auto_create: args.auto_create } : {}),
+          ...(typeof args.read_only === 'boolean' ? { read_only: args.read_only } : {}),
+          ...(typeof args.dry_run === 'boolean' ? { dry_run: args.dry_run } : {}),
+        },
+      },
+      papihost_workspace_db_query_readonly: {
+        action: 'workspace.db.query_readonly',
+        payload: {
+          member_id: memberId,
+          db_name: typeof args.db_name === 'string' && args.db_name.trim() ? args.db_name.trim() : 'main',
+          sql: typeof args.sql === 'string' ? args.sql : '',
+          params: Array.isArray(args.params) ? args.params : [],
+          max_rows: typeof args.max_rows === 'number' ? args.max_rows : 100,
+        },
+      },
+      papihost_workspace_db_batch: {
+        action: 'workspace.db.batch',
+        payload: {
+          member_id: memberId,
+          db_name: typeof args.db_name === 'string' && args.db_name.trim() ? args.db_name.trim() : 'main',
+          statements: Array.isArray(args.statements) ? args.statements : [],
+          ...(typeof args.auto_create === 'boolean' ? { auto_create: args.auto_create } : {}),
+          ...(typeof args.dry_run === 'boolean' ? { dry_run: args.dry_run } : {}),
+          ...(typeof args.max_rows === 'number' ? { max_rows: args.max_rows } : {}),
+        },
+      },
+      papihost_workspace_db_info: {
+        action: 'workspace.db.info',
+        payload: {
+          member_id: memberId,
+          db_name: typeof args.db_name === 'string' && args.db_name.trim() ? args.db_name.trim() : 'main',
+        },
+      },
+      papihost_workspace_db_backup_to_vfs: {
+        action: 'workspace.db.backup_to_vfs',
+        payload: {
+          member_id: memberId,
+          db_name: typeof args.db_name === 'string' && args.db_name.trim() ? args.db_name.trim() : 'main',
+          ...(typeof args.dest_path === 'string' && args.dest_path.trim()
+            ? { dest_path: args.dest_path.trim() }
+            : {}),
         },
       },
       papihost_workspace_mariadb_list: {
@@ -2233,6 +2895,17 @@ async function executeTool(
           sql: typeof args.sql === 'string' ? args.sql : '',
           params: Array.isArray(args.params) ? args.params : [],
           max_rows: typeof args.max_rows === 'number' ? args.max_rows : 200,
+          ...(typeof args.read_only === 'boolean' ? { read_only: args.read_only } : {}),
+        },
+      },
+      papihost_workspace_mariadb_batch: {
+        action: 'workspace.mariadb.batch',
+        payload: {
+          member_id: memberId,
+          alias: typeof args.alias === 'string' ? args.alias : '',
+          statements: Array.isArray(args.statements) ? args.statements : [],
+          ...(typeof args.dry_run === 'boolean' ? { dry_run: args.dry_run } : {}),
+          ...(typeof args.max_rows === 'number' ? { max_rows: args.max_rows } : {}),
         },
       },
       papihost_workspace_vfs_list: {
@@ -2241,6 +2914,8 @@ async function executeTool(
           member_id: memberId,
           prefix: typeof args.prefix === 'string' ? args.prefix : '',
           search: typeof args.search === 'string' ? args.search : '',
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+          ...(typeof args.cursor === 'string' ? { cursor: args.cursor } : {}),
         },
       },
       papihost_workspace_vfs_read: {
@@ -2248,6 +2923,8 @@ async function executeTool(
         payload: {
           member_id: memberId,
           path: typeof args.path === 'string' ? args.path : '',
+          ...(typeof args.offset === 'number' ? { offset: args.offset } : {}),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
         },
       },
       papihost_workspace_vfs_write: {
@@ -2257,6 +2934,11 @@ async function executeTool(
           path: typeof args.path === 'string' ? args.path : '',
           content: typeof args.content === 'string' ? args.content : '',
           encoding: args.encoding === 'base64' ? 'base64' : 'utf-8',
+          ...(typeof args.if_match === 'string' && args.if_match.trim()
+            ? { if_match: args.if_match.trim() }
+            : {}),
+          ...(typeof args.overwrite === 'boolean' ? { overwrite: args.overwrite } : {}),
+          ...(typeof args.ttl_seconds === 'number' ? { ttl_seconds: args.ttl_seconds } : {}),
         },
       },
       papihost_workspace_vfs_delete: {
@@ -2279,11 +2961,150 @@ async function executeTool(
           mode: args.mode === 'merge' ? 'merge' : 'replace',
         },
       },
+      papihost_workspace_vfs_stat: {
+        action: 'workspace.vfs.stat',
+        payload: {
+          member_id: memberId,
+          path: typeof args.path === 'string' ? args.path : '',
+        },
+      },
+      papihost_workspace_vfs_move: {
+        action: 'workspace.vfs.move',
+        payload: {
+          member_id: memberId,
+          from_path: typeof args.from_path === 'string' ? args.from_path : '',
+          to_path: typeof args.to_path === 'string' ? args.to_path : '',
+          overwrite: Boolean(args.overwrite),
+        },
+      },
+      papihost_workspace_vfs_search: {
+        action: 'workspace.vfs.search',
+        payload: {
+          member_id: memberId,
+          query: typeof args.query === 'string' ? args.query : '',
+          prefix: typeof args.prefix === 'string' ? args.prefix : '',
+          max_matches: typeof args.max_matches === 'number' ? args.max_matches : 50,
+        },
+      },
+      papihost_workspace_vfs_presign_download: {
+        action: 'workspace.vfs.presign_download',
+        payload: {
+          member_id: memberId,
+          path: typeof args.path === 'string' ? args.path : '',
+          ttl_seconds: typeof args.ttl_seconds === 'number' ? args.ttl_seconds : 300,
+        },
+      },
+      papihost_workspace_kv_get: {
+        action: 'workspace.kv.get',
+        payload: {
+          member_id: memberId,
+          key: typeof args.key === 'string' ? args.key : '',
+        },
+      },
+      papihost_workspace_kv_set: {
+        action: 'workspace.kv.set',
+        payload: {
+          member_id: memberId,
+          key: typeof args.key === 'string' ? args.key : '',
+          value: args.value,
+          ...(typeof args.ttl_seconds === 'number' ? { ttl_seconds: args.ttl_seconds } : {}),
+        },
+      },
+      papihost_workspace_kv_incr: {
+        action: 'workspace.kv.incr',
+        payload: {
+          member_id: memberId,
+          key: typeof args.key === 'string' ? args.key : '',
+          by: typeof args.by === 'number' ? args.by : 1,
+          ...(typeof args.ttl_seconds === 'number' ? { ttl_seconds: args.ttl_seconds } : {}),
+          ...(args.ttl_mode === 'sliding' || args.ttl_mode === 'fixed'
+            ? { ttl_mode: args.ttl_mode }
+            : {}),
+        },
+      },
+      papihost_workspace_kv_delete: {
+        action: 'workspace.kv.delete',
+        payload: {
+          member_id: memberId,
+          key: typeof args.key === 'string' ? args.key : '',
+        },
+      },
+      papihost_workspace_kv_list: {
+        action: 'workspace.kv.list',
+        payload: {
+          member_id: memberId,
+          prefix: typeof args.prefix === 'string' ? args.prefix : '',
+          limit: typeof args.limit === 'number' ? args.limit : 100,
+          ...(typeof args.cursor === 'string' ? { cursor: args.cursor } : {}),
+        },
+      },
+      papihost_workspace_schedule_create: {
+        action: 'workspace.schedule.create',
+        payload: {
+          member_id: memberId,
+          name: typeof args.name === 'string' ? args.name : '',
+          url: typeof args.url === 'string' ? args.url : '',
+          method: typeof args.method === 'string' ? args.method : 'POST',
+          ...(typeof args.cron === 'string' && args.cron.trim() ? { cron: args.cron.trim() } : {}),
+          ...(typeof args.interval_seconds === 'number'
+            ? { interval_seconds: args.interval_seconds }
+            : {}),
+          ...(args.headers && typeof args.headers === 'object' && !Array.isArray(args.headers)
+            ? { headers: args.headers }
+            : {}),
+          ...(args.payload !== undefined ? { payload: args.payload } : {}),
+          ...(typeof args.signing_secret === 'string' && args.signing_secret.trim()
+            ? { signing_secret: args.signing_secret }
+            : {}),
+          ...(typeof args.max_retries === 'number' ? { max_retries: args.max_retries } : {}),
+        },
+      },
+      papihost_workspace_schedule_list: {
+        action: 'workspace.schedule.list',
+        payload: { member_id: memberId },
+      },
+      papihost_workspace_schedule_delete: {
+        action: 'workspace.schedule.delete',
+        payload: {
+          member_id: memberId,
+          schedule_id: typeof args.schedule_id === 'string' ? args.schedule_id : '',
+        },
+      },
+      papihost_workspace_schedule_runs: {
+        action: 'workspace.schedule.runs',
+        payload: {
+          member_id: memberId,
+          schedule_id: typeof args.schedule_id === 'string' ? args.schedule_id : '',
+          limit: typeof args.limit === 'number' ? args.limit : 25,
+        },
+      },
+      papihost_workspace_schedule_run_now: {
+        action: 'workspace.schedule.run_now',
+        payload: {
+          member_id: memberId,
+          schedule_id: typeof args.schedule_id === 'string' ? args.schedule_id : '',
+        },
+      },
+      papihost_workspace_webhook_send: {
+        action: 'workspace.webhook.send',
+        payload: {
+          member_id: memberId,
+          url: typeof args.url === 'string' ? args.url : '',
+          method: typeof args.method === 'string' ? args.method : 'POST',
+          ...(args.headers && typeof args.headers === 'object' && !Array.isArray(args.headers)
+            ? { headers: args.headers }
+            : {}),
+          ...(args.payload !== undefined ? { payload: args.payload } : {}),
+          ...(typeof args.signing_secret === 'string' && args.signing_secret.trim()
+            ? { signing_secret: args.signing_secret }
+            : {}),
+        },
+      },
     };
 
     const wsMapped = workspaceMap[name];
     if (!wsMapped) {
-      return toolResult({ error: `Unknown workspace MCP tool: ${name}` }, true);
+      return toolError('VALIDATION_ERROR', `Unknown workspace MCP tool: ${name}`);
     }
     return invokeHostAction(invokeAgent, hostId, wsMapped.action, wsMapped.payload, actor);
   }
@@ -3163,8 +3984,8 @@ export async function handleMcpJsonRpc(
             prompts: { listChanged: false },
           },
           serverInfo: {
-            name: 'papihost-mcp',
-            version: '1.2.0',
+            name: MCP_SERVER_NAME,
+            version: MCP_SERVER_VERSION,
           },
           instructions,
         },
@@ -3178,7 +3999,7 @@ export async function handleMcpJsonRpc(
       return {
         jsonrpc: '2.0',
         id,
-        result: { tools: getPermittedToolsForScope(scope) },
+        result: { tools: getPermittedToolsForScope(scope, options?.policy) },
       };
 
     case 'tools/call': {
@@ -3199,17 +4020,62 @@ export async function handleMcpJsonRpc(
         toolArgs,
         actor,
         scope,
-        options?.invokeAgent ?? callPhpAgent
+        options?.invokeAgent ?? callPhpAgent,
+        options?.policy
       );
       return { jsonrpc: '2.0', id, result };
     }
 
+    case 'resources/templates/list': {
+      const resourceTemplates = [
+        {
+          uriTemplate: 'mcp://sqlite/{db}/schema',
+          name: 'Workspace SQLite Schema',
+          description: 'Read tables, indexes, and pragma diagnostics for a named SQLite database.',
+          mimeType: 'application/json',
+        },
+        {
+          uriTemplate: 'mcp://vfs/{path}',
+          name: 'Workspace VFS File',
+          description: 'Read a file directly from the member ZIP virtual filesystem.',
+          mimeType: 'text/plain',
+        },
+      ];
+      return { jsonrpc: '2.0', id, result: { resourceTemplates } };
+    }
+
     case 'resources/list': {
+      const mcpCoreResources = [
+        {
+          uri: 'mcp://health',
+          name: 'MCP Server Health & Capabilities',
+          description: 'Live v1.4.0 server version, protocol version, and capability flags.',
+          mimeType: 'application/json',
+        },
+        ...(scope.kind === 'member'
+          ? [
+              {
+                uri: 'mcp://quotas',
+                name: 'Member Workspace Quotas & Usage',
+                description: `Live storage quota and usage summary for member "${scope.memberId}".`,
+                mimeType: 'application/json',
+              },
+              {
+                uri: 'mcp://sqlite/databases',
+                name: 'Member SQLite Databases',
+                description: `Named SQLite databases inside member "${scope.memberId}" workspace.`,
+                mimeType: 'application/json',
+              },
+            ]
+          : []),
+      ];
+
       if (scope.kind === 'member') {
-        return { jsonrpc: '2.0', id, result: { resources: [] } };
+        return { jsonrpc: '2.0', id, result: { resources: mcpCoreResources } };
       }
       const phpFiles = listPhpSrcFiles();
       const resources = [
+        ...mcpCoreResources,
         {
           uri: 'papihost://hosts',
           name: 'Registered PHP Shared Hosts',
@@ -3240,6 +4106,144 @@ export async function handleMcpJsonRpc(
     }
 
     case 'resources/read': {
+      const uri = typeof params.uri === 'string' ? params.uri : '';
+      const invokeAgent = options?.invokeAgent ?? callPhpAgent;
+
+      if (uri === 'mcp://health') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(
+                  {
+                    ok: true,
+                    server: MCP_SERVER_NAME,
+                    version: MCP_SERVER_VERSION,
+                    protocolVersion: MCP_PROTOCOL_VERSION,
+                    actor,
+                    scope: scope.kind,
+                    policy: options?.policy ?? null,
+                  },
+                  null,
+                  2
+                ),
+              },
+            ],
+          },
+        };
+      }
+
+      if (uri === 'mcp://quotas' || uri === 'mcp://sqlite/databases' || uri.startsWith('mcp://sqlite/') || uri.startsWith('mcp://vfs/')) {
+        if (scope.kind !== 'member') {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: {
+              code: -32602,
+              message: `Workspace resource "${uri}" requires a member-scoped token.`,
+            },
+          };
+        }
+        const hostId = scope.hostId;
+        const memberId = scope.memberId;
+
+        if (uri === 'mcp://quotas') {
+          const res = await invokeAgent(hostId, 'workspace.status', { member_id: memberId }, actor);
+          if (!res.ok) {
+            return { jsonrpc: '2.0', id, error: { code: -32002, message: res.error || 'Failed to read workspace quotas.' } };
+          }
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(res.data, null, 2) }],
+            },
+          };
+        }
+
+        if (uri === 'mcp://sqlite/databases') {
+          const res = await invokeAgent(hostId, 'workspace.db.list', { member_id: memberId }, actor);
+          if (!res.ok) {
+            return { jsonrpc: '2.0', id, error: { code: -32002, message: res.error || 'Failed to list SQLite databases.' } };
+          }
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(res.data, null, 2) }],
+            },
+          };
+        }
+
+        const sqliteSchemaMatch = uri.match(/^mcp:\/\/sqlite\/([a-z0-9][a-z0-9_-]{0,47})\/schema$/i);
+        if (sqliteSchemaMatch) {
+          const dbName = sqliteSchemaMatch[1].toLowerCase();
+          const policyCheck = enforceMcpTokenPolicy(options?.policy, 'papihost_workspace_db_info', {
+            db_name: dbName,
+          });
+          if (!policyCheck.ok) {
+            return { jsonrpc: '2.0', id, error: { code: -32001, message: policyCheck.message } };
+          }
+          const res = await invokeAgent(
+            hostId,
+            'workspace.db.info',
+            { member_id: memberId, db_name: dbName },
+            actor
+          );
+          if (!res.ok) {
+            return { jsonrpc: '2.0', id, error: { code: -32002, message: res.error || 'Database not found.' } };
+          }
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(res.data, null, 2) }],
+            },
+          };
+        }
+
+        if (uri.startsWith('mcp://vfs/')) {
+          const vfsPath = decodeURIComponent(uri.slice('mcp://vfs/'.length)).replace(/^\/+/, '');
+          const policyCheck = enforceMcpTokenPolicy(options?.policy, 'papihost_workspace_vfs_read', {
+            path: vfsPath,
+          });
+          if (!policyCheck.ok) {
+            return { jsonrpc: '2.0', id, error: { code: -32001, message: policyCheck.message } };
+          }
+          const res = await invokeAgent(
+            hostId,
+            'workspace.vfs.read',
+            { member_id: memberId, path: vfsPath },
+            actor
+          );
+          if (!res.ok) {
+            return { jsonrpc: '2.0', id, error: { code: -32002, message: res.error || 'VFS file not found.' } };
+          }
+          const data = (res.data && typeof res.data === 'object' ? res.data : {}) as {
+            content?: string;
+            encoding?: string;
+            mime_type?: string;
+          };
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              contents: [
+                {
+                  uri,
+                  mimeType: data.mime_type || 'text/plain',
+                  text: typeof data.content === 'string' ? data.content : JSON.stringify(res.data, null, 2),
+                },
+              ],
+            },
+          };
+        }
+      }
+
       if (scope.kind === 'member') {
         return {
           jsonrpc: '2.0',
@@ -3247,7 +4251,6 @@ export async function handleMcpJsonRpc(
           error: { code: -32001, message: 'Host-level resources are restricted for member-scoped tokens.' },
         };
       }
-      const uri = typeof params.uri === 'string' ? params.uri : '';
       if (uri === 'papihost://hosts') {
         return {
           jsonrpc: '2.0',

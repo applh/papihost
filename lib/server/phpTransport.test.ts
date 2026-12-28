@@ -45,11 +45,16 @@ const SIGNED_API_ONLY_ACTIONS = new Set([
   'plugins.mcp.call',
 ]);
 
-test('ACTION_TO_PHP_MCP_TOOL maps all 101 regular actions (including 25 domains/forms, 19 plugins, and 13 MariaDB) and excludes signed-API-only actions', () => {
-  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 101);
+test('ACTION_TO_PHP_MCP_TOOL maps all 123 regular actions (including 25 domains/forms, 19 plugins, 14 MariaDB, and 22 v1.4 actions) and excludes signed-API-only actions', () => {
+  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 123);
   assert.equal(getPhpMcpToolName('health'), 'papihost_host_health');
   assert.equal(getPhpMcpToolName('files.list'), 'papihost_list_files');
   assert.equal(getPhpMcpToolName('workspace.vfs.import'), 'papihost_workspace_vfs_import');
+  assert.equal(getPhpMcpToolName('workspace.kv.incr'), 'papihost_workspace_kv_incr');
+  assert.equal(getPhpMcpToolName('workspace.schedule.run_now'), 'papihost_workspace_schedule_run_now');
+  assert.equal(getPhpMcpToolName('workspace.mariadb.batch'), 'papihost_workspace_mariadb_batch');
+  assert.equal(getPhpMcpToolName('email.status'), 'papihost_email_status');
+  assert.equal(getPhpMcpToolName('schedules.tick'), 'papihost_schedules_tick');
   assert.equal(getPhpMcpToolName('agent.upgrade'), null);
   assert.equal(getPhpMcpToolName('toString'), null);
 
@@ -315,4 +320,40 @@ test('uses signed /api/<action> directly when no MCP token is configured and enf
   assert.equal(res.ok, true);
   assert.equal(res.transport, 'api');
   assert.deepEqual(validatedUrls, ['https://applh.com/api/db.tables']);
+});
+
+test('extracts structuredContent typed error codes cleanly from PHP /mcp v1.4 responses', async () => {
+  const res = await dispatchPhpHostRequest({
+    endpointUrl: 'https://applh.com',
+    action: 'workspace.vfs.write',
+    payload: { member_id: 'alice', path: 'doc.txt', content: 'hi', if_match: 'wrong' },
+    apiKey: 'pk_test',
+    hmacSecret: 'abcdef0123456789abcdef0123456789',
+    mcpToken: 'ph_mcp_v14_token',
+    timeoutMs: 5000,
+    validateUrl: noopValidate,
+    fetchImpl: async () =>
+      Response.json({
+        jsonrpc: '2.0',
+        id: 1,
+        result: {
+          isError: true,
+          structuredContent: {
+            ok: false,
+            code: 'CONFLICT',
+            message: 'ETag mismatch on doc.txt',
+          },
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ ok: false, code: 'CONFLICT', message: 'ETag mismatch on doc.txt' }),
+            },
+          ],
+        },
+      }),
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.transport, 'mcp');
+  assert.equal(res.error, '[CONFLICT] ETag mismatch on doc.txt');
 });

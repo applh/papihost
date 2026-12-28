@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  MCP_PROTOCOL_VERSION,
+  MCP_SERVER_NAME,
+  MCP_SERVER_VERSION,
+} from '@/lib/server/mcpProtocol';
+import {
   getPermittedToolsForScope,
   handleMcpJsonRpc,
   MCP_PROMPTS,
-  MCP_PROTOCOL_VERSION,
   type JsonRpcRequest,
 } from '@/lib/server/mcpServer';
 import { verifyMcpAccess } from '@/lib/server/security';
@@ -14,6 +18,25 @@ const MCP_COMMON_HEADERS: Record<string, string> = {
   'MCP-Protocol-Version': MCP_PROTOCOL_VERSION,
   'Cache-Control': 'no-store',
 };
+
+function wantsSsePostResponse(req: NextRequest): boolean {
+  const accept = (req.headers.get('accept') || '').toLowerCase();
+  return accept.includes('text/event-stream') && !accept.includes('application/json');
+}
+
+function buildRpcPostResponse(req: NextRequest, payload: unknown): NextResponse {
+  if (wantsSsePostResponse(req)) {
+    const body = `event: message\ndata: ${JSON.stringify(payload)}\n\n`;
+    return new NextResponse(body, {
+      status: 200,
+      headers: {
+        ...MCP_COMMON_HEADERS,
+        'Content-Type': 'text/event-stream; charset=utf-8',
+      },
+    });
+  }
+  return NextResponse.json(payload, { headers: MCP_COMMON_HEADERS });
+}
 
 export async function OPTIONS() {
   return new NextResponse(null, {
@@ -63,12 +86,15 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
-      server: 'papihost-mcp',
+      server: MCP_SERVER_NAME,
+      serverVersion: MCP_SERVER_VERSION,
       transport: 'streamable-http',
       protocolVersion: MCP_PROTOCOL_VERSION,
       scope: access.scope,
-      toolsCount: getPermittedToolsForScope(access.scope).length,
+      policy: access.policy ?? null,
+      toolsCount: getPermittedToolsForScope(access.scope, access.policy).length,
       promptsCount: access.scope.kind === 'member' ? 1 : MCP_PROMPTS.length,
+      discovery: '/.well-known/mcp.json',
     },
     { headers: MCP_COMMON_HEADERS }
   );
@@ -137,18 +163,22 @@ export async function POST(req: NextRequest) {
   if (Array.isArray(body)) {
     const responses = [];
     for (const item of body) {
-      const resp = await handleMcpJsonRpc(item as JsonRpcRequest, access.actor, access.scope);
+      const resp = await handleMcpJsonRpc(item as JsonRpcRequest, access.actor, access.scope, {
+        policy: access.policy,
+      });
       if (resp !== null) responses.push(resp);
     }
     if (responses.length === 0) {
       return new NextResponse(null, { status: 202, headers: MCP_COMMON_HEADERS });
     }
-    return NextResponse.json(responses, { headers: MCP_COMMON_HEADERS });
+    return buildRpcPostResponse(req, responses);
   }
 
-  const response = await handleMcpJsonRpc(body as JsonRpcRequest, access.actor, access.scope);
+  const response = await handleMcpJsonRpc(body as JsonRpcRequest, access.actor, access.scope, {
+    policy: access.policy,
+  });
   if (response === null) {
     return new NextResponse(null, { status: 202, headers: MCP_COMMON_HEADERS });
   }
-  return NextResponse.json(response, { headers: MCP_COMMON_HEADERS });
+  return buildRpcPostResponse(req, response);
 }

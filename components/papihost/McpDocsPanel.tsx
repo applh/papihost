@@ -396,7 +396,7 @@ export default function McpDocsPanel({
         <div className="space-y-6">
           {/* Multi-language Client Quickstart */}
           <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
               <div className="flex items-start gap-2.5">
                 <Terminal className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
                 <div>
@@ -410,8 +410,8 @@ export default function McpDocsPanel({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex flex-wrap items-center p-0.5 bg-slate-100 rounded-lg">
+              <div className="flex items-center gap-2 max-w-full">
+                <div className="inline-flex flex-nowrap items-center p-0.5 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
                   {QUICKSTART_LANGS.map((lang) => (
                     <button
                       key={lang.id}
@@ -477,6 +477,19 @@ export default function McpDocsPanel({
                   <tbody className="divide-y divide-slate-100">
                     <tr>
                       <td className="py-3 px-5 font-mono font-medium text-slate-900 whitespace-nowrap">
+                        GET /.well-known/mcp.json
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                        200
+                      </td>
+                      <td className="py-3 px-5 text-slate-600 leading-relaxed">
+                        Unauthenticated MCP v1.4 discovery manifest advertising server version, protocol
+                        version (<span className="font-mono text-slate-800">2025-03-26</span>), transport
+                        endpoints, capabilities, and auth metadata.
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-5 font-mono font-medium text-slate-900 whitespace-nowrap">
                         POST /mcp
                       </td>
                       <td className="py-3 px-4 font-mono tabular-nums text-slate-700 whitespace-nowrap">
@@ -486,6 +499,9 @@ export default function McpDocsPanel({
                         Executes a JSON-RPC 2.0 request or batch array. Notifications (such as{' '}
                         <span className="font-mono text-slate-800">notifications/initialized</span> or any message
                         without an <span className="font-mono text-slate-800">id</span>) return HTTP 202 Accepted.
+                        When <span className="font-mono text-slate-800">Accept: text/event-stream</span> is sent
+                        without <span className="font-mono text-slate-800">application/json</span>, responses are
+                        framed as <span className="font-mono text-slate-800">event: message</span> SSE frames.
                       </td>
                     </tr>
                     <tr>
@@ -650,7 +666,7 @@ export default function McpDocsPanel({
                       {TOTAL_TOOLS_COUNT} tools · {PHP_MCP_RESOURCES.length} resources · {PHP_MCP_PROMPTS.length} prompts (includes Multi-Domain, Domain Forms, ZIP Plugins + dynamic plugin_&lt;slug&gt;_* tools, JIT admin &amp; PHP token tools)
                     </td>
                     <td className="py-3 px-5 text-slate-600 font-mono tabular-nums">
-                      79 tools · 7 prompts (includes multi-host registry, ZIP plugins + Ed25519/scoping/registry tools, &amp; agent self-upgrade)
+                      119 tools · 7 prompts · /.well-known/mcp.json (includes multi-host registry, KV store, scheduled webhooks, MariaDB/SQLite batch, scoped token policies, &amp; agent self-upgrade)
                     </td>
                   </tr>
                   <tr>

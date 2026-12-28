@@ -6,6 +6,8 @@ export type McpToolCategory =
   | 'ops'
   | 'members'
   | 'workspaces'
+  | 'kv'
+  | 'schedules'
   | 'domains'
   | 'forms'
   | 'plugins';
@@ -86,6 +88,8 @@ export const MCP_CATEGORY_LABELS: Record<McpToolCategory, string> = {
   ops: 'Logs, Cron & Email',
   members: 'Members & Tokens',
   workspaces: 'Member Workspaces',
+  kv: 'KV Store',
+  schedules: 'Schedules & Webhooks',
   domains: 'Multi-Domain Hosting',
   forms: 'Domain Forms',
   plugins: 'Plugin Ecosystem',
@@ -1730,6 +1734,350 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     ],
     sampleArgs: { refresh: false },
   },
+  // MCP v1.4 Server Status, Email Ledger, Schedules Tick & Workspace v1.4 Tools
+  {
+    name: 'papihost_server_status',
+    category: 'identity',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Return MCP v1.4 server version, protocol version, PHP runtime version, loaded extensions (PDO SQLite, ZipArchive, FTS5), uptime, and active capabilities.',
+    params: [],
+    sampleArgs: {},
+  },
+  {
+    name: 'papihost_email_status',
+    category: 'ops',
+    minTier: 'member',
+    mutates: false,
+    emailOptIn: true,
+    summary:
+      'Look up a sent email delivery record by delivery_id or idempotency_key from the persistent mail delivery ledger.',
+    params: [
+      { name: 'delivery_id', type: 'string', description: 'Delivery ID returned by papihost_send_email.' },
+      { name: 'idempotency_key', type: 'string', description: 'Idempotency key passed when sending the email.' },
+    ],
+    sampleArgs: { idempotency_key: 'welcome-user-42' },
+  },
+  {
+    name: 'papihost_schedules_tick',
+    category: 'schedules',
+    minTier: 'admin',
+    mutates: true,
+    summary:
+      'Evaluate all enabled workspace webhook schedules and execute due webhooks (supports CLI cron, HTTP cron, or manual MCP tick).',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Optional member ID to scope the tick to a single workspace.' },
+      { name: 'limit', type: 'number', description: 'Maximum due schedules to dispatch in one tick (default 25).' },
+      { name: 'dry_run', type: 'boolean', description: 'Return due schedules without sending outbound requests.' },
+    ],
+    sampleArgs: { limit: 25, dry_run: true },
+  },
+  {
+    name: 'papihost_workspace_db_query_readonly',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Execute a strictly read-only SQLite query (PRAGMA query_only = ON) inside a member workspace database.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'db', type: 'string', required: true, description: 'SQLite database name (e.g. main).' },
+      { name: 'sql', type: 'string', required: true, description: 'Read-only SELECT / WITH / EXPLAIN statement.' },
+      { name: 'params', type: 'array', description: 'Optional positional or named bind parameters.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', db: 'main', sql: 'SELECT name FROM sqlite_master WHERE type = ?', params: ['table'] },
+  },
+  {
+    name: 'papihost_workspace_db_batch',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Execute multiple parameterized SQLite statements atomically inside a single transaction (supports dry_run and auto_create).',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'db', type: 'string', required: true, description: 'SQLite database name (e.g. main).' },
+      { name: 'statements', type: 'array', required: true, description: 'Array of { sql, params } objects.' },
+      { name: 'auto_create', type: 'boolean', description: 'Automatically create the SQLite database if missing.' },
+      { name: 'dry_run', type: 'boolean', description: 'Validate statements and roll back transaction without persisting.' },
+    ],
+    sampleArgs: {
+      member_id: 'ada-dev',
+      db: 'main',
+      statements: [{ sql: 'CREATE TABLE IF NOT EXISTS kv_notes (id INTEGER PRIMARY KEY, body TEXT)', params: [] }],
+      dry_run: true,
+    },
+  },
+  {
+    name: 'papihost_workspace_db_info',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Inspect SQLite database diagnostics including file size, journal mode, page count, FTS5 availability, tables, row counts, and indexes.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'db', type: 'string', required: true, description: 'SQLite database name (default main).' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', db: 'main' },
+  },
+  {
+    name: 'papihost_workspace_db_backup_to_vfs',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Create a consistent snapshot of a workspace SQLite database and store it directly inside workspace.zip.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'db', type: 'string', required: true, description: 'Source SQLite database name.' },
+      { name: 'vfs_path', type: 'string', description: 'Optional destination path in workspace.zip (e.g. backups/main.sqlite).' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', db: 'main', vfs_path: 'backups/main.sqlite' },
+  },
+  {
+    name: 'papihost_workspace_mariadb_batch',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Execute an atomic transactional batch of parameterized SQL statements against a granted workspace MariaDB alias.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'alias', type: 'string', required: true, description: 'Granted MariaDB alias name.' },
+      { name: 'statements', type: 'array', required: true, description: 'Array of { sql, params } objects.' },
+      { name: 'dry_run', type: 'boolean', description: 'Execute inside a transaction and roll back without committing.' },
+    ],
+    sampleArgs: {
+      member_id: 'ada-dev',
+      alias: 'app_main',
+      statements: [{ sql: 'SELECT 1 AS ok', params: [] }],
+      dry_run: true,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_stat',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Return metadata for a workspace.zip file including size, compressed size, MIME type, SHA-256 ETag, and optional TTL expiration.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'path', type: 'string', required: true, description: 'Virtual path inside workspace.zip.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', path: 'notes/welcome.md' },
+  },
+  {
+    name: 'papihost_workspace_vfs_move',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Atomically rename or move a file inside workspace.zip while preserving sidecar ETag, MIME, and TTL metadata.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'from', type: 'string', required: true, description: 'Current virtual file path.' },
+      { name: 'to', type: 'string', required: true, description: 'Destination virtual file path.' },
+      { name: 'overwrite', type: 'boolean', description: 'Allow overwriting an existing destination file (default false).' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', from: 'notes/draft.md', to: 'notes/published.md', overwrite: false },
+  },
+  {
+    name: 'papihost_workspace_vfs_search',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Search inside text files stored in workspace.zip by substring or regex with optional path prefix filtering.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'query', type: 'string', required: true, description: 'Search substring or regex pattern.' },
+      { name: 'prefix', type: 'string', description: 'Optional virtual folder prefix to restrict search.' },
+      { name: 'regex', type: 'boolean', description: 'Treat query as a regular expression (default false).' },
+      { name: 'limit', type: 'number', description: 'Maximum matches to return (default 50).' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', query: 'TODO', prefix: 'notes/' },
+  },
+  {
+    name: 'papihost_workspace_vfs_presign_download',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Generate a short-lived HMAC-signed HTTPS download URL for a file stored inside workspace.zip.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'path', type: 'string', required: true, description: 'Virtual file path inside workspace.zip.' },
+      { name: 'ttl_seconds', type: 'number', description: 'Signature validity in seconds (60 to 86400, default 900).' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', path: 'exports/report.pdf', ttl_seconds: 900 },
+  },
+  // KV Store
+  {
+    name: 'papihost_workspace_kv_get',
+    category: 'kv',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Read a value and remaining TTL from the per-member SQLite KV store (kv_store.sqlite).',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'key', type: 'string', required: true, description: 'KV key name.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', key: 'cache:homepage' },
+  },
+  {
+    name: 'papihost_workspace_kv_set',
+    category: 'kv',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Write a string or JSON value to the per-member KV store with optional TTL expiration and NX/XX preconditions.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'key', type: 'string', required: true, description: 'KV key name.' },
+      { name: 'value', type: 'any', required: true, description: 'String, number, boolean, or JSON value.' },
+      { name: 'ttl_seconds', type: 'number', description: 'Optional expiration time in seconds.' },
+      { name: 'nx', type: 'boolean', description: 'Only set if key does not already exist.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', key: 'cache:homepage', value: { ok: true }, ttl_seconds: 3600 },
+  },
+  {
+    name: 'papihost_workspace_kv_incr',
+    category: 'kv',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Atomically increment or decrement an integer counter in the per-member KV store with fixed or sliding TTL windows.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'key', type: 'string', required: true, description: 'Counter key name.' },
+      { name: 'by', type: 'number', description: 'Integer delta (default 1).' },
+      { name: 'ttl_seconds', type: 'number', description: 'Optional TTL window in seconds.' },
+      { name: 'ttl_mode', type: 'string', description: 'fixed (default) or sliding TTL renewal.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', key: 'rate:api:hits', by: 1, ttl_seconds: 60, ttl_mode: 'fixed' },
+  },
+  {
+    name: 'papihost_workspace_kv_delete',
+    category: 'kv',
+    minTier: 'member',
+    mutates: true,
+    summary: 'Delete a key from the per-member KV store.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'key', type: 'string', required: true, description: 'KV key to remove.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', key: 'cache:homepage' },
+  },
+  {
+    name: 'papihost_workspace_kv_list',
+    category: 'kv',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'List active (non-expired) keys in the per-member KV store with optional prefix filter and pagination limit.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'prefix', type: 'string', description: 'Optional key prefix filter.' },
+      { name: 'limit', type: 'number', description: 'Maximum keys to return (default 100).' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', prefix: 'cache:', limit: 50 },
+  },
+  // Schedules & Webhooks
+  {
+    name: 'papihost_workspace_schedule_create',
+    category: 'schedules',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Create a recurring SSRF-filtered HTTPS webhook schedule using either a 5-field cron expression or interval_seconds, with optional HMAC-SHA256 signing.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'name', type: 'string', description: 'Human-friendly schedule name.' },
+      { name: 'url', type: 'string', required: true, description: 'Target HTTPS webhook URL.' },
+      { name: 'cron', type: 'string', description: '5-field cron expression (e.g. "0 * * * *").' },
+      { name: 'interval_seconds', type: 'number', description: 'Alternative recurring interval in seconds (min 60).' },
+      { name: 'payload', type: 'object', description: 'JSON payload sent with each invocation.' },
+      { name: 'signing_secret', type: 'string', description: 'Optional HMAC-SHA256 secret for X-PapiHost-Signature.' },
+    ],
+    sampleArgs: {
+      member_id: 'ada-dev',
+      name: 'Hourly Sync',
+      url: 'https://example.com/webhooks/sync',
+      cron: '0 * * * *',
+      payload: { event: 'hourly_sync' },
+    },
+  },
+  {
+    name: 'papihost_workspace_schedule_list',
+    category: 'schedules',
+    minTier: 'member',
+    mutates: false,
+    summary: 'List all recurring scheduled webhooks configured inside a member workspace.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+    ],
+    sampleArgs: { member_id: 'ada-dev' },
+  },
+  {
+    name: 'papihost_workspace_schedule_delete',
+    category: 'schedules',
+    minTier: 'member',
+    mutates: true,
+    summary: 'Delete a recurring scheduled webhook and stop future executions.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'schedule_id', type: 'string', required: true, description: 'Schedule ID to delete.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', schedule_id: 'sched_123' },
+  },
+  {
+    name: 'papihost_workspace_schedule_runs',
+    category: 'schedules',
+    minTier: 'member',
+    mutates: false,
+    summary: 'Fetch recent delivery logs (HTTP status, latency, errors) for a scheduled webhook.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'schedule_id', type: 'string', required: true, description: 'Schedule ID to inspect.' },
+      { name: 'limit', type: 'number', description: 'Maximum runs to return (default 20).' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', schedule_id: 'sched_123', limit: 20 },
+  },
+  {
+    name: 'papihost_workspace_schedule_run_now',
+    category: 'schedules',
+    minTier: 'member',
+    mutates: true,
+    summary: 'Immediately execute a scheduled webhook on demand and record the delivery result.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'schedule_id', type: 'string', required: true, description: 'Schedule ID to run immediately.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', schedule_id: 'sched_123' },
+  },
+  {
+    name: 'papihost_workspace_webhook_send',
+    category: 'schedules',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Send a one-off SSRF-filtered HTTPS POST webhook with optional HMAC-SHA256 X-PapiHost-Signature signing.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'url', type: 'string', required: true, description: 'Target HTTPS webhook URL.' },
+      { name: 'payload', type: 'object', description: 'JSON payload body.' },
+      { name: 'signing_secret', type: 'string', description: 'Optional HMAC-SHA256 secret.' },
+    ],
+    sampleArgs: {
+      member_id: 'ada-dev',
+      url: 'https://example.com/webhooks/test',
+      payload: { ping: true },
+    },
+  },
 ];
 
 export const PHP_MCP_RESOURCES: McpResourceDoc[] = [
@@ -1753,6 +2101,41 @@ export const PHP_MCP_RESOURCES: McpResourceDoc[] = [
     mimeType: 'application/json',
     minTier: 'root_admin',
     description: 'Live list of installed ZIP plugins, versions, enabled state, capabilities, and active plugin_<slug>_* MCP tools.',
+  },
+  {
+    uri: 'mcp://health',
+    name: 'MCP v1.4 Health & Capabilities',
+    mimeType: 'application/json',
+    minTier: 'member',
+    description: 'Server version (1.4.0), protocol version (2025-03-26), runtime extensions, and active caller capabilities.',
+  },
+  {
+    uri: 'mcp://quotas',
+    name: 'Workspace Storage & Mail Quotas',
+    mimeType: 'application/json',
+    minTier: 'member',
+    description: 'Active workspace SQLite, ZIP VFS, KV store, and email daily cap quota telemetry.',
+  },
+  {
+    uri: 'mcp://sqlite/databases',
+    name: 'Workspace SQLite Database Catalog',
+    mimeType: 'application/json',
+    minTier: 'member',
+    description: 'List of all SQLite databases provisioned in the active member workspace with sizes and timestamps.',
+  },
+  {
+    uri: 'mcp://sqlite/{db}/schema',
+    name: 'SQLite Database Schema Template',
+    mimeType: 'application/json',
+    minTier: 'member',
+    description: 'Resource template returning tables, columns, indexes, and FTS5 status for a specific workspace SQLite DB.',
+  },
+  {
+    uri: 'mcp://vfs/{path}',
+    name: 'Workspace VFS File Template',
+    mimeType: 'application/octet-stream',
+    minTier: 'member',
+    description: 'Resource template reading a file and its ETag/MIME metadata directly from workspace.zip.',
   },
 ];
 
@@ -1856,7 +2239,37 @@ export const MCP_ERROR_ROWS: McpErrorRow[] = [
     httpStatus: '200 (isError: true)',
     rpcCode: 'Tool Result',
     cause: 'Tool denied for current tier, host is in read_only mode, allow_db_writes is false, or member_id mismatch.',
-    resolution: 'Inspect result.content[0].text for the exact error JSON and run papihost_whoami to inspect active tier, read_only state, and allowed_tools.',
+    resolution: 'Inspect result.structuredContent.error (or result.content[0].text) for the typed code and run papihost_whoami to inspect active tier, policy, and allowed_tools.',
+  },
+  {
+    httpStatus: '200 (isError: true)',
+    rpcCode: 'DB_NOT_FOUND / FILE_NOT_FOUND',
+    cause: 'Requested SQLite database, MariaDB alias, or workspace.zip VFS path does not exist.',
+    resolution: 'Pass auto_create: true on SQLite writes, call papihost_workspace_db_list / papihost_workspace_vfs_list, or verify the resource path.',
+  },
+  {
+    httpStatus: '200 (isError: true)',
+    rpcCode: 'CONFLICT',
+    cause: 'Optimistic concurrency check failed (if_match ETag mismatch, overwrite: false, or KV nx: true on an existing key).',
+    resolution: 'Re-read the latest file/key via stat/get to obtain the current ETag, merge changes, and retry.',
+  },
+  {
+    httpStatus: '200 (isError: true)',
+    rpcCode: 'VALIDATION_ERROR',
+    cause: 'Invalid SQL syntax, malformed cron expression, non-HTTPS/SSRF-blocked webhook URL, or missing required parameter.',
+    resolution: 'Check result.structuredContent.error.details for the failing field and adjust arguments (snake_case and camelCase aliases are both supported).',
+  },
+  {
+    httpStatus: '200 (isError: true)',
+    rpcCode: 'QUOTA_EXCEEDED / RATE_LIMITED',
+    cause: 'Workspace byte/entry quota reached, email_daily_cap exceeded, or per-token rate limit tripped.',
+    resolution: 'Read mcp://quotas to inspect remaining capacity, prune expired VFS/KV items, or wait for the Retry-After window.',
+  },
+  {
+    httpStatus: '200 (isError: true)',
+    rpcCode: 'FORBIDDEN / TIMEOUT',
+    cause: 'Scoped token policy denied the capability, DB/VFS/KV prefix, or write operation — or an upstream HTTP/DB call timed out.',
+    resolution: 'Call papihost_whoami to verify active token policy constraints (read_only, capabilities, allowed_dbs/prefixes) or retry with smaller batches.',
   },
 ];
 

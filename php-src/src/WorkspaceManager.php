@@ -256,11 +256,19 @@ final class WorkspaceManager
         $dirs = $this->resolveMemberDirs($memberId);
         $dbPath = $dirs['db'] . DIRECTORY_SEPARATOR . $cleanName . '.sqlite';
 
+        $autoCreate = (bool) ($opts['auto_create'] ?? false);
         if (!is_file($dbPath)) {
             if ($cleanName === 'main') {
                 $this->provisionWorkspace($memberId);
+            } elseif ($autoCreate && !((bool) ($opts['read_only'] ?? false))) {
+                $this->createDatabase($memberId, $cleanName, $quotaBytes);
             } else {
-                throw new \InvalidArgumentException('SQLite database "' . $cleanName . '" does not exist. Create it first.');
+                throw new McpException(
+                    McpException::DB_NOT_FOUND,
+                    'SQLite database "' . $cleanName . '" does not exist. Create it first or pass auto_create=true.',
+                    ['db_name' => $cleanName],
+                    404
+                );
             }
         }
 
@@ -333,6 +341,31 @@ final class WorkspaceManager
             }
         }
 
+        $forceReadOnly = (bool) ($opts['read_only'] ?? false);
+        $dryRun = (bool) ($opts['dry_run'] ?? false);
+        if ($forceReadOnly) {
+            $pdo->exec('PRAGMA query_only = ON');
+            if (!$isReadQuery) {
+                throw new McpException(
+                    McpException::FORBIDDEN,
+                    'Write SQL statement blocked because read_only=true (PRAGMA query_only = ON).',
+                    ['db_name' => $cleanName],
+                    403
+                );
+            }
+        }
+
+        if ($dryRun && !$isReadQuery) {
+            $pdo->prepare($withoutTrailing);
+            return [
+                'dry_run' => true,
+                'member_id' => $memberId,
+                'db_name' => $cleanName,
+                'type' => 'mutation',
+                'validated' => true,
+            ];
+        }
+
         $params = is_array($opts['params'] ?? null) ? $opts['params'] : [];
         $maxRows = max(1, min(500, (int) ($opts['max_rows'] ?? 100)));
 
@@ -372,6 +405,358 @@ final class WorkspaceManager
         ];
     }
 
+    /**
+     * Driver-enforced read-only SQLite query (`PRAGMA query_only = ON`).
+     *
+     * @param array<int|string, mixed> $params
+     * @return array<string, mixed>
+     */
+    public function queryDatabaseReadOnly(
+        string $memberId,
+        string $dbName,
+        string $sql,
+        array $params,
+        int $maxRows,
+        int $quotaBytes
+    ): array {
+        return $this->queryDatabase(
+            $memberId,
+            $dbName,
+            'query',
+            [
+                'sql' => $sql,
+                'params' => $params,
+                'max_rows' => $maxRows,
+                'read_only' => true,
+            ],
+            $quotaBytes
+        );
+    }
+
+    /**
+     * Executes an atomic multi-statement parameterized SQLite batch inside BEGIN IMMEDIATE (MCP v1.4).
+     *
+     * @param array<int, mixed> $statements
+     * @return array<string, mixed>
+     */
+    public function batchDatabase(
+        string $memberId,
+        string $dbName,
+        array $statements,
+        bool $autoCreate,
+        bool $dryRun,
+        bool $readOnly,
+        int $quotaBytes
+    ): array {
+        $this->assertSqliteAvailable();
+        $this->provisionWorkspace($memberId);
+
+        if (count($statements) === 0) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'statements array must contain at least 1 statement.');
+        }
+        if (count($statements) > 250) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'Maximum 250 statements per SQLite batch.');
+        }
+
+        $cleanName = $this->validateDbName($dbName !== '' ? $dbName : 'main');
+        $dirs = $this->resolveMemberDirs($memberId);
+        $dbPath = $dirs['db'] . DIRECTORY_SEPARATOR . $cleanName . '.sqlite';
+
+        if (!is_file($dbPath)) {
+            if ($cleanName === 'main') {
+                $this->provisionWorkspace($memberId);
+            } elseif ($autoCreate && !$readOnly && !$dryRun) {
+                $this->createDatabase($memberId, $cleanName, $quotaBytes);
+            } elseif ($autoCreate && $dryRun) {
+                return [
+                    'dry_run' => true,
+                    'member_id' => $memberId,
+                    'db_name' => $cleanName,
+                    'would_auto_create' => true,
+                    'statement_count' => count($statements),
+                    'committed' => false,
+                ];
+            } else {
+                throw new McpException(
+                    McpException::DB_NOT_FOUND,
+                    'SQLite database "' . $cleanName . '" does not exist.',
+                    ['db_name' => $cleanName],
+                    404
+                );
+            }
+        }
+
+        $normalized = [];
+        $hasWrites = false;
+        foreach ($statements as $idx => $item) {
+            if (!is_array($item)) {
+                throw new McpException(McpException::VALIDATION_ERROR, "Batch statement #{$idx} must be an object with { sql, params? }.");
+            }
+            $sql = ltrim((string) ($item['sql'] ?? ''));
+            $withoutTrailing = rtrim($sql, " \t\n\r;");
+            if ($withoutTrailing === '') {
+                throw new McpException(McpException::VALIDATION_ERROR, "Batch statement #{$idx} SQL cannot be empty.");
+            }
+            if (str_contains($withoutTrailing, ';')) {
+                throw new McpException(McpException::VALIDATION_ERROR, "Batch statement #{$idx} must be a single SQL statement.");
+            }
+            if (preg_match('/\b(ATTACH|DETACH|LOAD_EXTENSION|VACUUM\s+INTO)\b/i', $withoutTrailing) === 1) {
+                throw new McpException(McpException::FORBIDDEN, "Statement #{$idx} contains a blocked SQLite directive.", [], 403);
+            }
+            $isRead = (bool) preg_match('/^(SELECT|EXPLAIN|PRAGMA|WITH)\b/i', $withoutTrailing);
+            if (preg_match('/^WITH\b/i', $withoutTrailing) === 1 && preg_match('/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)\b/i', $withoutTrailing) === 1) {
+                $isRead = false;
+            }
+            if (!$isRead) {
+                $hasWrites = true;
+            }
+            $normalized[] = [
+                'sql' => $withoutTrailing,
+                'params' => is_array($item['params'] ?? null) ? $item['params'] : [],
+                'is_read' => $isRead,
+            ];
+        }
+
+        if ($hasWrites) {
+            if ($readOnly) {
+                throw new McpException(McpException::FORBIDDEN, 'Batch contains write statements while read_only=true.', [], 403);
+            }
+            $this->assertWorkspaceDbWritable();
+            $usage = $this->getUsageMetrics($memberId, $quotaBytes);
+            if ((int) $usage['total_bytes'] >= $quotaBytes) {
+                throw new McpException(McpException::QUOTA_EXCEEDED, 'Workspace storage quota exceeded.');
+            }
+        }
+
+        $pdo = new PDO('sqlite:' . $dbPath, null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES => false,
+        ]);
+        $pdo->exec('PRAGMA busy_timeout = 5000');
+        $pdo->exec('PRAGMA foreign_keys = ON');
+        if ($readOnly) {
+            $pdo->exec('PRAGMA query_only = ON');
+        }
+
+        if ($dryRun) {
+            foreach ($normalized as $entry) {
+                $pdo->prepare($entry['sql']);
+            }
+            return [
+                'dry_run' => true,
+                'member_id' => $memberId,
+                'db_name' => $cleanName,
+                'statement_count' => count($normalized),
+                'has_writes' => $hasWrites,
+                'committed' => false,
+            ];
+        }
+
+        $results = [];
+        $pdo->exec($hasWrites ? 'BEGIN IMMEDIATE' : 'BEGIN');
+        try {
+            foreach ($normalized as $idx => $entry) {
+                $stmt = $pdo->prepare($entry['sql']);
+                $stmt->execute($entry['params']);
+                if ($entry['is_read'] || $stmt->columnCount() > 0) {
+                    $rows = [];
+                    $count = 0;
+                    $truncated = false;
+                    while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+                        if ($count >= 500) {
+                            $truncated = true;
+                            break;
+                        }
+                        $rows[] = $row;
+                        $count++;
+                    }
+                    $results[] = [
+                        'index' => $idx,
+                        'type' => 'resultset',
+                        'row_count' => count($rows),
+                        'truncated' => $truncated,
+                        'rows' => $rows,
+                    ];
+                } else {
+                    $results[] = [
+                        'index' => $idx,
+                        'type' => 'mutation',
+                        'affected_rows' => $stmt->rowCount(),
+                        'last_insert_id' => $pdo->lastInsertId(),
+                    ];
+                }
+            }
+            $pdo->exec('COMMIT');
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->exec('ROLLBACK');
+            }
+            throw new McpException(
+                McpException::INTERNAL_ERROR,
+                'SQLite batch rolled back: ' . $e->getMessage(),
+                ['rolled_back' => true, 'db_name' => $cleanName],
+                400,
+                $e
+            );
+        }
+
+        return [
+            'member_id' => $memberId,
+            'db_name' => $cleanName,
+            'statement_count' => count($results),
+            'committed' => true,
+            'results' => $results,
+            'quota' => $this->getUsageMetrics($memberId, $quotaBytes),
+        ];
+    }
+
+    /**
+     * Returns SQLite metadata, page stats, table counts, journal mode, and FTS5 capability (MCP v1.4).
+     *
+     * @return array<string, mixed>
+     */
+    public function getDatabaseInfo(string $memberId, string $dbName): array
+    {
+        $this->assertSqliteAvailable();
+        $this->provisionWorkspace($memberId);
+        $cleanName = $this->validateDbName($dbName !== '' ? $dbName : 'main');
+        $dirs = $this->resolveMemberDirs($memberId);
+        $dbPath = $dirs['db'] . DIRECTORY_SEPARATOR . $cleanName . '.sqlite';
+
+        if (!is_file($dbPath)) {
+            throw new McpException(McpException::DB_NOT_FOUND, 'SQLite database "' . $cleanName . '" does not exist.', ['db_name' => $cleanName], 404);
+        }
+
+        $pdo = new PDO('sqlite:' . $dbPath, null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        ]);
+        $pdo->exec('PRAGMA query_only = ON');
+
+        $sqliteVersion = (string) $pdo->query('SELECT sqlite_version()')->fetchColumn();
+        $pageCount = (int) $pdo->query('PRAGMA page_count')->fetchColumn();
+        $pageSize = (int) $pdo->query('PRAGMA page_size')->fetchColumn();
+        $freelistCount = (int) $pdo->query('PRAGMA freelist_count')->fetchColumn();
+        $journalMode = (string) $pdo->query('PRAGMA journal_mode')->fetchColumn();
+        $userVersion = (int) $pdo->query('PRAGMA user_version')->fetchColumn();
+
+        $fts5Supported = false;
+        try {
+            $compileOpts = $pdo->query('PRAGMA compile_options')->fetchAll(PDO::FETCH_COLUMN);
+            if (is_array($compileOpts)) {
+                foreach ($compileOpts as $opt) {
+                    if (stripos((string) $opt, 'ENABLE_FTS5') !== false) {
+                        $fts5Supported = true;
+                        break;
+                    }
+                }
+            }
+        } catch (\Throwable) {
+            $fts5Supported = false;
+        }
+
+        $tablesStmt = $pdo->query("SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name");
+        $tablesRaw = $tablesStmt !== false ? $tablesStmt->fetchAll() : [];
+        $tables = [];
+        foreach ($tablesRaw as $t) {
+            $tName = (string) $t['name'];
+            $rowCount = null;
+            if ((string) $t['type'] === 'table' && preg_match('/^[a-zA-Z0-9_]+$/', $tName) === 1) {
+                try {
+                    $rowCount = (int) $pdo->query('SELECT COUNT(*) FROM "' . $tName . '"')->fetchColumn();
+                } catch (\Throwable) {
+                    $rowCount = null;
+                }
+            }
+            $tables[] = [
+                'name' => $tName,
+                'type' => (string) $t['type'],
+                'row_count' => $rowCount,
+            ];
+        }
+
+        return [
+            'member_id' => $memberId,
+            'db_name' => $cleanName,
+            'sqlite_version' => $sqliteVersion,
+            'size_bytes' => (int) (@filesize($dbPath) ?: 0),
+            'page_count' => $pageCount,
+            'page_size' => $pageSize,
+            'freelist_count' => $freelistCount,
+            'journal_mode' => $journalMode,
+            'user_version' => $userVersion,
+            'fts5_supported' => $fts5Supported,
+            'table_count' => count($tables),
+            'tables' => $tables,
+            'mtime' => gmdate('c', (int) (@filemtime($dbPath) ?: time())),
+        ];
+    }
+
+    /**
+     * Snapshots a member SQLite database directly into the member's ZIP VFS (MCP v1.4).
+     *
+     * @return array<string, mixed>
+     */
+    public function backupDatabaseToVfs(
+        string $memberId,
+        string $dbName,
+        string $vfsPath,
+        bool $dryRun,
+        int $quotaBytes
+    ): array {
+        $this->assertWritable();
+        $this->assertSqliteAvailable();
+        $this->assertZipAvailable();
+        $this->provisionWorkspace($memberId);
+
+        $cleanName = $this->validateDbName($dbName !== '' ? $dbName : 'main');
+        $targetPath = trim($vfsPath) !== ''
+            ? $this->normalizeVirtualPath($vfsPath, false)
+            : ('backups/' . $cleanName . '-' . gmdate('Ymd-His') . '.sqlite');
+
+        $dirs = $this->resolveMemberDirs($memberId);
+        $dbPath = $dirs['db'] . DIRECTORY_SEPARATOR . $cleanName . '.sqlite';
+        if (!is_file($dbPath)) {
+            throw new McpException(McpException::DB_NOT_FOUND, 'SQLite database "' . $cleanName . '" does not exist.', ['db_name' => $cleanName], 404);
+        }
+
+        $sizeBytes = (int) (@filesize($dbPath) ?: 0);
+        if ($dryRun) {
+            return [
+                'dry_run' => true,
+                'member_id' => $memberId,
+                'db_name' => $cleanName,
+                'vfs_path' => $targetPath,
+                'estimated_bytes' => $sizeBytes,
+            ];
+        }
+
+        // Flush WAL if any before snapshotting
+        try {
+            $pdo = new PDO('sqlite:' . $dbPath);
+            $pdo->exec('PRAGMA wal_checkpoint(TRUNCATE)');
+            $pdo = null;
+        } catch (\Throwable) {
+            // Best-effort checkpoint
+        }
+
+        $bytes = @file_get_contents($dbPath);
+        if (!is_string($bytes)) {
+            throw new McpException(McpException::INTERNAL_ERROR, 'Unable to read SQLite database file for backup.');
+        }
+
+        $writeRes = $this->writeVfsFile($memberId, $targetPath, base64_encode($bytes), true, $quotaBytes);
+        return [
+            'member_id' => $memberId,
+            'db_name' => $cleanName,
+            'vfs_path' => $targetPath,
+            'size_bytes' => strlen($bytes),
+            'sha256' => $writeRes['sha256'] ?? hash('sha256', $bytes),
+            'quota' => $writeRes['quota'] ?? $this->getUsageMetrics($memberId, $quotaBytes),
+        ];
+    }
+
     // -------------------------------------------------------------------------
     // ZIP Archive Virtual Filesystem (VFS) per Member
     // -------------------------------------------------------------------------
@@ -391,6 +776,8 @@ final class WorkspaceManager
         $needle = strtolower(trim($search));
 
         return $this->withVfsLock($dirs['lock'], function () use ($dirs, $memberId, $cleanPrefix, $needle, $quotaBytes): array {
+            $this->pruneExpiredVfsEntries($dirs);
+            $metaMap = $this->loadVfsMetaMap($dirs);
             $zip = new ZipArchive();
             $entries = [];
 
@@ -411,11 +798,17 @@ final class WorkspaceManager
                         continue;
                     }
 
+                    $meta = $metaMap[$name] ?? null;
+                    $mtime = isset($stat['mtime']) ? gmdate('c', (int) $stat['mtime']) : null;
                     $entries[] = [
                         'path' => $name,
                         'size' => (int) ($stat['size'] ?? 0),
                         'compressed_size' => (int) ($stat['comp_size'] ?? 0),
-                        'mtime' => isset($stat['mtime']) ? gmdate('c', (int) $stat['mtime']) : null,
+                        'mime_type' => is_array($meta) ? (string) $meta['mime_type'] : $this->guessMimeType($name),
+                        'sha256' => is_array($meta) && isset($meta['sha256']) ? (string) $meta['sha256'] : null,
+                        'mtime' => $mtime,
+                        'updated_at' => is_array($meta) && isset($meta['updated_at']) ? (string) $meta['updated_at'] : $mtime,
+                        'expires_at' => is_array($meta) && $meta['expires_at'] !== null ? gmdate('c', (int) $meta['expires_at']) : null,
                         'crc' => sprintf('%08x', (int) ($stat['crc'] ?? 0)),
                     ];
                 }
@@ -491,7 +884,10 @@ final class WorkspaceManager
 
     /**
      * Atomically creates or updates a file inside the member's workspace.zip archive.
+     * Supports MCP v1.4 optimistic concurrency (if_match SHA-256), overwrite=false,
+     * ttl_seconds expiration, and dry_run preflight validation.
      *
+     * @param array<string, mixed> $options
      * @return array<string, mixed>
      */
     public function writeVfsFile(
@@ -499,7 +895,8 @@ final class WorkspaceManager
         string $virtualPath,
         string $content,
         bool $isBase64,
-        int $quotaBytes
+        int $quotaBytes,
+        array $options = []
     ): array {
         $this->assertWritable();
         $this->assertZipAvailable();
@@ -508,54 +905,117 @@ final class WorkspaceManager
         $cleanPath = $this->normalizeVirtualPath($virtualPath, false);
         $bytes = $isBase64 ? base64_decode($content, true) : $content;
         if (!is_string($bytes)) {
-            throw new \InvalidArgumentException('Invalid base64 content payload.');
+            throw new McpException(McpException::VALIDATION_ERROR, 'Invalid base64 content payload.');
         }
 
         if (strlen($bytes) > $this->maxSingleFileBytes()) {
-            throw new \InvalidArgumentException(
+            throw new McpException(
+                McpException::QUOTA_EXCEEDED,
                 sprintf('File exceeds maximum single-file limit (%d bytes).', $this->maxSingleFileBytes())
             );
         }
 
+        $ifMatch = isset($options['if_match']) && is_string($options['if_match']) ? strtolower(trim($options['if_match'])) : '';
+        $overwrite = array_key_exists('overwrite', $options) ? (bool) $options['overwrite'] : true;
+        $ttlSeconds = isset($options['ttl_seconds']) && is_numeric($options['ttl_seconds']) ? (int) $options['ttl_seconds'] : null;
+        $dryRun = (bool) ($options['dry_run'] ?? false);
+
+        if ($ttlSeconds !== null && ($ttlSeconds < 1 || $ttlSeconds > 31536000)) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'ttl_seconds must be between 1 and 31536000.');
+        }
+
         $dirs = $this->resolveMemberDirs($memberId);
 
-        return $this->withVfsLock($dirs['lock'], function () use ($dirs, $memberId, $cleanPath, $bytes, $quotaBytes): array {
+        return $this->withVfsLock($dirs['lock'], function () use ($dirs, $memberId, $cleanPath, $bytes, $quotaBytes, $ifMatch, $overwrite, $ttlSeconds, $dryRun): array {
+            $this->pruneExpiredVfsEntries($dirs);
             $usageBefore = $this->getUsageMetrics($memberId, $quotaBytes);
             $zip = new ZipArchive();
             if ($zip->open($dirs['zip'], ZipArchive::CREATE) !== true) {
-                throw new \RuntimeException('Unable to open member workspace ZIP archive for writing.');
+                throw new McpException(McpException::INTERNAL_ERROR, 'Unable to open member workspace ZIP archive for writing.');
             }
+
+            $newSha = hash('sha256', $bytes);
+            $mime = $this->guessMimeType($cleanPath);
+            $now = time();
+            $expiresAt = $ttlSeconds !== null ? $now + $ttlSeconds : null;
 
             try {
                 $existingStat = $zip->statName($cleanPath);
                 $existingSize = is_array($existingStat) ? (int) ($existingStat['size'] ?? 0) : 0;
                 $isNewEntry = !is_array($existingStat);
 
+                if (!$isNewEntry && !$overwrite) {
+                    throw new McpException(
+                        McpException::CONFLICT,
+                        "File '{$cleanPath}' already exists and overwrite=false.",
+                        ['path' => $cleanPath],
+                        409
+                    );
+                }
+
+                if ($ifMatch !== '') {
+                    if ($isNewEntry) {
+                        throw new McpException(
+                            McpException::CONFLICT,
+                            "if_match precondition failed: file '{$cleanPath}' does not exist.",
+                            ['path' => $cleanPath, 'expected_sha256' => $ifMatch],
+                            409
+                        );
+                    }
+                    $existingBytes = $this->readZipEntryStreamBounded($zip, $cleanPath, isset($existingStat['index']) ? (int) $existingStat['index'] : null, $this->maxSingleFileBytes());
+                    $currentSha = hash('sha256', $existingBytes);
+                    if (!hash_equals($currentSha, $ifMatch)) {
+                        throw new McpException(
+                            McpException::CONFLICT,
+                            "if_match ETag mismatch for '{$cleanPath}'.",
+                            ['path' => $cleanPath, 'expected_sha256' => $ifMatch, 'actual_sha256' => $currentSha],
+                            409
+                        );
+                    }
+                }
+
                 if ($isNewEntry && $zip->numFiles >= $this->maxVfsEntries()) {
-                    throw new \RuntimeException(
+                    throw new McpException(
+                        McpException::QUOTA_EXCEEDED,
                         sprintf('Workspace ZIP entry limit reached (%d files max).', $this->maxVfsEntries())
                     );
                 }
 
                 $projectedUncompressed = (int) $usageBefore['vfs_uncompressed_bytes'] - $existingSize + strlen($bytes);
                 if ((int) $usageBefore['db_bytes'] + $projectedUncompressed > $quotaBytes) {
-                    throw new \RuntimeException('Write rejected: workspace storage quota would be exceeded.');
+                    throw new McpException(McpException::QUOTA_EXCEEDED, 'Write rejected: workspace storage quota would be exceeded.');
+                }
+
+                if ($dryRun) {
+                    return [
+                        'dry_run' => true,
+                        'member_id' => $memberId,
+                        'path' => $cleanPath,
+                        'size' => strlen($bytes),
+                        'sha256' => $newSha,
+                        'mime_type' => $mime,
+                        'created' => $isNewEntry,
+                        'expires_at' => $expiresAt !== null ? gmdate('c', $expiresAt) : null,
+                    ];
                 }
 
                 if (!$zip->addFromString($cleanPath, $bytes)) {
-                    throw new \RuntimeException('Failed to write entry into workspace ZIP archive.');
+                    throw new McpException(McpException::INTERNAL_ERROR, 'Failed to write entry into workspace ZIP archive.');
                 }
             } finally {
                 $zip->close();
             }
 
+            $this->upsertVfsMeta($dirs, $cleanPath, strlen($bytes), $newSha, $mime, $expiresAt);
             $this->invalidateWorkspaceCache($memberId);
 
             return [
                 'member_id' => $memberId,
                 'path' => $cleanPath,
                 'size' => strlen($bytes),
-                'sha256' => hash('sha256', $bytes),
+                'sha256' => $newSha,
+                'mime_type' => $mime,
+                'expires_at' => $expiresAt !== null ? gmdate('c', $expiresAt) : null,
                 'written' => true,
                 'quota' => $this->getUsageMetrics($memberId, $quotaBytes),
             ];
@@ -563,11 +1023,271 @@ final class WorkspaceManager
     }
 
     /**
+     * Returns O(1) metadata for a single file inside workspace.zip (MCP v1.4).
+     *
+     * @return array<string, mixed>
+     */
+    public function statVfsFile(string $memberId, string $virtualPath): array
+    {
+        $this->assertZipAvailable();
+        $this->provisionWorkspace($memberId);
+        $cleanPath = $this->normalizeVirtualPath($virtualPath, false);
+        $dirs = $this->resolveMemberDirs($memberId);
+
+        return $this->withVfsLock($dirs['lock'], function () use ($dirs, $memberId, $cleanPath): array {
+            $this->pruneExpiredVfsEntries($dirs);
+            $zip = new ZipArchive();
+            if (!is_file($dirs['zip']) || $zip->open($dirs['zip']) !== true) {
+                throw new McpException(McpException::INTERNAL_ERROR, 'Member workspace ZIP archive could not be opened.');
+            }
+            try {
+                $stat = $zip->statName($cleanPath);
+                if (!is_array($stat)) {
+                    throw new McpException(McpException::FILE_NOT_FOUND, "File not found in workspace ZIP: {$cleanPath}", ['path' => $cleanPath], 404);
+                }
+                $metaMap = $this->loadVfsMetaMap($dirs);
+                $meta = $metaMap[$cleanPath] ?? null;
+                $sha = is_array($meta) && isset($meta['sha256']) ? (string) $meta['sha256'] : null;
+                if ($sha === null) {
+                    $bytes = $this->readZipEntryStreamBounded($zip, $cleanPath, isset($stat['index']) ? (int) $stat['index'] : null, $this->maxSingleFileBytes());
+                    $sha = hash('sha256', $bytes);
+                    $this->upsertVfsMeta($dirs, $cleanPath, strlen($bytes), $sha, $this->guessMimeType($cleanPath), null);
+                }
+                $mtime = isset($stat['mtime']) ? gmdate('c', (int) $stat['mtime']) : null;
+                return [
+                    'member_id' => $memberId,
+                    'path' => $cleanPath,
+                    'exists' => true,
+                    'size' => (int) ($stat['size'] ?? 0),
+                    'compressed_size' => (int) ($stat['comp_size'] ?? 0),
+                    'sha256' => $sha,
+                    'mime_type' => is_array($meta) ? (string) $meta['mime_type'] : $this->guessMimeType($cleanPath),
+                    'mtime' => $mtime,
+                    'updated_at' => is_array($meta) && isset($meta['updated_at']) ? (string) $meta['updated_at'] : $mtime,
+                    'expires_at' => is_array($meta) && $meta['expires_at'] !== null ? gmdate('c', (int) $meta['expires_at']) : null,
+                ];
+            } finally {
+                $zip->close();
+            }
+        });
+    }
+
+    /**
+     * Atomically moves/renames a file inside workspace.zip (MCP v1.4).
+     *
+     * @return array<string, mixed>
+     */
+    public function moveVfsFile(
+        string $memberId,
+        string $fromPath,
+        string $toPath,
+        bool $overwrite,
+        bool $dryRun
+    ): array {
+        $this->assertWritable();
+        $this->assertZipAvailable();
+        $this->provisionWorkspace($memberId);
+
+        $src = $this->normalizeVirtualPath($fromPath, false);
+        $dst = $this->normalizeVirtualPath($toPath, false);
+        if ($src === $dst) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'from_path and to_path must be different.');
+        }
+
+        $dirs = $this->resolveMemberDirs($memberId);
+        return $this->withVfsLock($dirs['lock'], function () use ($dirs, $memberId, $src, $dst, $overwrite, $dryRun): array {
+            $this->pruneExpiredVfsEntries($dirs);
+            $zip = new ZipArchive();
+            if (!is_file($dirs['zip']) || $zip->open($dirs['zip']) !== true) {
+                throw new McpException(McpException::INTERNAL_ERROR, 'Unable to open workspace ZIP archive.');
+            }
+            try {
+                if ($zip->locateName($src) === false) {
+                    throw new McpException(McpException::FILE_NOT_FOUND, "Source file not found in VFS: {$src}", ['from_path' => $src], 404);
+                }
+                if (!$overwrite && $zip->locateName($dst) !== false) {
+                    throw new McpException(McpException::CONFLICT, "Destination file '{$dst}' already exists and overwrite=false.", ['to_path' => $dst], 409);
+                }
+                if ($dryRun) {
+                    return [
+                        'dry_run' => true,
+                        'member_id' => $memberId,
+                        'from_path' => $src,
+                        'to_path' => $dst,
+                        'would_overwrite' => $zip->locateName($dst) !== false,
+                    ];
+                }
+                if ($zip->locateName($dst) !== false) {
+                    $zip->deleteName($dst);
+                }
+                if (!$zip->renameName($src, $dst)) {
+                    throw new McpException(McpException::INTERNAL_ERROR, 'Failed to move VFS file.');
+                }
+            } finally {
+                $zip->close();
+            }
+
+            $metaMap = $this->loadVfsMetaMap($dirs);
+            $prev = $metaMap[$src] ?? null;
+            $this->deleteVfsMeta($dirs, [$src]);
+            if (is_array($prev)) {
+                $this->upsertVfsMeta(
+                    $dirs,
+                    $dst,
+                    (int) ($prev['size_bytes'] ?? 0),
+                    (string) ($prev['sha256'] ?? ''),
+                    $this->guessMimeType($dst),
+                    $prev['expires_at'] !== null ? (int) $prev['expires_at'] : null
+                );
+            }
+            $this->invalidateWorkspaceCache($memberId);
+
+            return [
+                'member_id' => $memberId,
+                'from_path' => $src,
+                'to_path' => $dst,
+                'moved' => true,
+            ];
+        });
+    }
+
+    /**
+     * Searches text files inside workspace.zip by substring or regex (MCP v1.4).
+     *
+     * @return array<string, mixed>
+     */
+    public function searchVfsFiles(
+        string $memberId,
+        string $query,
+        string $prefix = '',
+        bool $isRegex = false,
+        bool $caseSensitive = false,
+        int $maxResults = 40
+    ): array {
+        $this->assertZipAvailable();
+        $this->provisionWorkspace($memberId);
+        $needle = trim($query);
+        if ($needle === '') {
+            throw new McpException(McpException::VALIDATION_ERROR, 'Search query cannot be empty.');
+        }
+        $cleanPrefix = $prefix !== '' ? $this->normalizeVirtualPath($prefix, true) : '';
+        $maxResults = max(1, min(100, $maxResults));
+        $dirs = $this->resolveMemberDirs($memberId);
+
+        return $this->withVfsLock($dirs['lock'], function () use ($dirs, $memberId, $needle, $cleanPrefix, $isRegex, $caseSensitive, $maxResults): array {
+            $this->pruneExpiredVfsEntries($dirs);
+            $zip = new ZipArchive();
+            $matches = [];
+            if (is_file($dirs['zip']) && $zip->open($dirs['zip']) === true) {
+                try {
+                    for ($i = 0; $i < $zip->numFiles && count($matches) < $maxResults; $i++) {
+                        $stat = $zip->statIndex($i);
+                        if (!is_array($stat)) {
+                            continue;
+                        }
+                        $name = str_replace('\\', '/', (string) $stat['name']);
+                        if (str_ends_with($name, '/')) {
+                            continue;
+                        }
+                        if ($cleanPrefix !== '' && !str_starts_with($name, $cleanPrefix . '/') && $name !== $cleanPrefix) {
+                            continue;
+                        }
+                        $size = (int) ($stat['size'] ?? 0);
+                        if ($size <= 0 || $size > 2 * 1024 * 1024) {
+                            continue;
+                        }
+                        $content = $this->readZipEntryStreamBounded($zip, $name, $i, 2 * 1024 * 1024);
+                        if (str_contains($content, "\0")) {
+                            continue;
+                        }
+                        $lines = preg_split('/\r\n|\r|\n/', $content) ?: [];
+                        foreach ($lines as $lineIdx => $line) {
+                            $matched = false;
+                            if ($isRegex) {
+                                $delim = '/';
+                                $flags = $caseSensitive ? 'u' : 'iu';
+                                $pattern = $delim . str_replace($delim, '\\' . $delim, $needle) . $delim . $flags;
+                                $matched = @preg_match($pattern, $line) === 1;
+                            } else {
+                                $matched = $caseSensitive
+                                    ? str_contains($line, $needle)
+                                    : (stripos($line, $needle) !== false);
+                            }
+                            if ($matched) {
+                                $matches[] = [
+                                    'path' => $name,
+                                    'line' => $lineIdx + 1,
+                                    'snippet' => substr(trim($line), 0, 220),
+                                ];
+                                if (count($matches) >= $maxResults) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    $zip->close();
+                }
+            }
+
+            return [
+                'member_id' => $memberId,
+                'query' => $needle,
+                'prefix' => $cleanPrefix,
+                'count' => count($matches),
+                'matches' => $matches,
+            ];
+        });
+    }
+
+    /**
+     * Generates a short-lived HMAC-SHA256 presigned download URL for a workspace VFS file (MCP v1.4).
+     *
+     * @return array<string, mixed>
+     */
+    public function presignVfsDownload(string $memberId, string $virtualPath, int $expiresInSeconds = 900): array
+    {
+        $cleanPath = $this->normalizeVirtualPath($virtualPath, false);
+        $stat = $this->statVfsFile($memberId, $cleanPath);
+
+        $ttl = max(30, min(86400 * 7, $expiresInSeconds));
+        $expTs = time() + $ttl;
+        $secret = (string) ($this->config['hmac_secret'] ?? '');
+        if ($secret === '' || str_starts_with($secret, 'REPLACE_WITH_')) {
+            throw new McpException(McpException::INTERNAL_ERROR, 'Agent hmac_secret is not configured for presigned downloads.');
+        }
+
+        $normalizedMember = strtolower(trim($memberId));
+        $canonical = "vfs-download\n{$normalizedMember}\n{$cleanPath}\n{$expTs}";
+        $sig = hash_hmac('sha256', $canonical, $secret);
+
+        $encodedPath = implode('/', array_map('rawurlencode', explode('/', $cleanPath)));
+        $relativeUrl = '/workspace/' . rawurlencode($normalizedMember) . '/files/' . $encodedPath
+            . '?exp=' . $expTs . '&sig=' . $sig;
+
+        $scheme = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off') ? 'https' : 'http';
+        $host = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
+        $fullUrl = $host !== '' ? ($scheme . '://' . $host . $relativeUrl) : $relativeUrl;
+
+        return [
+            'member_id' => $normalizedMember,
+            'path' => $cleanPath,
+            'size' => $stat['size'],
+            'sha256' => $stat['sha256'],
+            'mime_type' => $stat['mime_type'],
+            'expires_in_seconds' => $ttl,
+            'expires_at' => gmdate('c', $expTs),
+            'relative_url' => $relativeUrl,
+            'url' => $fullUrl,
+        ];
+    }
+
+    /**
      * Deletes a file or virtual folder prefix inside workspace.zip.
      *
      * @return array<string, mixed>
      */
-    public function deleteVfsPath(string $memberId, string $virtualPath, bool $recursive, int $quotaBytes): array
+    public function deleteVfsPath(string $memberId, string $virtualPath, bool $recursive, int $quotaBytes, bool $dryRun = false): array
     {
         $this->assertWritable();
         $this->assertZipAvailable();
@@ -576,23 +1296,27 @@ final class WorkspaceManager
         $cleanPath = $this->normalizeVirtualPath($virtualPath, false);
         $dirs = $this->resolveMemberDirs($memberId);
 
-        return $this->withVfsLock($dirs['lock'], function () use ($dirs, $memberId, $cleanPath, $recursive, $quotaBytes): array {
+        return $this->withVfsLock($dirs['lock'], function () use ($dirs, $memberId, $cleanPath, $recursive, $quotaBytes, $dryRun): array {
             $zip = new ZipArchive();
             if (!is_file($dirs['zip']) || $zip->open($dirs['zip']) !== true) {
-                throw new \RuntimeException('Unable to open member workspace ZIP archive.');
+                throw new McpException(McpException::INTERNAL_ERROR, 'Unable to open member workspace ZIP archive.');
             }
 
             $deleted = [];
             try {
                 if ($zip->locateName($cleanPath) !== false) {
-                    $zip->deleteName($cleanPath);
+                    if (!$dryRun) {
+                        $zip->deleteName($cleanPath);
+                    }
                     $deleted[] = $cleanPath;
                 } elseif ($recursive) {
                     $prefix = $cleanPath . '/';
                     for ($i = $zip->numFiles - 1; $i >= 0; $i--) {
                         $name = $zip->getNameIndex($i);
                         if (is_string($name) && str_starts_with(str_replace('\\', '/', $name), $prefix)) {
-                            $zip->deleteIndex($i);
+                            if (!$dryRun) {
+                                $zip->deleteIndex($i);
+                            }
                             $deleted[] = $name;
                         }
                     }
@@ -602,9 +1326,19 @@ final class WorkspaceManager
             }
 
             if (count($deleted) === 0) {
-                throw new \InvalidArgumentException('No matching file or folder found in workspace ZIP: ' . $cleanPath);
+                throw new McpException(McpException::FILE_NOT_FOUND, 'No matching file or folder found in workspace ZIP: ' . $cleanPath, ['path' => $cleanPath], 404);
             }
 
+            if ($dryRun) {
+                return [
+                    'dry_run' => true,
+                    'member_id' => $memberId,
+                    'would_delete_count' => count($deleted),
+                    'would_delete' => $deleted,
+                ];
+            }
+
+            $this->deleteVfsMeta($dirs, $deleted);
             $this->invalidateWorkspaceCache($memberId);
 
             return [
@@ -1168,5 +1902,145 @@ final class WorkspaceManager
             'txt', 'log' => 'text/plain',
             default => 'application/octet-stream',
         };
+    }
+
+    // -------------------------------------------------------------------------
+    // VFS Sidecar Metadata Index (1-inode SQLite index for ETag, MIME & TTL)
+    // -------------------------------------------------------------------------
+
+    /**
+     * @param array{root: string, db: string, vfs: string, zip: string, lock: string} $dirs
+     */
+    private function openVfsMetaDb(array $dirs): ?PDO
+    {
+        if (!extension_loaded('pdo_sqlite')) {
+            return null;
+        }
+        $metaPath = $dirs['vfs'] . DIRECTORY_SEPARATOR . 'vfs_meta.sqlite';
+        $pdo = new PDO('sqlite:' . $metaPath, null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_TIMEOUT => 5,
+        ]);
+        $pdo->exec('PRAGMA busy_timeout = 5000');
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS vfs_meta (
+                path TEXT PRIMARY KEY,
+                size_bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                expires_at INTEGER NULL
+            )'
+        );
+        return $pdo;
+    }
+
+    /**
+     * @param array{root: string, db: string, vfs: string, zip: string, lock: string} $dirs
+     * @return array<string, array<string, mixed>>
+     */
+    private function loadVfsMetaMap(array $dirs): array
+    {
+        try {
+            $pdo = $this->openVfsMetaDb($dirs);
+            if ($pdo === null) {
+                return [];
+            }
+            $rows = $pdo->query('SELECT * FROM vfs_meta')->fetchAll(PDO::FETCH_ASSOC);
+            $map = [];
+            foreach ($rows as $row) {
+                $map[(string) $row['path']] = $row;
+            }
+            return $map;
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * @param array{root: string, db: string, vfs: string, zip: string, lock: string} $dirs
+     */
+    private function upsertVfsMeta(
+        array $dirs,
+        string $path,
+        int $sizeBytes,
+        string $sha256,
+        string $mimeType,
+        ?int $expiresAt
+    ): void {
+        try {
+            $pdo = $this->openVfsMetaDb($dirs);
+            if ($pdo === null) {
+                return;
+            }
+            $nowIso = gmdate('c');
+            $stmt = $pdo->prepare(
+                'INSERT INTO vfs_meta (path, size_bytes, sha256, mime_type, created_at, updated_at, expires_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(path) DO UPDATE SET
+                   size_bytes = excluded.size_bytes,
+                   sha256 = excluded.sha256,
+                   mime_type = excluded.mime_type,
+                   updated_at = excluded.updated_at,
+                   expires_at = excluded.expires_at'
+            );
+            $stmt->execute([$path, $sizeBytes, $sha256, $mimeType, $nowIso, $nowIso, $expiresAt]);
+        } catch (\Throwable) {
+            // Best-effort sidecar update
+        }
+    }
+
+    /**
+     * @param array{root: string, db: string, vfs: string, zip: string, lock: string} $dirs
+     * @param string[] $paths
+     */
+    private function deleteVfsMeta(array $dirs, array $paths): void
+    {
+        try {
+            $pdo = $this->openVfsMetaDb($dirs);
+            if ($pdo === null) {
+                return;
+            }
+            $stmt = $pdo->prepare('DELETE FROM vfs_meta WHERE path = ?');
+            foreach ($paths as $p) {
+                $stmt->execute([$p]);
+            }
+        } catch (\Throwable) {
+            // Best-effort sidecar cleanup
+        }
+    }
+
+    /**
+     * Removes any VFS entries whose TTL has expired from workspace.zip and the sidecar index.
+     *
+     * @param array{root: string, db: string, vfs: string, zip: string, lock: string} $dirs
+     */
+    private function pruneExpiredVfsEntries(array $dirs): void
+    {
+        try {
+            $pdo = $this->openVfsMetaDb($dirs);
+            if ($pdo === null) {
+                return;
+            }
+            $now = time();
+            $stmt = $pdo->prepare('SELECT path FROM vfs_meta WHERE expires_at IS NOT NULL AND expires_at <= ?');
+            $stmt->execute([$now]);
+            $expired = $stmt->fetchAll(PDO::FETCH_COLUMN);
+            if (!is_array($expired) || count($expired) === 0) {
+                return;
+            }
+            $zip = new ZipArchive();
+            if (is_file($dirs['zip']) && $zip->open($dirs['zip']) === true) {
+                foreach ($expired as $p) {
+                    $zip->deleteName((string) $p);
+                }
+                $zip->close();
+            }
+            $del = $pdo->prepare('DELETE FROM vfs_meta WHERE expires_at IS NOT NULL AND expires_at <= ?');
+            $del->execute([$now]);
+        } catch (\Throwable) {
+            // Best-effort expiration cleanup
+        }
     }
 }

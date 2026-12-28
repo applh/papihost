@@ -11,11 +11,13 @@ use PapiHost\Domains\DomainManager;
 use PapiHost\Domains\ReverseProxyHandler;
 use PapiHost\FileManager;
 use PapiHost\Forms\FormManager;
+use PapiHost\KvStoreManager;
 use PapiHost\MailService;
 use PapiHost\MariaDbManager;
 use PapiHost\MemberManager;
 use PapiHost\Plugins\PluginManager;
 use PapiHost\Plugins\PluginRuntime;
+use PapiHost\ScheduleManager;
 use PapiHost\Security;
 use PapiHost\SystemInspector;
 use PapiHost\WorkspaceManager;
@@ -48,6 +50,8 @@ final class ServiceContainer
     private ?FormManager $forms = null;
     private ?ReverseProxyHandler $reverseProxy = null;
     private ?PluginManager $plugins = null;
+    private ?KvStoreManager $kv = null;
+    private ?ScheduleManager $schedules = null;
 
     /**
      * @param array<string, mixed> $config
@@ -158,5 +162,15 @@ final class ServiceContainer
     public function pluginRuntime(): PluginRuntime
     {
         return $this->plugins()->runtime();
+    }
+
+    public function kv(): KvStoreManager
+    {
+        return $this->kv ??= new KvStoreManager($this->security, $this->config);
+    }
+
+    public function schedules(): ScheduleManager
+    {
+        return $this->schedules ??= new ScheduleManager($this->security, $this->config);
     }
 }

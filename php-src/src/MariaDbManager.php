@@ -547,6 +547,9 @@ final class MariaDbManager
             'member_id' => $memberId,
             'count' => count($items),
             'databases' => $items,
+            'hint' => count($items) === 0
+                ? "No active MariaDB grants found for workspace '{$memberId}'. Ask an admin to grant access via papihost_mariadb_grant_set."
+                : null,
         ];
     }
 
@@ -590,15 +593,165 @@ final class MariaDbManager
         $params = is_array($payload['params'] ?? null) ? $payload['params'] : [];
         $requestedMax = (int) ($payload['max_rows'] ?? $grant['max_rows']);
         $maxRows = max(1, min((int) $grant['max_rows'], $requestedMax));
+        $forceReadOnly = (bool) ($payload['read_only'] ?? false);
 
         return $this->executeQuery(
             $alias,
             $sql,
             $params,
             $maxRows,
-            $grant['permission'] === 'read_write',
-            (bool) $grant['allow_ddl']
+            $forceReadOnly ? false : ($grant['permission'] === 'read_write'),
+            $forceReadOnly ? false : (bool) $grant['allow_ddl']
         );
+    }
+
+    /**
+     * Executes an atomic multi-statement parameterized batch (up to 250 statements)
+     * inside a single MariaDB transaction for a workspace grant (MCP v1.4).
+     *
+     * @param array<int, mixed> $statements
+     * @return array<string, mixed>
+     */
+    public function executeWorkspaceBatch(
+        string $memberId,
+        string $alias,
+        array $statements,
+        bool $dryRun = false,
+        bool $readOnly = false
+    ): array {
+        $grant = $this->resolveActiveGrant('workspace', $memberId, $alias);
+        if ($grant === null) {
+            throw new McpException(
+                McpException::FORBIDDEN,
+                sprintf("Workspace '%s' does not have an active grant for MariaDB '%s'.", $memberId, $alias),
+                ['member_id' => $memberId, 'alias' => $alias],
+                403
+            );
+        }
+
+        if (count($statements) === 0) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'statements array must contain at least 1 statement.');
+        }
+        if (count($statements) > 250) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'Maximum 250 statements per MariaDB batch.');
+        }
+
+        $found = $this->findDatabaseRecord($alias);
+        if ($found === null) {
+            throw new McpException(McpException::DB_NOT_FOUND, sprintf("MariaDB database '%s' is not registered.", $alias));
+        }
+
+        $profileAllowsWrite = !empty($found['record']['allow_writes']);
+        $effectiveWrite = !$readOnly && $profileAllowsWrite && ($grant['permission'] === 'read_write') && !$this->security->isReadOnly();
+        $effectiveDdl = $effectiveWrite && !empty($grant['allow_ddl']);
+
+        $normalized = [];
+        foreach ($statements as $idx => $item) {
+            if (!is_array($item)) {
+                throw new McpException(McpException::VALIDATION_ERROR, "Batch statement #{$idx} must be an object with { sql, params? }.");
+            }
+            $sql = ltrim((string) ($item['sql'] ?? ''));
+            $withoutTrailing = rtrim($sql, " \t\n\r;");
+            if ($withoutTrailing === '') {
+                throw new McpException(McpException::VALIDATION_ERROR, "Batch statement #{$idx} SQL cannot be empty.");
+            }
+            if (str_contains($withoutTrailing, ';')) {
+                throw new McpException(McpException::VALIDATION_ERROR, "Batch statement #{$idx} must be a single SQL statement.");
+            }
+
+            $isRead = (bool) preg_match('/^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|WITH)\b/i', $withoutTrailing);
+            $isDdl = (bool) preg_match('/^(CREATE|ALTER|DROP|TRUNCATE|RENAME)\b/i', $withoutTrailing);
+
+            if (!$isRead && !$effectiveWrite) {
+                throw new McpException(
+                    McpException::FORBIDDEN,
+                    "Batch statement #{$idx} requires write permission, which is disabled on this profile, grant, or read_only request.",
+                    ['statement_index' => $idx],
+                    403
+                );
+            }
+            if ($isDdl && !$effectiveDdl) {
+                throw new McpException(
+                    McpException::FORBIDDEN,
+                    "Batch statement #{$idx} is a DDL statement, which is disabled on this grant.",
+                    ['statement_index' => $idx],
+                    403
+                );
+            }
+
+            $params = is_array($item['params'] ?? null) ? $item['params'] : [];
+            $normalized[] = ['sql' => $withoutTrailing, 'params' => $params, 'is_read' => $isRead];
+        }
+
+        if ($dryRun) {
+            return [
+                'dry_run' => true,
+                'member_id' => $memberId,
+                'alias' => strtolower(trim($alias)),
+                'statement_count' => count($normalized),
+                'read_only' => $readOnly,
+                'committed' => false,
+            ];
+        }
+
+        $pdo = $this->openPdoByAlias($alias);
+        $maxRows = max(1, min(self::MAX_QUERY_ROWS_LIMIT, (int) ($grant['max_rows'] ?? self::DEFAULT_GRANT_MAX_ROWS)));
+        $results = [];
+
+        $pdo->beginTransaction();
+        try {
+            foreach ($normalized as $idx => $entry) {
+                $stmt = $pdo->prepare($entry['sql']);
+                $stmt->execute($entry['params']);
+                if ($entry['is_read'] || $stmt->columnCount() > 0) {
+                    $rows = [];
+                    $count = 0;
+                    $truncated = false;
+                    while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+                        if ($count >= $maxRows) {
+                            $truncated = true;
+                            break;
+                        }
+                        $rows[] = $row;
+                        $count++;
+                    }
+                    $results[] = [
+                        'index' => $idx,
+                        'type' => 'resultset',
+                        'row_count' => count($rows),
+                        'truncated' => $truncated,
+                        'rows' => $rows,
+                    ];
+                } else {
+                    $results[] = [
+                        'index' => $idx,
+                        'type' => 'mutation',
+                        'affected_rows' => $stmt->rowCount(),
+                        'last_insert_id' => $pdo->lastInsertId(),
+                    ];
+                }
+            }
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw new McpException(
+                McpException::INTERNAL_ERROR,
+                'MariaDB batch rolled back: ' . $e->getMessage(),
+                ['rolled_back' => true],
+                400,
+                $e
+            );
+        }
+
+        return [
+            'member_id' => $memberId,
+            'alias' => strtolower(trim($alias)),
+            'statement_count' => count($results),
+            'committed' => true,
+            'results' => $results,
+        ];
     }
 
     /**

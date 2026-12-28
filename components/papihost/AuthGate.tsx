@@ -133,8 +133,9 @@ export default function AuthGate({ authStatus, onAuthenticated }: AuthGateProps)
                 <Terminal className="w-4 h-4 text-blue-600 mb-2.5" />
                 <h2 className="text-sm font-semibold text-slate-900">Built-in MCP server</h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                  Exposes 95 proxy tools at <span className="font-mono">/api/mcp</span> and 102
-                  native PHP tools at <span className="font-mono">/mcp</span> for AI agents.
+                  Exposes 119 proxy tools at <span className="font-mono">/api/mcp</span> and 125
+                  native PHP tools at <span className="font-mono">/mcp</span> with{' '}
+                  <span className="font-mono">/.well-known/mcp.json</span> discovery.
                 </p>
               </div>
             </div>

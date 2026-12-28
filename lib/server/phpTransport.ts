@@ -4,7 +4,7 @@ import { buildPhpApiActionUrl, deriveDirectMcpUrl } from '../papihostUrls';
 export const PHP_MCP_PROTOCOL_VERSION = '2025-03-26';
 
 /**
- * 1-to-1 mapping from the 66 regular PapiHost actions to native PHP `/mcp` tools.
+ * 1-to-1 mapping from the 123 regular PapiHost actions to native PHP `/mcp` tools.
  * Note: `agent.upgrade` is intentionally excluded — self-upgrading runtime PHP
  * files always executes strictly over the HMAC-SHA256 `/api/agent.upgrade` route.
  */
@@ -43,6 +43,8 @@ export const ACTION_TO_PHP_MCP_TOOL: Readonly<Record<string, string>> = Object.f
   'email.policy': 'papihost_email_policy',
   'email.logs': 'papihost_list_email_logs',
   'email.send': 'papihost_send_email',
+  'email.status': 'papihost_email_status',
+  'schedules.tick': 'papihost_schedules_tick',
   'members.list': 'papihost_list_members',
   'members.get': 'papihost_get_member',
   'members.create': 'papihost_create_member',
@@ -58,14 +60,34 @@ export const ACTION_TO_PHP_MCP_TOOL: Readonly<Record<string, string>> = Object.f
   'workspace.db.create': 'papihost_workspace_db_create',
   'workspace.db.drop': 'papihost_workspace_db_drop',
   'workspace.db.query': 'papihost_workspace_db_query',
+  'workspace.db.query_readonly': 'papihost_workspace_db_query_readonly',
+  'workspace.db.batch': 'papihost_workspace_db_batch',
+  'workspace.db.info': 'papihost_workspace_db_info',
+  'workspace.db.backup_to_vfs': 'papihost_workspace_db_backup_to_vfs',
   'workspace.mariadb.list': 'papihost_workspace_mariadb_list',
   'workspace.mariadb.query': 'papihost_workspace_mariadb_query',
+  'workspace.mariadb.batch': 'papihost_workspace_mariadb_batch',
   'workspace.vfs.list': 'papihost_workspace_vfs_list',
   'workspace.vfs.read': 'papihost_workspace_vfs_read',
   'workspace.vfs.write': 'papihost_workspace_vfs_write',
   'workspace.vfs.delete': 'papihost_workspace_vfs_delete',
   'workspace.vfs.export': 'papihost_workspace_vfs_export',
   'workspace.vfs.import': 'papihost_workspace_vfs_import',
+  'workspace.vfs.stat': 'papihost_workspace_vfs_stat',
+  'workspace.vfs.move': 'papihost_workspace_vfs_move',
+  'workspace.vfs.search': 'papihost_workspace_vfs_search',
+  'workspace.vfs.presign_download': 'papihost_workspace_vfs_presign_download',
+  'workspace.kv.get': 'papihost_workspace_kv_get',
+  'workspace.kv.set': 'papihost_workspace_kv_set',
+  'workspace.kv.incr': 'papihost_workspace_kv_incr',
+  'workspace.kv.delete': 'papihost_workspace_kv_delete',
+  'workspace.kv.list': 'papihost_workspace_kv_list',
+  'workspace.schedule.create': 'papihost_workspace_schedule_create',
+  'workspace.schedule.list': 'papihost_workspace_schedule_list',
+  'workspace.schedule.delete': 'papihost_workspace_schedule_delete',
+  'workspace.schedule.runs': 'papihost_workspace_schedule_runs',
+  'workspace.schedule.run_now': 'papihost_workspace_schedule_run_now',
+  'workspace.webhook.send': 'papihost_workspace_webhook_send',
   'domains.list': 'papihost_domains_list',
   'domains.get': 'papihost_domains_get',
   'domains.upsert': 'papihost_domains_upsert',
@@ -255,6 +277,7 @@ export async function executePhpMcpAction(options: {
     let rpc: {
       result?: {
         content?: Array<{ type?: string; text?: string }>;
+        structuredContent?: Record<string, unknown>;
         isError?: boolean;
       };
       error?: { code?: number; message?: string };
@@ -290,29 +313,43 @@ export async function executePhpMcpAction(options: {
       };
     }
 
+    const structured =
+      rpc.result?.structuredContent &&
+      typeof rpc.result.structuredContent === 'object' &&
+      !Array.isArray(rpc.result.structuredContent)
+        ? rpc.result.structuredContent
+        : null;
+
     const firstText = rpc.result?.content?.find((c) => typeof c.text === 'string')?.text ?? '';
-    let unwrapped: unknown = firstText;
-    if (firstText.trim().length > 0) {
-      try {
-        unwrapped = JSON.parse(firstText);
-      } catch {
-        unwrapped = firstText;
+    let unwrapped: unknown = structured ?? firstText;
+    if (!structured) {
+      if (firstText.trim().length > 0) {
+        try {
+          unwrapped = JSON.parse(firstText);
+        } catch {
+          unwrapped = firstText;
+        }
+      } else {
+        unwrapped = {};
       }
-    } else {
-      unwrapped = {};
     }
 
     if (rpc.result?.isError) {
       const errObj =
-        unwrapped && typeof unwrapped === 'object' && !Array.isArray(unwrapped)
-          ? (unwrapped as { error?: unknown })
-          : null;
-      const errMsg =
-        typeof errObj?.error === 'string' && errObj.error.trim().length > 0
-          ? errObj.error
-          : typeof unwrapped === 'string' && unwrapped.trim().length > 0
-            ? unwrapped
-            : `MCP tool ${toolName} returned an error.`;
+        structured ??
+        (unwrapped && typeof unwrapped === 'object' && !Array.isArray(unwrapped)
+          ? (unwrapped as Record<string, unknown>)
+          : null);
+      const rawCode = typeof errObj?.code === 'string' && errObj.code.trim() ? errObj.code.trim() : '';
+      const rawMsg =
+        typeof errObj?.message === 'string' && errObj.message.trim().length > 0
+          ? errObj.message.trim()
+          : typeof errObj?.error === 'string' && errObj.error.trim().length > 0
+            ? errObj.error.trim()
+            : typeof unwrapped === 'string' && unwrapped.trim().length > 0
+              ? unwrapped.trim()
+              : `MCP tool ${toolName} returned an error.`;
+      const errMsg = rawCode && !rawMsg.startsWith(`[${rawCode}]`) ? `[${rawCode}] ${rawMsg}` : rawMsg;
       return {
         shouldFallbackToSignedApi: false,
         response: {

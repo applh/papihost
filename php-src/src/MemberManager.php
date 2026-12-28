@@ -85,6 +85,9 @@ final class MemberManager
         );
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_mcp_tokens_member ON mcp_tokens (member_id)');
         $pdo->exec('CREATE INDEX IF NOT EXISTS idx_mcp_tokens_hash ON mcp_tokens (token_hash)');
+        SqliteConnectionFactory::ensureColumns($pdo, 'mcp_tokens', [
+            'policy_json' => 'TEXT NULL',
+        ]);
 
         $this->pdo = $pdo;
         return $this->pdo;
@@ -551,10 +554,13 @@ final class MemberManager
         $prefix = substr($rawToken, 0, 13) . '••••';
         $now = gmdate('c');
 
+        $policy = McpProtocol::sanitizePolicy($input['policy'] ?? null);
+        $policyJson = $policy !== null ? (json_encode($policy, JSON_UNESCAPED_SLASHES) ?: null) : null;
+
         $pdo = $this->connect();
         $stmt = $pdo->prepare(
-            'INSERT INTO mcp_tokens (id, member_id, label, token_prefix, token_hash, scope, allow_email, expires_at, revoked_at, last_used_at, created_by, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)'
+            'INSERT INTO mcp_tokens (id, member_id, label, token_prefix, token_hash, scope, allow_email, policy_json, expires_at, revoked_at, last_used_at, created_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)'
         );
         $stmt->execute([
             $tokenId,
@@ -564,6 +570,7 @@ final class MemberManager
             $tokenHash,
             $scope,
             $allowEmail ? 1 : 0,
+            $policyJson,
             $expiresAt,
             mb_substr(trim($createdBy) !== '' ? trim($createdBy) : 'root_admin', 0, 80, 'UTF-8'),
             $now,
@@ -574,6 +581,7 @@ final class MemberManager
             'member_id' => $member !== null ? (string) $member['id'] : null,
             'scope' => $scope,
             'expires_at' => $expiresAt,
+            'has_policy' => $policy !== null,
             'created_by' => $createdBy,
         ]);
 
@@ -585,6 +593,7 @@ final class MemberManager
             'token' => $rawToken,
             'scope' => $scope,
             'allow_email' => $allowEmail,
+            'policy' => $policy,
             'expires_at' => $expiresAt,
             'created_by' => $createdBy,
             'created_at' => $now,
@@ -679,7 +688,7 @@ final class MemberManager
         $pdo = $this->connect();
         $incomingHash = hash('sha256', $rawToken);
         $stmt = $pdo->prepare(
-            'SELECT id, member_id, label, token_hash, scope, allow_email, expires_at, revoked_at
+            'SELECT id, member_id, label, token_hash, scope, allow_email, policy_json, expires_at, revoked_at
              FROM mcp_tokens WHERE token_hash = ? LIMIT 1'
         );
         $stmt->execute([$incomingHash]);
@@ -782,6 +791,12 @@ final class MemberManager
                 'allow_email' => true,
             ];
 
+        $policy = null;
+        if (is_string($row['policy_json'] ?? null) && trim($row['policy_json']) !== '') {
+            $decodedPolicy = json_decode((string) $row['policy_json'], true);
+            $policy = McpProtocol::sanitizePolicy($decodedPolicy);
+        }
+
         return [
             'found' => true,
             'ok' => true,
@@ -789,6 +804,7 @@ final class MemberManager
             'tier' => $tier,
             'actor' => $actor,
             'scope' => $scope,
+            'policy' => $policy,
             'token_id' => (string) $row['id'],
             'token_label' => (string) $row['label'],
             'token_expires_at' => $tokenExpiresAt,
@@ -921,6 +937,12 @@ final class MemberManager
             }
         }
 
+        $policy = null;
+        if (is_string($row['policy_json'] ?? null) && trim($row['policy_json']) !== '') {
+            $decoded = json_decode((string) $row['policy_json'], true);
+            $policy = McpProtocol::sanitizePolicy($decoded);
+        }
+
         return [
             'id' => (string) $row['id'],
             'member_id' => is_string($row['member_id'] ?? null) && $row['member_id'] !== '' ? (string) $row['member_id'] : null,
@@ -928,6 +950,7 @@ final class MemberManager
             'prefix' => (string) $row['token_prefix'],
             'scope' => (string) $row['scope'],
             'allow_email' => ((int) ($row['allow_email'] ?? 0)) === 1,
+            'policy' => $policy,
             'expires_at' => $expiresAt,
             'expired' => $expired,
             'revoked_at' => $revokedAt,

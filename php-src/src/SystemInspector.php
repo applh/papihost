@@ -193,6 +193,12 @@ final class SystemInspector
                 $resolved['plugin_cron'] = $defaultPluginCron;
             }
         }
+        if (!array_key_exists('schedules_tick', $resolved)) {
+            $defaultSchedulesCron = dirname(__DIR__) . '/bin/schedules_tick.php';
+            if (is_file($defaultSchedulesCron)) {
+                $resolved['schedules_tick'] = $defaultSchedulesCron;
+            }
+        }
         return $resolved;
     }
 }

@@ -46,9 +46,21 @@ final class McpServer
         'tokens.revoke',
         'workspace.db.create',
         'workspace.db.drop',
+        'workspace.db.batch',
+        'workspace.db.backup_to_vfs',
+        'workspace.mariadb.batch',
         'workspace.vfs.write',
+        'workspace.vfs.move',
         'workspace.vfs.delete',
         'workspace.vfs.import',
+        'workspace.kv.set',
+        'workspace.kv.incr',
+        'workspace.kv.delete',
+        'workspace.schedule.create',
+        'workspace.schedule.delete',
+        'workspace.schedule.run_now',
+        'workspace.webhook.send',
+        'schedules.tick',
         'domains.upsert',
         'domains.delete',
         'domains.html.set',
@@ -138,20 +150,41 @@ final class McpServer
     /** @var string[] */
     private const MEMBER_ALLOWED_TOOLS = [
         'papihost_whoami',
+        'papihost_server_status',
         'papihost_get_member',
         'papihost_workspace_status',
         'papihost_workspace_db_list',
         'papihost_workspace_db_create',
         'papihost_workspace_db_drop',
         'papihost_workspace_db_query',
+        'papihost_workspace_db_query_readonly',
+        'papihost_workspace_db_batch',
+        'papihost_workspace_db_info',
+        'papihost_workspace_db_backup_to_vfs',
         'papihost_workspace_mariadb_list',
         'papihost_workspace_mariadb_query',
+        'papihost_workspace_mariadb_batch',
         'papihost_workspace_vfs_list',
         'papihost_workspace_vfs_read',
+        'papihost_workspace_vfs_stat',
         'papihost_workspace_vfs_write',
+        'papihost_workspace_vfs_move',
+        'papihost_workspace_vfs_search',
+        'papihost_workspace_vfs_presign_download',
         'papihost_workspace_vfs_delete',
         'papihost_workspace_vfs_export',
         'papihost_workspace_vfs_import',
+        'papihost_workspace_kv_get',
+        'papihost_workspace_kv_set',
+        'papihost_workspace_kv_incr',
+        'papihost_workspace_kv_delete',
+        'papihost_workspace_kv_list',
+        'papihost_workspace_schedule_create',
+        'papihost_workspace_schedule_list',
+        'papihost_workspace_schedule_delete',
+        'papihost_workspace_schedule_runs',
+        'papihost_workspace_schedule_run_now',
+        'papihost_workspace_webhook_send',
         'papihost_forms_schema',
         'papihost_forms_validate',
         'papihost_plugins_schema',
@@ -235,6 +268,7 @@ final class McpServer
             'tier' => (string) ($auth['tier'] ?? 'member'),
             'actor' => (string) ($auth['actor'] ?? 'php-mcp'),
             'scope' => is_array($auth['scope'] ?? null) ? $auth['scope'] : ['kind' => 'member'],
+            'policy' => is_array($auth['policy'] ?? null) ? $auth['policy'] : null,
             'token_id' => $auth['token_id'] ?? null,
             'token_expires_at' => $auth['token_expires_at'] ?? null,
             'role_expires_at' => $auth['role_expires_at'] ?? null,
@@ -290,6 +324,8 @@ final class McpServer
 
         $app = new Application();
 
+        $wantsSse = $this->prefersSsePostResponse();
+
         if (array_is_list($decoded)) {
             if (count($decoded) === 0) {
                 $this->sendJson(400, [
@@ -317,6 +353,9 @@ final class McpServer
                 http_response_code(202);
                 exit;
             }
+            if ($wantsSse) {
+                $this->sendSseJson(200, $responses);
+            }
             $this->sendJson(200, $responses);
         }
 
@@ -326,6 +365,9 @@ final class McpServer
             exit;
         }
 
+        if ($wantsSse) {
+            $this->sendSseJson(200, $response);
+        }
         $this->sendJson(200, $response);
     }
 
@@ -374,6 +416,7 @@ final class McpServer
             ],
             'tools/call' => $this->handleToolCall($id, $params, $context, $security, $config, $app),
             'resources/list' => $this->handleResourcesList($id, $context),
+            'resources/templates/list' => $this->handleResourceTemplatesList($id, $context),
             'resources/read' => $this->handleResourcesRead($id, $params, $context, $security, $config, $app),
             'prompts/list' => [
                 'jsonrpc' => '2.0',
@@ -446,7 +489,7 @@ final class McpServer
                 ],
                 'serverInfo' => [
                     'name' => 'papihost-php-mcp',
-                    'version' => '1.3.0',
+                    'version' => McpProtocol::SERVER_VERSION,
                 ],
                 'instructions' => $instructions,
             ],
@@ -469,10 +512,12 @@ final class McpServer
         Application $app
     ): array {
         $toolName = is_string($params['name'] ?? null) ? trim($params['name']) : '';
-        $args = is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
+        $rawArgs = is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
+        $args = McpProtocol::normalizeArguments($toolName, $rawArgs);
         $tier = (string) ($context['tier'] ?? 'member');
         $actor = (string) ($context['actor'] ?? 'php-mcp');
         $scope = is_array($context['scope'] ?? null) ? $context['scope'] : [];
+        $policy = is_array($context['policy'] ?? null) ? $context['policy'] : null;
 
         if ($toolName === '') {
             return [
@@ -487,14 +532,15 @@ final class McpServer
             return [
                 'jsonrpc' => '2.0',
                 'id' => $id,
-                'result' => $this->toolResult(
-                    ['error' => sprintf('Access denied: tool "%s" is not permitted for tier "%s".', $toolName, $tier)],
-                    true
+                'result' => McpProtocol::toolError(
+                    McpException::FORBIDDEN,
+                    sprintf('Access denied: tool "%s" is not permitted for tier "%s".', $toolName, $tier),
+                    ['tool' => $toolName, 'tier' => $tier]
                 ),
             ];
         }
 
-        // Built-in self-inspection tool available to all 3 tiers (root_admin, admin, member)
+        // Built-in self-inspection tools available to all 3 tiers (root_admin, admin, member)
         if ($toolName === 'papihost_whoami') {
             $permittedNames = array_map(
                 static fn(array $t): string => (string) $t['name'],
@@ -503,18 +549,48 @@ final class McpServer
             return [
                 'jsonrpc' => '2.0',
                 'id' => $id,
-                'result' => $this->toolResult([
+                'result' => McpProtocol::toolSuccess([
+                    'server_version' => McpProtocol::SERVER_VERSION,
+                    'protocol_version' => McpProtocol::PROTOCOL_VERSION,
                     'tier' => $tier,
                     'actor' => $actor,
                     'member_id' => ($scope['member_id'] ?? '') !== '' ? (string) $scope['member_id'] : null,
                     'allow_email' => $tier !== 'member' ? true : (bool) ($scope['allow_email'] ?? false),
+                    'policy' => $policy,
                     'token_id' => $context['token_id'] ?? null,
                     'token_expires_at' => $context['token_expires_at'] ?? null,
                     'role_expires_at' => $context['role_expires_at'] ?? null,
-                    'read_only' => $security->isReadOnly(),
+                    'read_only' => $security->isReadOnly() || !empty($policy['read_only']),
                     'allowed_tools_count' => count($permittedNames),
                     'allowed_tools' => $permittedNames,
-                ], false),
+                ]),
+            ];
+        }
+
+        if ($toolName === 'papihost_server_status') {
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => McpProtocol::toolSuccess([
+                    'server' => 'papihost-php-mcp',
+                    'version' => McpProtocol::SERVER_VERSION,
+                    'protocol_version' => McpProtocol::PROTOCOL_VERSION,
+                    'server_time_utc' => gmdate('c'),
+                    'php_version' => PHP_VERSION,
+                    'tier' => $tier,
+                    'read_only' => $security->isReadOnly() || !empty($policy['read_only']),
+                    'features' => [
+                        'structured_content' => true,
+                        'dry_run' => true,
+                        'sqlite_batch' => extension_loaded('pdo_sqlite'),
+                        'mariadb_batch' => extension_loaded('pdo_mysql'),
+                        'vfs_sidecar_etag_ttl' => class_exists(\ZipArchive::class),
+                        'kv_store' => extension_loaded('pdo_sqlite'),
+                        'scheduled_webhooks' => extension_loaded('pdo_sqlite'),
+                        'email_idempotency_sandbox' => true,
+                        'scoped_token_policies' => true,
+                    ],
+                ]),
             ];
         }
 
@@ -620,36 +696,67 @@ final class McpServer
             return [
                 'jsonrpc' => '2.0',
                 'id' => $id,
-                'result' => $this->toolResult(['error' => 'Unknown MCP tool: ' . $toolName], true),
+                'result' => McpProtocol::toolError(McpException::VALIDATION_ERROR, 'Unknown MCP tool: ' . $toolName),
             ];
         }
 
         $action = $mapped['action'];
         $payload = $mapped['payload'];
+        $isMutating = in_array($action, self::WRITE_ACTIONS, true) || $action === 'email.send';
 
-        if ($security->isReadOnly() && in_array($action, self::WRITE_ACTIONS, true)) {
+        // Enforce v1.4 scoped token policy centrally before execution
+        try {
+            McpProtocol::enforceTokenPolicy($policy, $toolName, $args, $isMutating);
+        } catch (\Throwable $e) {
+            $classified = McpProtocol::classifyException($e);
+            $security->writeAuditLog('mcp:' . $action, 'denied', ['actor' => $actor, 'code' => $classified['code']]);
+            return [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'result' => McpProtocol::toolError($classified['code'], $classified['message'], $classified['details']),
+            ];
+        }
+
+        if ($security->isReadOnly() && in_array($action, self::WRITE_ACTIONS, true) && !((bool) ($args['dry_run'] ?? false))) {
             $security->writeAuditLog('mcp:' . $action, 'denied', ['actor' => $actor, 'reason' => 'read_only']);
             return [
                 'jsonrpc' => '2.0',
                 'id' => $id,
-                'result' => $this->toolResult(['error' => 'Host is configured in read-only mode.'], true),
+                'result' => McpProtocol::toolError(McpException::FORBIDDEN, 'Host is configured in read-only mode.'),
             ];
         }
 
         try {
-            $data = $app->dispatchAction($action, $payload, $security, $config);
+            // Member-scoped email operations enforce zero-PII masked logs & token policy caps/sandbox
+            if ($action === 'email.send') {
+                $mail = new MailService($config);
+                $ws = new WorkspaceManager($security, $config);
+                $memberScopeId = isset($payload['member_id']) && is_string($payload['member_id']) ? trim($payload['member_id']) : null;
+                $data = $mail->sendEmail($payload, $actor, $ws, $memberScopeId, $policy);
+            } elseif ($action === 'email.logs' && $tier === 'member') {
+                $mail = new MailService($config);
+                $memberScopeId = strtolower(trim((string) ($scope['member_id'] ?? '')));
+                $data = $mail->listMaskedLogs('member:' . $memberScopeId, (int) ($payload['limit'] ?? 30));
+            } elseif ($action === 'email.status' && $tier === 'member') {
+                $mail = new MailService($config);
+                $memberScopeId = strtolower(trim((string) ($scope['member_id'] ?? '')));
+                $data = $mail->getDeliveryStatus((string) ($payload['id'] ?? $payload['message_id'] ?? ''), 'member:' . $memberScopeId);
+            } else {
+                $data = $app->dispatchAction($action, $payload, $security, $config);
+            }
             $security->writeAuditLog('mcp:' . $action, 'ok', ['actor' => $actor, 'tier' => $tier]);
             return [
                 'jsonrpc' => '2.0',
                 'id' => $id,
-                'result' => $this->toolResult($data, false),
+                'result' => McpProtocol::toolSuccess(is_array($data) ? $data : ['result' => $data]),
             ];
         } catch (\Throwable $e) {
-            $security->writeAuditLog('mcp:' . $action, 'error', ['actor' => $actor, 'tier' => $tier, 'message' => $e->getMessage()]);
+            $classified = McpProtocol::classifyException($e);
+            $security->writeAuditLog('mcp:' . $action, 'error', ['actor' => $actor, 'tier' => $tier, 'code' => $classified['code'], 'message' => $classified['message']]);
             return [
                 'jsonrpc' => '2.0',
                 'id' => $id,
-                'result' => $this->toolResult(['error' => $e->getMessage()], true),
+                'result' => McpProtocol::toolError($classified['code'], $classified['message'], $classified['details']),
             ];
         }
     }
@@ -661,26 +768,44 @@ final class McpServer
      */
     private function handleResourcesList(mixed $id, array $context): array
     {
-        if (($context['tier'] ?? 'member') === 'member') {
-            return ['jsonrpc' => '2.0', 'id' => $id, 'result' => ['resources' => []]];
-        }
-
+        $tier = (string) ($context['tier'] ?? 'member');
         $resources = [
             [
-                'uri' => 'papihost://health',
-                'name' => 'Host Runtime Health',
-                'description' => 'Live PHP runtime version, extensions, disk quota, and site_root diagnostics.',
+                'uri' => 'mcp://health',
+                'name' => 'MCP Server Health & Capabilities',
+                'description' => 'Live MCP v1.4 server version, capabilities, and active token tier.',
                 'mimeType' => 'application/json',
             ],
             [
-                'uri' => 'papihost://files',
-                'name' => 'Site Root File Listing',
-                'description' => 'Top-level files and directories inside the managed site_root.',
+                'uri' => 'mcp://quotas',
+                'name' => 'Workspace Quotas & Usage',
+                'description' => 'Live member workspace SQLite/VFS quota metrics and email rate-limit status.',
+                'mimeType' => 'application/json',
+            ],
+            [
+                'uri' => 'mcp://sqlite/databases',
+                'name' => 'Workspace SQLite Databases',
+                'description' => 'List of isolated SQLite databases in the active workspace.',
                 'mimeType' => 'application/json',
             ],
         ];
 
-        if (($context['tier'] ?? 'member') === 'root_admin') {
+        if ($tier !== 'member') {
+            $resources[] = [
+                'uri' => 'papihost://health',
+                'name' => 'Host Runtime Health',
+                'description' => 'Live PHP runtime version, extensions, disk quota, and site_root diagnostics.',
+                'mimeType' => 'application/json',
+            ];
+            $resources[] = [
+                'uri' => 'papihost://files',
+                'name' => 'Site Root File Listing',
+                'description' => 'Top-level files and directories inside the managed site_root.',
+                'mimeType' => 'application/json',
+            ];
+        }
+
+        if ($tier === 'root_admin') {
             $resources[] = [
                 'uri' => 'papihost://plugins',
                 'name' => 'Installed Plugins Registry',
@@ -700,6 +825,35 @@ final class McpServer
 
     /**
      * @param mixed $id
+     * @param array<string, mixed> $context
+     * @return array<string, mixed>
+     */
+    private function handleResourceTemplatesList(mixed $id, array $context): array
+    {
+        return [
+            'jsonrpc' => '2.0',
+            'id' => $id,
+            'result' => [
+                'resourceTemplates' => [
+                    [
+                        'uriTemplate' => 'mcp://sqlite/{db}/schema',
+                        'name' => 'Workspace SQLite Schema',
+                        'description' => 'Inspect tables, row counts, and FTS5 capability for a workspace SQLite database.',
+                        'mimeType' => 'application/json',
+                    ],
+                    [
+                        'uriTemplate' => 'mcp://vfs/{path}',
+                        'name' => 'Workspace VFS File',
+                        'description' => 'Read a file from the active member ZIP VFS with SHA-256 and MIME type.',
+                        'mimeType' => 'application/octet-stream',
+                    ],
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @param mixed $id
      * @param array<string, mixed> $params
      * @param array<string, mixed> $context
      * @param array<string, mixed> $config
@@ -713,66 +867,88 @@ final class McpServer
         array $config,
         Application $app
     ): array {
-        if (($context['tier'] ?? 'member') === 'member') {
-            return [
-                'jsonrpc' => '2.0',
-                'id' => $id,
-                'error' => ['code' => -32001, 'message' => 'Host-level resources are restricted for member-scoped tokens.'],
-            ];
-        }
-
+        $tier = (string) ($context['tier'] ?? 'member');
+        $scope = is_array($context['scope'] ?? null) ? $context['scope'] : [];
+        $policy = is_array($context['policy'] ?? null) ? $context['policy'] : null;
+        $memberId = strtolower(trim((string) ($scope['member_id'] ?? '')));
         $uri = is_string($params['uri'] ?? null) ? trim($params['uri']) : '';
 
         try {
-            if ($uri === 'papihost://health') {
-                $data = $app->dispatchAction('health', [], $security, $config);
+            if ($uri === 'mcp://health') {
+                $data = [
+                    'server' => 'papihost-php-mcp',
+                    'version' => McpProtocol::SERVER_VERSION,
+                    'protocol_version' => McpProtocol::PROTOCOL_VERSION,
+                    'tier' => $tier,
+                    'member_id' => $memberId !== '' ? $memberId : null,
+                    'server_time_utc' => gmdate('c'),
+                ];
+                return $this->resourceJsonResponse($id, $uri, $data);
+            }
+
+            if ($uri === 'mcp://quotas') {
+                $mailPolicy = (new MailService($config))->getPolicy();
+                $workspaceStatus = $memberId !== ''
+                    ? $app->dispatchAction('workspace.status', ['member_id' => $memberId], $security, $config)
+                    : null;
+                return $this->resourceJsonResponse($id, $uri, [
+                    'tier' => $tier,
+                    'member_id' => $memberId !== '' ? $memberId : null,
+                    'workspace' => $workspaceStatus,
+                    'email_policy' => $mailPolicy,
+                    'token_policy' => $policy,
+                ]);
+            }
+
+            if ($uri === 'mcp://sqlite/databases') {
+                if ($memberId === '') {
+                    return $this->resourceJsonResponse($id, $uri, ['member_id' => null, 'databases' => []]);
+                }
+                $data = $app->dispatchAction('workspace.db.list', ['member_id' => $memberId], $security, $config);
+                return $this->resourceJsonResponse($id, $uri, $data);
+            }
+
+            if (preg_match('#^mcp://sqlite/([a-zA-Z0-9._-]{1,64})/schema$#', $uri, $m) === 1) {
+                $dbName = $m[1];
+                if ($memberId === '') {
+                    throw new McpException(McpException::VALIDATION_ERROR, 'Token is not bound to a member workspace.');
+                }
+                McpProtocol::enforceTokenPolicy($policy, 'papihost_workspace_db_info', ['db_name' => $dbName], false);
+                $data = $app->dispatchAction('workspace.db.info', ['member_id' => $memberId, 'db_name' => $dbName], $security, $config);
+                return $this->resourceJsonResponse($id, $uri, $data);
+            }
+
+            if (str_starts_with($uri, 'mcp://vfs/')) {
+                $vfsPath = rawurldecode(substr($uri, strlen('mcp://vfs/')));
+                if ($memberId === '') {
+                    throw new McpException(McpException::VALIDATION_ERROR, 'Token is not bound to a member workspace.');
+                }
+                McpProtocol::enforceTokenPolicy($policy, 'papihost_workspace_vfs_read', ['path' => $vfsPath], false);
+                $data = $app->dispatchAction('workspace.vfs.read', ['member_id' => $memberId, 'path' => $vfsPath], $security, $config);
+                return $this->resourceJsonResponse($id, $uri, $data);
+            }
+
+            if ($tier === 'member') {
                 return [
                     'jsonrpc' => '2.0',
                     'id' => $id,
-                    'result' => [
-                        'contents' => [
-                            [
-                                'uri' => $uri,
-                                'mimeType' => 'application/json',
-                                'text' => (string) json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
-                            ],
-                        ],
-                    ],
+                    'error' => ['code' => -32001, 'message' => 'Host-level resources are restricted for member-scoped tokens.'],
                 ];
+            }
+
+            if ($uri === 'papihost://health') {
+                $data = $app->dispatchAction('health', [], $security, $config);
+                return $this->resourceJsonResponse($id, $uri, $data);
             }
 
             if ($uri === 'papihost://files') {
                 $data = $app->dispatchAction('files.list', ['path' => '', 'recursive' => false], $security, $config);
-                return [
-                    'jsonrpc' => '2.0',
-                    'id' => $id,
-                    'result' => [
-                        'contents' => [
-                            [
-                                'uri' => $uri,
-                                'mimeType' => 'application/json',
-                                'text' => (string) json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
-                            ],
-                        ],
-                    ],
-                ];
+                return $this->resourceJsonResponse($id, $uri, $data);
             }
 
-            if ($uri === 'papihost://plugins' && ($context['tier'] ?? 'member') === 'root_admin') {
+            if ($uri === 'papihost://plugins' && $tier === 'root_admin') {
                 $data = $app->dispatchAction('plugins.list', ['status' => 'all'], $security, $config);
-                return [
-                    'jsonrpc' => '2.0',
-                    'id' => $id,
-                    'result' => [
-                        'contents' => [
-                            [
-                                'uri' => $uri,
-                                'mimeType' => 'application/json',
-                                'text' => (string) json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
-                            ],
-                        ],
-                    ],
-                ];
+                return $this->resourceJsonResponse($id, $uri, $data);
             }
         } catch (\Throwable $e) {
             return [
@@ -786,6 +962,28 @@ final class McpServer
             'jsonrpc' => '2.0',
             'id' => $id,
             'error' => ['code' => -32002, 'message' => 'Unknown resource URI: ' . $uri],
+        ];
+    }
+
+    /**
+     * @param mixed $id
+     * @param mixed $data
+     * @return array<string, mixed>
+     */
+    private function resourceJsonResponse(mixed $id, string $uri, mixed $data): array
+    {
+        return [
+            'jsonrpc' => '2.0',
+            'id' => $id,
+            'result' => [
+                'contents' => [
+                    [
+                        'uri' => $uri,
+                        'mimeType' => 'application/json',
+                        'text' => (string) json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
+                    ],
+                ],
+            ],
         ];
     }
 
@@ -970,7 +1168,10 @@ final class McpServer
         if (in_array($toolName, self::MEMBER_ALLOWED_TOOLS, true)) {
             return true;
         }
-        if ($toolName === 'papihost_send_email' && (bool) ($scope['allow_email'] ?? false)) {
+        if (
+            in_array($toolName, ['papihost_send_email', 'papihost_list_email_logs', 'papihost_email_status'], true)
+            && (bool) ($scope['allow_email'] ?? false)
+        ) {
             return true;
         }
         return false;
@@ -1117,9 +1318,17 @@ final class McpServer
                 'action' => 'email.logs',
                 'payload' => ['limit' => (int) ($args['limit'] ?? 50)],
             ],
+            'papihost_email_status' => [
+                'action' => 'email.status',
+                'payload' => ['id' => (string) ($args['id'] ?? $args['message_id'] ?? '')],
+            ],
             'papihost_send_email' => [
                 'action' => 'email.send',
                 'payload' => array_merge($args, ['actor' => $actor]),
+            ],
+            'papihost_schedules_tick' => [
+                'action' => 'schedules.tick',
+                'payload' => ['limit' => (int) ($args['limit'] ?? 20)],
             ],
             'papihost_list_members' => [
                 'action' => 'members.list',
@@ -1157,14 +1366,34 @@ final class McpServer
             'papihost_workspace_db_create' => ['action' => 'workspace.db.create', 'payload' => $args],
             'papihost_workspace_db_drop' => ['action' => 'workspace.db.drop', 'payload' => $args],
             'papihost_workspace_db_query' => ['action' => 'workspace.db.query', 'payload' => $args],
+            'papihost_workspace_db_query_readonly' => ['action' => 'workspace.db.query_readonly', 'payload' => $args],
+            'papihost_workspace_db_batch' => ['action' => 'workspace.db.batch', 'payload' => $args],
+            'papihost_workspace_db_info' => ['action' => 'workspace.db.info', 'payload' => $args],
+            'papihost_workspace_db_backup_to_vfs' => ['action' => 'workspace.db.backup_to_vfs', 'payload' => $args],
             'papihost_workspace_mariadb_list' => ['action' => 'workspace.mariadb.list', 'payload' => $args],
             'papihost_workspace_mariadb_query' => ['action' => 'workspace.mariadb.query', 'payload' => $args],
+            'papihost_workspace_mariadb_batch' => ['action' => 'workspace.mariadb.batch', 'payload' => $args],
             'papihost_workspace_vfs_list' => ['action' => 'workspace.vfs.list', 'payload' => $args],
             'papihost_workspace_vfs_read' => ['action' => 'workspace.vfs.read', 'payload' => $args],
+            'papihost_workspace_vfs_stat' => ['action' => 'workspace.vfs.stat', 'payload' => $args],
             'papihost_workspace_vfs_write' => ['action' => 'workspace.vfs.write', 'payload' => $args],
+            'papihost_workspace_vfs_move' => ['action' => 'workspace.vfs.move', 'payload' => $args],
+            'papihost_workspace_vfs_search' => ['action' => 'workspace.vfs.search', 'payload' => $args],
+            'papihost_workspace_vfs_presign_download' => ['action' => 'workspace.vfs.presign_download', 'payload' => $args],
             'papihost_workspace_vfs_delete' => ['action' => 'workspace.vfs.delete', 'payload' => $args],
             'papihost_workspace_vfs_export' => ['action' => 'workspace.vfs.export', 'payload' => $args],
             'papihost_workspace_vfs_import' => ['action' => 'workspace.vfs.import', 'payload' => $args],
+            'papihost_workspace_kv_get' => ['action' => 'workspace.kv.get', 'payload' => $args],
+            'papihost_workspace_kv_set' => ['action' => 'workspace.kv.set', 'payload' => $args],
+            'papihost_workspace_kv_incr' => ['action' => 'workspace.kv.incr', 'payload' => $args],
+            'papihost_workspace_kv_delete' => ['action' => 'workspace.kv.delete', 'payload' => $args],
+            'papihost_workspace_kv_list' => ['action' => 'workspace.kv.list', 'payload' => $args],
+            'papihost_workspace_schedule_create' => ['action' => 'workspace.schedule.create', 'payload' => $args],
+            'papihost_workspace_schedule_list' => ['action' => 'workspace.schedule.list', 'payload' => $args],
+            'papihost_workspace_schedule_delete' => ['action' => 'workspace.schedule.delete', 'payload' => $args],
+            'papihost_workspace_schedule_runs' => ['action' => 'workspace.schedule.runs', 'payload' => $args],
+            'papihost_workspace_schedule_run_now' => ['action' => 'workspace.schedule.run_now', 'payload' => $args],
+            'papihost_workspace_webhook_send' => ['action' => 'workspace.webhook.send', 'payload' => $args],
             'papihost_domains_list' => [
                 'action' => 'domains.list',
                 'payload' => [
@@ -1398,10 +1627,15 @@ final class McpServer
         if (count($required) > 0) {
             $schema['required'] = $required;
         }
+        $mapped = $this->mapToolToAction($name, [], 'meta');
+        $isMutating = $mapped !== null && (in_array($mapped['action'], self::WRITE_ACTIONS, true) || $mapped['action'] === 'email.send');
+
         return [
             'name' => $name,
             'description' => $description,
             'inputSchema' => $schema,
+            'outputSchema' => McpProtocol::inferOutputSchema($name),
+            'annotations' => McpProtocol::inferToolAnnotations($name, $isMutating),
         ];
     }
 
@@ -1411,7 +1645,8 @@ final class McpServer
     private function getAllTools(): array
     {
         return [
-            $this->toolDef('papihost_whoami', 'Inspect your current MCP tier (root_admin, admin, or member), member ID, expiration timestamps, and permitted tool list.'),
+            $this->toolDef('papihost_whoami', 'Inspect your current MCP tier (root_admin, admin, or member), member ID, scoped policy, expiration timestamps, and permitted tool list.'),
+            $this->toolDef('papihost_server_status', 'Return MCP v1.4 server version, protocol capabilities, feature flags, and UTC timestamp.'),
             $this->toolDef('papihost_host_health', 'Check PHP version, extensions, disk space, OPcache, and site_root diagnostics on this host.'),
             $this->toolDef('papihost_list_files', 'List files and directories inside site_root.', [
                 'path' => ['type' => 'string', 'description' => 'Relative path inside site_root (default root).'],
@@ -1949,28 +2184,173 @@ final class McpServer
             $this->toolDef('papihost_plugins_check_updates', '[root_admin only] Compare all installed plugins against configured static JSON registry feeds and report available SemVer updates, SHA-256 digests, and signature status.', [
                 'registry_url' => ['type' => 'string', 'description' => 'Optional HTTPS registry.json feed URL override.'],
             ]),
+            // --- MCP v1.4 Tools: SQLite Batch/ReadOnly/Info/Backup, MariaDB Batch, VFS v1.4, Email Status, KV Store & Scheduled Webhooks ---
+            $this->toolDef('papihost_email_status', 'Check delivery status, latency, and masked recipient metadata for a sent or sandbox email by log id or message_id.', [
+                'id' => ['type' => 'string', 'description' => 'Log ID (mail_...) or RFC Message-ID.'],
+                'message_id' => ['type' => 'string', 'description' => 'Alternative RFC Message-ID lookup.'],
+            ]),
+            $this->toolDef('papihost_schedules_tick', 'Claim and execute all due scheduled webhooks immediately (authenticated HTTP cron trigger).', [
+                'limit' => ['type' => 'integer', 'description' => 'Maximum due schedules to process (1-100, default 20).'],
+            ]),
+            $this->toolDef('papihost_workspace_db_query_readonly', 'Execute a driver-enforced read-only SQLite query (PRAGMA query_only=ON) inside a member workspace.', [
+                'member_id' => ['type' => 'string'],
+                'db_name' => ['type' => 'string'],
+                'sql' => ['type' => 'string'],
+                'params' => ['type' => 'array'],
+                'max_rows' => ['type' => 'integer'],
+            ], ['sql']),
+            $this->toolDef('papihost_workspace_db_batch', 'Execute up to 250 parameterized SQLite statements atomically inside a single BEGIN IMMEDIATE transaction with optional auto_create, read_only, and dry_run.', [
+                'member_id' => ['type' => 'string'],
+                'db_name' => ['type' => 'string'],
+                'statements' => ['type' => 'array', 'items' => ['type' => 'object']],
+                'auto_create' => ['type' => 'boolean'],
+                'read_only' => ['type' => 'boolean'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['statements']),
+            $this->toolDef('papihost_workspace_db_info', 'Return SQLite version, file size, page stats, journal mode, table row counts, and FTS5 availability for a workspace database.', [
+                'member_id' => ['type' => 'string'],
+                'db_name' => ['type' => 'string'],
+            ]),
+            $this->toolDef('papihost_workspace_db_backup_to_vfs', 'Snapshot a member SQLite database directly into the member ZIP VFS with SHA-256 digest and optional dry_run.', [
+                'member_id' => ['type' => 'string'],
+                'db_name' => ['type' => 'string'],
+                'vfs_path' => ['type' => 'string'],
+                'dry_run' => ['type' => 'boolean'],
+            ]),
+            $this->toolDef('papihost_workspace_mariadb_batch', 'Execute up to 250 parameterized MariaDB statements atomically in a single transaction against a granted workspace alias.', [
+                'member_id' => ['type' => 'string'],
+                'alias' => ['type' => 'string'],
+                'statements' => ['type' => 'array', 'items' => ['type' => 'object']],
+                'read_only' => ['type' => 'boolean'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['alias', 'statements']),
+            $this->toolDef('papihost_workspace_vfs_stat', 'Return O(1) metadata (size, sha256 ETag, mime_type, mtime, expires_at) for a file inside workspace.zip.', [
+                'member_id' => ['type' => 'string'],
+                'path' => ['type' => 'string'],
+            ], ['path']),
+            $this->toolDef('papihost_workspace_vfs_move', 'Atomically move or rename a file inside workspace.zip with overwrite and dry_run support.', [
+                'member_id' => ['type' => 'string'],
+                'from_path' => ['type' => 'string'],
+                'to_path' => ['type' => 'string'],
+                'overwrite' => ['type' => 'boolean'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['from_path', 'to_path']),
+            $this->toolDef('papihost_workspace_vfs_search', 'Search UTF-8 text files inside workspace.zip by substring or regex with line snippets.', [
+                'member_id' => ['type' => 'string'],
+                'query' => ['type' => 'string'],
+                'prefix' => ['type' => 'string'],
+                'is_regex' => ['type' => 'boolean'],
+                'case_sensitive' => ['type' => 'boolean'],
+                'max_results' => ['type' => 'integer'],
+            ], ['query']),
+            $this->toolDef('papihost_workspace_vfs_presign_download', 'Generate a short-lived HMAC-SHA256 presigned download URL for a file inside workspace.zip.', [
+                'member_id' => ['type' => 'string'],
+                'path' => ['type' => 'string'],
+                'expires_in_seconds' => ['type' => 'integer'],
+            ], ['path']),
+            $this->toolDef('papihost_workspace_kv_get', 'Read a key and TTL metadata from the member SQLite KV store.', [
+                'member_id' => ['type' => 'string'],
+                'key' => ['type' => 'string'],
+            ], ['key']),
+            $this->toolDef('papihost_workspace_kv_set', 'Store a JSON value in the member SQLite KV store with optional ttl_seconds and dry_run.', [
+                'member_id' => ['type' => 'string'],
+                'key' => ['type' => 'string'],
+                'value' => ['description' => 'Any JSON-serializable value.'],
+                'ttl_seconds' => ['type' => 'integer'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['key']),
+            $this->toolDef('papihost_workspace_kv_incr', 'Atomically increment an integer counter in the member KV store with fixed or sliding TTL window.', [
+                'member_id' => ['type' => 'string'],
+                'key' => ['type' => 'string'],
+                'delta' => ['type' => 'integer'],
+                'ttl_seconds' => ['type' => 'integer'],
+                'ttl_mode' => ['type' => 'string', 'enum' => ['fixed', 'sliding']],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['key']),
+            $this->toolDef('papihost_workspace_kv_delete', 'Delete a key from the member SQLite KV store with optional dry_run.', [
+                'member_id' => ['type' => 'string'],
+                'key' => ['type' => 'string'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['key']),
+            $this->toolDef('papihost_workspace_kv_list', 'List active non-expired keys in the member SQLite KV store with optional prefix filter.', [
+                'member_id' => ['type' => 'string'],
+                'prefix' => ['type' => 'string'],
+                'limit' => ['type' => 'integer'],
+            ]),
+            $this->toolDef('papihost_workspace_schedule_create', 'Create a recurring HTTPS scheduled webhook (5-field cron_expr or interval_seconds) with optional HMAC signing_secret and dry_run.', [
+                'member_id' => ['type' => 'string'],
+                'name' => ['type' => 'string'],
+                'url' => ['type' => 'string'],
+                'method' => ['type' => 'string', 'enum' => ['POST', 'PUT', 'PATCH', 'GET']],
+                'cron_expr' => ['type' => 'string'],
+                'interval_seconds' => ['type' => 'integer'],
+                'payload' => ['type' => 'object'],
+                'headers' => ['type' => 'object'],
+                'signing_secret' => ['type' => 'string'],
+                'enabled' => ['type' => 'boolean'],
+                'max_retries' => ['type' => 'integer'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['name', 'url']),
+            $this->toolDef('papihost_workspace_schedule_list', 'List scheduled webhooks configured for a member workspace.', [
+                'member_id' => ['type' => 'string'],
+            ]),
+            $this->toolDef('papihost_workspace_schedule_delete', 'Delete a scheduled webhook and its run history with optional dry_run.', [
+                'member_id' => ['type' => 'string'],
+                'schedule_id' => ['type' => 'string'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['schedule_id']),
+            $this->toolDef('papihost_workspace_schedule_runs', 'Inspect recent execution logs (status, HTTP code, attempts, duration) for a scheduled webhook.', [
+                'member_id' => ['type' => 'string'],
+                'schedule_id' => ['type' => 'string'],
+                'limit' => ['type' => 'integer'],
+            ], ['schedule_id']),
+            $this->toolDef('papihost_workspace_schedule_run_now', 'Execute a scheduled webhook immediately on demand with optional dry_run.', [
+                'member_id' => ['type' => 'string'],
+                'schedule_id' => ['type' => 'string'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['schedule_id']),
+            $this->toolDef('papihost_workspace_webhook_send', 'Send a one-off HTTPS webhook with SSRF outbound-IP protection, optional HMAC-SHA256 signing_secret, and dry_run.', [
+                'member_id' => ['type' => 'string'],
+                'url' => ['type' => 'string'],
+                'method' => ['type' => 'string', 'enum' => ['POST', 'PUT', 'PATCH', 'GET']],
+                'payload' => ['type' => 'object'],
+                'headers' => ['type' => 'object'],
+                'signing_secret' => ['type' => 'string'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['url']),
         ];
     }
 
     /**
      * @param mixed $data
-     * @return array{content: array<int, array{type: string, text: string}>, isError: bool}
+     * @return array<string, mixed>
      */
     private function toolResult(mixed $data, bool $isError = false): array
     {
-        $text = is_string($data)
-            ? $data
-            : (string) json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if ($isError) {
+            $msg = is_array($data) && isset($data['error']) ? (string) $data['error'] : (is_string($data) ? $data : 'Tool error');
+            return McpProtocol::toolError(McpException::INTERNAL_ERROR, $msg);
+        }
+        return McpProtocol::toolSuccess(is_array($data) ? $data : ['result' => $data]);
+    }
 
-        return [
-            'content' => [
-                [
-                    'type' => 'text',
-                    'text' => $text,
-                ],
-            ],
-            'isError' => $isError,
-        ];
+    private function prefersSsePostResponse(): bool
+    {
+        $accept = strtolower((string) ($_SERVER['HTTP_ACCEPT'] ?? ''));
+        return str_contains($accept, 'text/event-stream') && !str_contains($accept, 'application/json');
+    }
+
+    /**
+     * @param array<int|string, mixed> $payload
+     */
+    private function sendSseJson(int $status, array $payload): never
+    {
+        header('Content-Type: text/event-stream; charset=utf-8');
+        header('Cache-Control: no-cache, no-store, must-revalidate');
+        http_response_code($status);
+        echo "event: message\n";
+        echo 'data: ' . json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n\n";
+        exit;
     }
 
     /**

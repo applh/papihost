@@ -61,15 +61,27 @@ function parseJsonSafe(raw: string): { ok: true; value: unknown } | { ok: false 
 function extractToolTextJson(rpcResponse: unknown): Record<string, unknown> | null {
   if (!rpcResponse || typeof rpcResponse !== 'object') return null;
   const res = rpcResponse as {
-    result?: { content?: Array<{ type?: string; text?: string }>; isError?: boolean };
+    result?: {
+      content?: Array<{ type?: string; text?: string }>;
+      structuredContent?: Record<string, unknown>;
+      isError?: boolean;
+    };
   };
   const firstText = res.result?.content?.find((c) => typeof c.text === 'string')?.text;
-  if (!firstText) return null;
-  const parsed = parseJsonSafe(firstText);
-  if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) {
-    return null;
+  if (firstText) {
+    const parsed = parseJsonSafe(firstText);
+    if (parsed.ok && parsed.value && typeof parsed.value === 'object' && !Array.isArray(parsed.value)) {
+      return parsed.value as Record<string, unknown>;
+    }
   }
-  return parsed.value as Record<string, unknown>;
+  if (
+    res.result?.structuredContent &&
+    typeof res.result.structuredContent === 'object' &&
+    !Array.isArray(res.result.structuredContent)
+  ) {
+    return res.result.structuredContent;
+  }
+  return null;
 }
 
 async function timedFetch(
@@ -209,6 +221,7 @@ export async function runDirectMcpConformanceProbe(options: {
       const obj = parsed.value as Record<string, unknown>;
       if (typeof obj.protocolVersion === 'string') detectedProtocolVersion = obj.protocolVersion;
       if (typeof obj.server === 'string') serverName = obj.server;
+      if (typeof obj.version === 'string') serverVersion = obj.version;
       if (typeof obj.tier === 'string') tier = obj.tier;
       if (typeof obj.toolsCount === 'number') toolsCount = obj.toolsCount;
       if (typeof obj.promptsCount === 'number') promptsCount = obj.promptsCount;

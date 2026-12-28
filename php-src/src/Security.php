@@ -258,6 +258,7 @@ final class Security
                 'tier' => $tier,
                 'actor' => $matched['actor'],
                 'scope' => $scope,
+                'policy' => $matched['policy'] ?? null,
                 'token_id' => null,
                 'token_expires_at' => null,
                 'role_expires_at' => null,
@@ -291,6 +292,7 @@ final class Security
                 'tier' => (string) ($dbAuth['tier'] ?? 'member'),
                 'actor' => (string) ($dbAuth['actor'] ?? 'php-mcp'),
                 'scope' => $dbAuth['scope'] ?? ['kind' => 'member'],
+                'policy' => $dbAuth['policy'] ?? null,
                 'token_id' => $dbAuth['token_id'] ?? null,
                 'token_expires_at' => $dbAuth['token_expires_at'] ?? null,
                 'role_expires_at' => $dbAuth['role_expires_at'] ?? null,
@@ -403,6 +405,7 @@ final class Security
                 }
                 $label = trim((string) ($item['label'] ?? ('token-' . $idx)));
                 $kind = strtolower(trim((string) ($item['scope'] ?? 'admin')));
+                $policy = McpProtocol::sanitizePolicy($item['policy'] ?? null);
                 if ($kind === 'member') {
                     $memberId = strtolower(trim((string) ($item['member_id'] ?? '')));
                     if ($memberId === '') {
@@ -416,12 +419,14 @@ final class Security
                             'member_id' => $memberId,
                             'allow_email' => (bool) ($item['allow_email'] ?? false),
                         ],
+                        'policy' => $policy,
                     ];
                 } else {
                     $entries[] = [
                         'token' => $t,
                         'actor' => 'php-mcp:' . ($label !== '' ? $label : 'admin'),
                         'scope' => ['kind' => 'admin'],
+                        'policy' => $policy,
                     ];
                 }
             }

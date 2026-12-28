@@ -224,7 +224,22 @@ final class Application
 
             'email.logs' => $services->mail()->listLogs((int) ($body['limit'] ?? $_GET['limit'] ?? 50)),
 
-            'email.send' => $services->mail()->sendEmail($body, (string) ($body['actor'] ?? 'mcp')),
+            'email.status' => $services->mail()->getDeliveryStatus(
+                (string) ($body['id'] ?? $body['message_id'] ?? $_GET['id'] ?? '')
+            ),
+
+            'email.send' => $services->mail()->sendEmail(
+                $body,
+                (string) ($body['actor'] ?? 'mcp'),
+                $services->workspaces(),
+                isset($body['member_id']) && is_string($body['member_id']) ? trim($body['member_id']) : null
+            ),
+
+            // --- Scheduled Webhooks HTTP Tick ---
+            'schedules.tick' => $services->schedules()->tickDueSchedules(
+                'http_tick',
+                (int) ($body['limit'] ?? 20)
+            ),
 
             // --- Members Management ---
             'members.list' => $services->members()->listMembers(
@@ -326,6 +341,54 @@ final class Application
                 )
             ),
 
+            'workspace.db.query_readonly' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->queryDatabaseReadOnly(
+                    $memberId,
+                    (string) ($body['db_name'] ?? 'main'),
+                    (string) ($body['sql'] ?? ''),
+                    is_array($body['params'] ?? null) ? $body['params'] : [],
+                    (int) ($body['max_rows'] ?? 500),
+                    $quota
+                )
+            ),
+
+            'workspace.db.batch' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->batchDatabase(
+                    $memberId,
+                    (string) ($body['db_name'] ?? 'main'),
+                    is_array($body['statements'] ?? null) ? $body['statements'] : [],
+                    (bool) ($body['auto_create'] ?? false),
+                    (bool) ($body['dry_run'] ?? false),
+                    (bool) ($body['read_only'] ?? false),
+                    $quota
+                )
+            ),
+
+            'workspace.db.info' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->getDatabaseInfo(
+                    $memberId,
+                    (string) ($body['db_name'] ?? 'main')
+                )
+            ),
+
+            'workspace.db.backup_to_vfs' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->backupDatabaseToVfs(
+                    $memberId,
+                    (string) ($body['db_name'] ?? 'main'),
+                    (string) ($body['vfs_path'] ?? ''),
+                    (bool) ($body['dry_run'] ?? false),
+                    $quota
+                )
+            ),
+
             'workspace.mariadb.list' => $this->withActiveMember(
                 $body,
                 $services,
@@ -340,6 +403,18 @@ final class Application
                     (string) ($body['alias'] ?? ''),
                     (string) ($body['mode'] ?? 'tables'),
                     $body
+                )
+            ),
+
+            'workspace.mariadb.batch' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->mariadb()->executeWorkspaceBatch(
+                    $memberId,
+                    (string) ($body['alias'] ?? ''),
+                    is_array($body['statements'] ?? null) ? $body['statements'] : [],
+                    (bool) ($body['dry_run'] ?? false),
+                    (bool) ($body['read_only'] ?? false)
                 )
             ),
 
@@ -363,6 +438,15 @@ final class Application
                 )
             ),
 
+            'workspace.vfs.stat' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->statVfsFile(
+                    $memberId,
+                    (string) ($body['path'] ?? '')
+                )
+            ),
+
             'workspace.vfs.write' => $this->withActiveMember(
                 $body,
                 $services,
@@ -371,7 +455,43 @@ final class Application
                     (string) ($body['path'] ?? ''),
                     (string) ($body['content'] ?? ''),
                     (($body['encoding'] ?? 'utf-8') === 'base64'),
-                    $quota
+                    $quota,
+                    $body
+                )
+            ),
+
+            'workspace.vfs.move' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->moveVfsFile(
+                    $memberId,
+                    (string) ($body['from_path'] ?? $body['from'] ?? ''),
+                    (string) ($body['to_path'] ?? $body['to'] ?? ''),
+                    array_key_exists('overwrite', $body) ? (bool) $body['overwrite'] : true,
+                    (bool) ($body['dry_run'] ?? false)
+                )
+            ),
+
+            'workspace.vfs.search' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->searchVfsFiles(
+                    $memberId,
+                    (string) ($body['query'] ?? ''),
+                    (string) ($body['prefix'] ?? ''),
+                    (bool) ($body['is_regex'] ?? false),
+                    (bool) ($body['case_sensitive'] ?? false),
+                    (int) ($body['max_results'] ?? 40)
+                )
+            ),
+
+            'workspace.vfs.presign_download' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->presignVfsDownload(
+                    $memberId,
+                    (string) ($body['path'] ?? ''),
+                    (int) ($body['expires_in_seconds'] ?? 900)
                 )
             ),
 
@@ -382,7 +502,8 @@ final class Application
                     $memberId,
                     (string) ($body['path'] ?? ''),
                     (bool) ($body['recursive'] ?? false),
-                    $quota
+                    $quota,
+                    (bool) ($body['dry_run'] ?? false)
                 )
             ),
 
@@ -400,6 +521,115 @@ final class Application
                     (string) ($body['zip_base64'] ?? ''),
                     (string) ($body['mode'] ?? 'replace'),
                     $quota
+                )
+            ),
+
+            // --- Workspace KV / TTL Store ---
+            'workspace.kv.get' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->kv()->get($memberId, (string) ($body['key'] ?? ''))
+            ),
+
+            'workspace.kv.set' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->kv()->set(
+                    $memberId,
+                    (string) ($body['key'] ?? ''),
+                    $body['value'] ?? null,
+                    isset($body['ttl_seconds']) && is_numeric($body['ttl_seconds']) ? (int) $body['ttl_seconds'] : null,
+                    (bool) ($body['dry_run'] ?? false)
+                )
+            ),
+
+            'workspace.kv.incr' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->kv()->incr(
+                    $memberId,
+                    (string) ($body['key'] ?? ''),
+                    (int) ($body['delta'] ?? 1),
+                    isset($body['ttl_seconds']) && is_numeric($body['ttl_seconds']) ? (int) $body['ttl_seconds'] : null,
+                    (string) ($body['ttl_mode'] ?? 'fixed'),
+                    (bool) ($body['dry_run'] ?? false)
+                )
+            ),
+
+            'workspace.kv.delete' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->kv()->delete(
+                    $memberId,
+                    (string) ($body['key'] ?? ''),
+                    (bool) ($body['dry_run'] ?? false)
+                )
+            ),
+
+            'workspace.kv.list' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->kv()->list(
+                    $memberId,
+                    (string) ($body['prefix'] ?? ''),
+                    (int) ($body['limit'] ?? 100)
+                )
+            ),
+
+            // --- Workspace Scheduled Webhooks & Signed Webhook ---
+            'workspace.schedule.create' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->schedules()->createSchedule(
+                    $memberId,
+                    $body,
+                    (bool) ($body['dry_run'] ?? false)
+                )
+            ),
+
+            'workspace.schedule.list' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->schedules()->listSchedules($memberId)
+            ),
+
+            'workspace.schedule.delete' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->schedules()->deleteSchedule(
+                    $memberId,
+                    (string) ($body['schedule_id'] ?? $body['id'] ?? ''),
+                    (bool) ($body['dry_run'] ?? false)
+                )
+            ),
+
+            'workspace.schedule.runs' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->schedules()->listRuns(
+                    $memberId,
+                    (string) ($body['schedule_id'] ?? $body['id'] ?? ''),
+                    (int) ($body['limit'] ?? 30)
+                )
+            ),
+
+            'workspace.schedule.run_now' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->schedules()->runNow(
+                    $memberId,
+                    (string) ($body['schedule_id'] ?? $body['id'] ?? ''),
+                    (bool) ($body['dry_run'] ?? false)
+                )
+            ),
+
+            'workspace.webhook.send' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->schedules()->sendWebhook(
+                    $memberId,
+                    $body,
+                    (bool) ($body['dry_run'] ?? false)
                 )
             ),
 

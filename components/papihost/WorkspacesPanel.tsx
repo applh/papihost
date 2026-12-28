@@ -2,6 +2,8 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
+  Clock,
   Database,
   Download,
   File as FileIcon,
@@ -10,6 +12,10 @@ import {
   Film,
   FolderArchive,
   Image as ImageIcon,
+  Info,
+  KeyRound,
+  Link2,
+  MoveRight,
   Music,
   Play,
   Plus,
@@ -23,6 +29,8 @@ import { useHostProxy } from '@/hooks/use-host-proxy';
 import type { MariaDbAccessGrant } from '@/lib/mariadbCatalog';
 import WorkspaceMediaPlayer, { type PlayableMediaItem } from '@/components/media/WorkspaceMediaPlayer';
 import WorkspaceMariaDbTab, { type WorkspaceMariaDbGrant } from './WorkspaceMariaDbTab';
+import WorkspaceKvTab from './WorkspaceKvTab';
+import WorkspaceSchedulesTab from './WorkspaceSchedulesTab';
 import {
   arrayBufferToBase64,
   base64ToBlob,
@@ -37,7 +45,13 @@ import {
   type MediaFilterCategory,
   validateUploadFile,
 } from '@/lib/workspaceMedia';
-import type { HostItem, MemberRecord, NavSection, WorkspaceQuotaMetrics } from './types';
+import type {
+  HostItem,
+  MemberRecord,
+  NavSection,
+  SqliteDbInfoResult,
+  WorkspaceQuotaMetrics,
+} from './types';
 import { formatBytes, formatShortTime } from './types';
 
 interface WorkspacesPanelProps {
@@ -60,6 +74,10 @@ interface VfsEntry {
   compressed_size: number;
   mtime: string | null;
   crc: string;
+  sha256?: string | null;
+  etag?: string | null;
+  mime?: string | null;
+  expires_at?: string | null;
 }
 
 const VFS_CATEGORY_TABS: Array<{ id: MediaFilterCategory; label: string }> = [
@@ -79,7 +97,7 @@ export default function WorkspacesPanel({
 }: WorkspacesPanelProps) {
   const [members, setMembers] = useState<MemberRecord[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<string>(initialMemberId || '');
-  const [subTab, setSubTab] = useState<'sqlite' | 'mariadb' | 'vfs'>('sqlite');
+  const [subTab, setSubTab] = useState<'sqlite' | 'mariadb' | 'vfs' | 'kv' | 'schedules'>('sqlite');
   const [quota, setQuota] = useState<WorkspaceQuotaMetrics | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -103,6 +121,9 @@ export default function WorkspacesPanel({
   const [queryResult, setQueryResult] = useState<Record<string, unknown> | null>(null);
   const [runningSql, setRunningSql] = useState(false);
   const [confirmDropDb, setConfirmDropDb] = useState<string | null>(null);
+  const [dbInfo, setDbInfo] = useState<SqliteDbInfoResult | null>(null);
+  const [loadingDbInfo, setLoadingDbInfo] = useState(false);
+  const [backingUpDb, setBackingUpDb] = useState(false);
 
   // ZIP VFS state
   const [vfsEntries, setVfsEntries] = useState<VfsEntry[]>([]);
@@ -124,6 +145,10 @@ export default function WorkspacesPanel({
   const [loadingVfsFile, setLoadingVfsFile] = useState(false);
   const [inspectorMode, setInspectorMode] = useState<'preview' | 'editor'>('editor');
   const [activeMediaItem, setActiveMediaItem] = useState<PlayableMediaItem | null>(null);
+  const [presignedUrl, setPresignedUrl] = useState<string | null>(null);
+  const [presigningVfs, setPresigningVfs] = useState(false);
+  const [moveTargetPath, setMoveTargetPath] = useState('');
+  const [movingVfs, setMovingVfs] = useState(false);
   const activeBlobUrlRef = useRef<string | null>(null);
   const zipInputRef = useRef<HTMLInputElement | null>(null);
   const mediaUploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -783,6 +808,103 @@ export default function WorkspacesPanel({
     anchor.remove();
   }
 
+  async function handleInspectDbInfo() {
+    if (!selectedMemberId || !selectedDb) return;
+    setLoadingDbInfo(true);
+    setError(null);
+    try {
+      const res = await proxyCall('workspace.db.info', {
+        member_id: selectedMemberId,
+        db: selectedDb,
+      });
+      if (!res.ok) {
+        setError(res.error || 'Failed to inspect SQLite database info.');
+        return;
+      }
+      setDbInfo((res.data ?? null) as SqliteDbInfoResult | null);
+    } finally {
+      setLoadingDbInfo(false);
+    }
+  }
+
+  async function handleBackupDbToVfs() {
+    if (!selectedMemberId || !selectedDb) return;
+    setBackingUpDb(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const destPath = `backups/${selectedDb}-${stamp}.sqlite`;
+      const res = await proxyCall('workspace.db.backup_to_vfs', {
+        member_id: selectedMemberId,
+        db: selectedDb,
+        vfs_path: destPath,
+      });
+      if (!res.ok) {
+        setError(res.error || 'Failed to back up SQLite database to VFS.');
+        return;
+      }
+      const savedPath = String(res.data?.vfs_path ?? destPath);
+      setNotice(`Backed up ${selectedDb}.sqlite to workspace.zip at ${savedPath}.`);
+      await loadVfsEntries(selectedMemberId, vfsSearch);
+    } finally {
+      setBackingUpDb(false);
+    }
+  }
+
+  async function handlePresignVfsFile() {
+    if (!selectedMemberId || !selectedVfsPath) return;
+    setPresigningVfs(true);
+    setError(null);
+    setPresignedUrl(null);
+    try {
+      const res = await proxyCall('workspace.vfs.presign_download', {
+        member_id: selectedMemberId,
+        path: selectedVfsPath,
+        ttl_seconds: 900,
+      });
+      if (!res.ok) {
+        setError(res.error || 'Failed to generate presigned download URL.');
+        return;
+      }
+      const url = String(res.data?.url ?? '');
+      setPresignedUrl(url || null);
+      if (url) {
+        setNotice(`Generated 15-minute presigned download URL for ${selectedVfsPath}.`);
+      }
+    } finally {
+      setPresigningVfs(false);
+    }
+  }
+
+  async function handleMoveVfsFile(e: React.FormEvent) {
+    e.preventDefault();
+    const target = moveTargetPath.trim();
+    if (!selectedMemberId || !selectedVfsPath || !target || target === selectedVfsPath) return;
+    setMovingVfs(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await proxyCall('workspace.vfs.move', {
+        member_id: selectedMemberId,
+        from: selectedVfsPath,
+        to: target,
+        overwrite: false,
+      });
+      if (!res.ok) {
+        setError(res.error || 'Failed to move VFS file.');
+        return;
+      }
+      setNotice(`Moved ${selectedVfsPath} → ${target}.`);
+      setSelectedVfsPath(target);
+      setMoveTargetPath('');
+      setPresignedUrl(null);
+      await loadVfsEntries(selectedMemberId, vfsSearch);
+    } finally {
+      setMovingVfs(false);
+    }
+  }
+
   const vfsCategoryCounts = useMemo(
     () => countWorkspaceMediaCategories(vfsEntries),
     [vfsEntries]
@@ -914,23 +1036,23 @@ export default function WorkspacesPanel({
             ))}
           </select>
 
-          <div className="inline-flex items-center p-1 bg-slate-200/70 rounded-lg">
+          <div className="inline-flex items-center p-1 bg-slate-200/70 rounded-lg overflow-x-auto max-w-full">
             <button
               type="button"
               onClick={() => setSubTab('sqlite')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
                 subTab === 'sqlite'
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Database className="w-3.5 h-3.5" />
-              <span>SQLite Databases</span>
+              <span>SQLite</span>
             </button>
             <button
               type="button"
               onClick={() => setSubTab('mariadb')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
                 subTab === 'mariadb'
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
@@ -938,21 +1060,45 @@ export default function WorkspacesPanel({
             >
               <Server className="w-3.5 h-3.5" />
               <span>
-                MariaDB Grants ({mariaDbGrants.length}
+                MariaDB ({mariaDbGrants.length}
                 {pendingMariaDbCount > 0 ? `+${pendingMariaDbCount}` : ''})
               </span>
             </button>
             <button
               type="button"
               onClick={() => setSubTab('vfs')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
                 subTab === 'vfs'
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <FolderArchive className="w-3.5 h-3.5" />
-              <span>ZIP Virtual Filesystem</span>
+              <span>ZIP VFS</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('kv')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                subTab === 'kv'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>KV Store</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('schedules')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                subTab === 'schedules'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>Schedules</span>
             </button>
           </div>
         </div>
@@ -1043,6 +1189,10 @@ export default function WorkspacesPanel({
           onReloadGrants={() => loadWorkspaceMariaDbGrants(selectedMemberId)}
           onNavigate={onNavigate}
         />
+      ) : subTab === 'kv' ? (
+        <WorkspaceKvTab memberId={selectedMemberId} proxyCall={proxyCall} />
+      ) : subTab === 'schedules' ? (
+        <WorkspaceSchedulesTab memberId={selectedMemberId} proxyCall={proxyCall} />
       ) : subTab === 'sqlite' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Named SQLite DBs + Table List */}
@@ -1153,6 +1303,76 @@ export default function WorkspacesPanel({
 
           {/* SQLite Query Runner */}
           <section className="lg:col-span-8 space-y-5">
+            <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-slate-600">
+                Active SQLite DB:{' '}
+                <span className="font-mono font-semibold text-slate-900">
+                  {selectedMemberId}/{selectedDb}.sqlite
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={loadingDbInfo}
+                  onClick={() => void handleInspectDbInfo()}
+                  className="h-8 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Info className="w-3.5 h-3.5" />
+                  <span>{loadingDbInfo ? 'Inspecting...' : 'DB Info'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={backingUpDb}
+                  onClick={() => void handleBackupDbToVfs()}
+                  className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  <span>{backingUpDb ? 'Backing up...' : 'Backup to VFS'}</span>
+                </button>
+              </div>
+            </div>
+
+            {dbInfo && (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 font-mono">
+                    SQLite Diagnostics · {dbInfo.filename || `${dbInfo.db}.sqlite`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setDbInfo(null)}
+                    className="text-slate-500 hover:text-slate-900"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono tabular-nums text-[11px]">
+                  <div className="bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
+                    <div className="text-slate-400">Journal</div>
+                    <div className="text-slate-900 font-medium">{dbInfo.journal_mode || 'wal'}</div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
+                    <div className="text-slate-400">FTS5</div>
+                    <div className="text-slate-900 font-medium">
+                      {dbInfo.fts5_available ? 'Available' : 'Unavailable'}
+                    </div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
+                    <div className="text-slate-400">Pages</div>
+                    <div className="text-slate-900 font-medium">
+                      {dbInfo.page_count ?? 0} × {dbInfo.page_size ?? 4096} B
+                    </div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
+                    <div className="text-slate-400">Tables / Indexes</div>
+                    <div className="text-slate-900 font-medium">
+                      {dbInfo.tables?.length ?? 0} / {dbInfo.indexes?.length ?? 0}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <form
               onSubmit={handleRunSql}
               className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
@@ -1437,6 +1657,10 @@ export default function WorkspacesPanel({
                           <div className="font-mono truncate">{entry.path}</div>
                           <div className="font-mono tabular-nums text-[11px] text-slate-500">
                             {meta.label} · {formatBytes(entry.size)} raw · {formatBytes(entry.compressed_size)} zip
+                            {(entry.sha256 || entry.etag) && (
+                              <> · etag:{String(entry.sha256 || entry.etag).replace(/^"|"$/g, '').slice(0, 8)}</>
+                            )}
+                            {entry.expires_at && <> · exp {formatShortTime(entry.expires_at)}</>}
                           </div>
                         </div>
                       </button>
@@ -1510,6 +1734,48 @@ export default function WorkspacesPanel({
                 Open Full Media Player &rarr;
               </button>
             </div>
+
+            {selectedVfsPath && (
+              <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-slate-800 truncate">{selectedVfsPath}</span>
+                  <button
+                    type="button"
+                    disabled={presigningVfs}
+                    onClick={() => void handlePresignVfsFile()}
+                    className="h-7 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-medium rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Link2 className="w-3 h-3" />
+                    <span>{presigningVfs ? 'Signing...' : 'Presign URL'}</span>
+                  </button>
+                </div>
+
+                {presignedUrl && (
+                  <div className="font-mono text-[11px] bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 text-slate-700 break-all">
+                    {presignedUrl}
+                  </div>
+                )}
+
+                <form onSubmit={handleMoveVfsFile} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    aria-label="Move VFS file destination path"
+                    value={moveTargetPath}
+                    onChange={(e) => setMoveTargetPath(e.target.value)}
+                    placeholder={`Move to new path (e.g. archive/${extractFileName(selectedVfsPath)})`}
+                    className="flex-1 h-8 px-2.5 font-mono text-xs bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:bg-white focus:border-blue-600"
+                  />
+                  <button
+                    type="submit"
+                    disabled={movingVfs || !moveTargetPath.trim()}
+                    className="h-8 px-2.5 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-50 text-slate-800 text-xs font-medium rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <MoveRight className="w-3.5 h-3.5" />
+                    <span>{movingVfs ? 'Moving...' : 'Move'}</span>
+                  </button>
+                </form>
+              </div>
+            )}
 
             {inspectorMode === 'preview' ? (
               <WorkspaceMediaPlayer

@@ -98,10 +98,11 @@ const MARIADB_ADMIN_TOOLS = [
 const MARIADB_WORKSPACE_TOOLS = [
   'papihost_workspace_mariadb_list',
   'papihost_workspace_mariadb_query',
+  'papihost_workspace_mariadb_batch',
 ] as const;
 
-test('admin scope lists all 95 MCP tools (including 25 domain/form, 21 plugin, and 13 MariaDB tools), 7 prompts, and plugin/host resources', async () => {
-  assert.equal(MCP_TOOLS.length, 95);
+test('admin scope lists all 119 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, and 24 v1.4 tools), 7 prompts, and plugin/host/mcp resources', async () => {
+  assert.equal(MCP_TOOLS.length, 119);
   assert.equal(MCP_PROMPTS.length, 7);
 
   const toolsRes = await handleMcpJsonRpc(
@@ -110,11 +111,22 @@ test('admin scope lists all 95 MCP tools (including 25 domain/form, 21 plugin, a
     ADMIN_SCOPE
   );
   assert.ok(toolsRes && !toolsRes.error);
-  const tools = (toolsRes.result as { tools: Array<{ name: string }> }).tools;
-  assert.equal(tools.length, 95);
+  const tools = (toolsRes.result as {
+    tools: Array<{
+      name: string;
+      annotations?: { readOnlyHint: boolean; destructiveHint: boolean };
+      outputSchema?: { type: string };
+    }>;
+  }).tools;
+  assert.equal(tools.length, 119);
+  assert.ok(tools.every((t) => Boolean(t.annotations) && t.outputSchema?.type === 'object'));
 
   const toolNames = new Set(tools.map((t) => t.name));
   for (const required of [
+    'papihost_whoami',
+    'papihost_server_status',
+    'papihost_email_status',
+    'papihost_schedules_tick',
     'papihost_stage_zip_chunk',
     'papihost_upgrade_project_zip',
     'papihost_upgrade_project_from_url',
@@ -132,12 +144,31 @@ test('admin scope lists all 95 MCP tools (including 25 domain/form, 21 plugin, a
     'papihost_workspace_db_create',
     'papihost_workspace_db_drop',
     'papihost_workspace_db_query',
+    'papihost_workspace_db_query_readonly',
+    'papihost_workspace_db_batch',
+    'papihost_workspace_db_info',
+    'papihost_workspace_db_backup_to_vfs',
     'papihost_workspace_vfs_list',
     'papihost_workspace_vfs_read',
     'papihost_workspace_vfs_write',
     'papihost_workspace_vfs_delete',
     'papihost_workspace_vfs_export',
     'papihost_workspace_vfs_import',
+    'papihost_workspace_vfs_stat',
+    'papihost_workspace_vfs_move',
+    'papihost_workspace_vfs_search',
+    'papihost_workspace_vfs_presign_download',
+    'papihost_workspace_kv_get',
+    'papihost_workspace_kv_set',
+    'papihost_workspace_kv_incr',
+    'papihost_workspace_kv_delete',
+    'papihost_workspace_kv_list',
+    'papihost_workspace_schedule_create',
+    'papihost_workspace_schedule_list',
+    'papihost_workspace_schedule_delete',
+    'papihost_workspace_schedule_runs',
+    'papihost_workspace_schedule_run_now',
+    'papihost_workspace_webhook_send',
     ...ALL_25_DOMAIN_AND_FORM_TOOLS,
     ...PLUGIN_TOOLS,
     ...MARIADB_ADMIN_TOOLS,
@@ -159,7 +190,7 @@ test('admin scope lists all 95 MCP tools (including 25 domain/form, 21 plugin, a
   assert.equal(phpDomainAndFormTools.length, 25);
   assert.deepEqual(nextDomainAndFormTools, phpDomainAndFormTools);
 
-  // Verify exact parity with PHP McpServer.php for all 13 MariaDB tools (11 admin + 2 workspace)
+  // Verify exact parity with PHP McpServer.php for all 14 MariaDB tools (11 admin + 3 workspace)
   const phpMariaDbTools = Array.from(
     phpMcp.content.matchAll(/\$this->toolDef\(\s*'(papihost_(?:workspace_)?mariadb_[^']+)'/g),
     (m) => m[1]
@@ -167,7 +198,7 @@ test('admin scope lists all 95 MCP tools (including 25 domain/form, 21 plugin, a
   const nextMariaDbTools = MCP_TOOLS.map((t) => t.name)
     .filter((name) => name.includes('mariadb_'))
     .sort();
-  assert.equal(phpMariaDbTools.length, 13);
+  assert.equal(phpMariaDbTools.length, 14);
   assert.deepEqual(nextMariaDbTools, phpMariaDbTools);
 
   // Verify all 19 native PHP papihost_plugins_* tools exist in Control Plane MCP_TOOLS
@@ -219,19 +250,30 @@ test('admin scope lists all 95 MCP tools (including 25 domain/form, 21 plugin, a
 
 test('member scope restricts tools, resources, and prompts strictly to member workspace (blocks admin domain/form/plugin/MariaDB tools)', async () => {
   const noEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_NO_EMAIL).map((t) => t.name);
-  assert.equal(noEmailTools.length, 14);
+  assert.equal(noEmailTools.length, 36);
   assert.ok(
-    noEmailTools.every((name) => name === 'papihost_get_member' || name.startsWith('papihost_workspace_'))
+    noEmailTools.every(
+      (name) =>
+        name === 'papihost_get_member' ||
+        name === 'papihost_whoami' ||
+        name === 'papihost_server_status' ||
+        name.startsWith('papihost_workspace_')
+    )
   );
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_list'));
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_query'));
+  assert.ok(noEmailTools.includes('papihost_workspace_mariadb_batch'));
+  assert.ok(noEmailTools.includes('papihost_workspace_kv_incr'));
+  assert.ok(noEmailTools.includes('papihost_workspace_schedule_create'));
   assert.equal(noEmailTools.includes('papihost_send_email'), false);
+  assert.equal(noEmailTools.includes('papihost_email_status'), false);
   assert.equal(noEmailTools.includes('papihost_list_hosts'), false);
   assert.equal(noEmailTools.includes('papihost_create_member'), false);
 
   const withEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_WITH_EMAIL).map((t) => t.name);
-  assert.equal(withEmailTools.length, 15);
+  assert.equal(withEmailTools.length, 38);
   assert.ok(withEmailTools.includes('papihost_send_email'));
+  assert.ok(withEmailTools.includes('papihost_email_status'));
 
   for (const adminOnlyTool of [
     ...ALL_25_DOMAIN_AND_FORM_TOOLS,
@@ -256,7 +298,10 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
     MEMBER_SCOPE_NO_EMAIL
   );
   assert.ok(resourcesList && !resourcesList.error);
-  assert.deepEqual((resourcesList.result as { resources: unknown[] }).resources, []);
+  const memberResourceUris = (
+    resourcesList.result as { resources: Array<{ uri: string }> }
+  ).resources.map((r) => r.uri);
+  assert.deepEqual(memberResourceUris, ['mcp://health', 'mcp://quotas', 'mcp://sqlite/databases']);
 
   const resourceRead = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 11, method: 'resources/read', params: { uri: 'papihost://hosts' } },
@@ -1180,6 +1225,144 @@ test('MariaDB MCP tools route admin and workspace actions accurately and enforce
   const deniedRes = adminMdbDenied?.result as { isError?: boolean; content: Array<{ text: string }> };
   assert.equal(deniedRes.isError, true);
   assert.match(deniedRes.content[0].text, /Access denied/i);
+});
+
+test('MCP v1.4.0 supports whoami, server_status, camelCase aliases, scoped policies, resource templates, and mcp://health', async () => {
+  const initRes = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 'v14-init', method: 'initialize', params: {} },
+    'test-admin',
+    ADMIN_SCOPE
+  );
+  assert.ok(initRes && !initRes.error);
+  assert.equal(
+    (initRes.result as { serverInfo: { version: string } }).serverInfo.version,
+    '1.4.0'
+  );
+
+  const whoamiRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v14-whoami',
+      method: 'tools/call',
+      params: { name: 'papihost_whoami', arguments: {} },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { policy: { read_only: true, allowed_dbs: ['main'] } }
+  );
+  assert.ok(whoamiRes && !whoamiRes.error);
+  const whoamiResult = whoamiRes.result as {
+    isError: boolean;
+    structuredContent: { serverVersion: string; tier: string; policy: { read_only?: boolean } };
+  };
+  assert.equal(whoamiResult.isError, false);
+  assert.equal(whoamiResult.structuredContent.serverVersion, '1.4.0');
+  assert.equal(whoamiResult.structuredContent.tier, 'member');
+  assert.equal(whoamiResult.structuredContent.policy.read_only, true);
+
+  const statusRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v14-status',
+      method: 'tools/call',
+      params: { name: 'papihost_server_status', arguments: {} },
+    },
+    'test-admin',
+    ADMIN_SCOPE
+  );
+  assert.ok(statusRes && !statusRes.error);
+  const statusResult = statusRes.result as {
+    isError: boolean;
+    structuredContent: { ok: boolean; version: string; capabilities: { kvStore: boolean } };
+  };
+  assert.equal(statusResult.structuredContent.ok, true);
+  assert.equal(statusResult.structuredContent.version, '1.4.0');
+  assert.equal(statusResult.structuredContent.capabilities.kvStore, true);
+
+  // camelCase + shorthand alias normalization forwarded to PHP action
+  const forwarded: Array<{ action: string; payload: Record<string, unknown> }> = [];
+  const aliasRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v14-alias',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_db_batch',
+        arguments: {
+          db: 'analytics',
+          dryRun: true,
+          autoCreate: true,
+          statements: [{ sql: 'SELECT 1' }],
+        },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    {
+      invokeAgent: async (_hostId, action, payload = {}) => {
+        forwarded.push({ action, payload });
+        return { ok: true, action, data: { rolled_back: true }, httpStatus: 200, latencyMs: 2 };
+      },
+    }
+  );
+  assert.ok(aliasRes && !aliasRes.error);
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].action, 'workspace.db.batch');
+  assert.equal(forwarded[0].payload.db_name, 'analytics');
+  assert.equal(forwarded[0].payload.dry_run, true);
+  assert.equal(forwarded[0].payload.auto_create, true);
+
+  // Scoped policy enforcement blocks disallowed write
+  const policyBlocked = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v14-policy',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_kv_set',
+        arguments: { key: 'a', value: 'b' },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { policy: { read_only: true } }
+  );
+  const policyResult = policyBlocked?.result as {
+    isError: boolean;
+    structuredContent: { code: string };
+  };
+  assert.equal(policyResult.isError, true);
+  assert.equal(policyResult.structuredContent.code, 'FORBIDDEN');
+
+  // Resource templates + mcp://health
+  const templatesRes = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 'v14-tpl', method: 'resources/templates/list' },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  const templates = (
+    templatesRes?.result as { resourceTemplates: Array<{ uriTemplate: string }> }
+  ).resourceTemplates;
+  assert.deepEqual(
+    templates.map((t) => t.uriTemplate),
+    ['mcp://sqlite/{db}/schema', 'mcp://vfs/{path}']
+  );
+
+  const healthResource = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v14-health',
+      method: 'resources/read',
+      params: { uri: 'mcp://health' },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  assert.ok(healthResource && !healthResource.error);
+  const healthText = (
+    healthResource.result as { contents: Array<{ text: string }> }
+  ).contents[0].text;
+  assert.equal((JSON.parse(healthText) as { version: string }).version, '1.4.0');
 });
 
 

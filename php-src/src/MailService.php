@@ -92,15 +92,41 @@ final class MailService
 
     /**
      * Validates and sends an email via SMTP (if configured) or PHP mail().
+     * Supports MCP v1.4 idempotency_key, sandbox, dry_run, compliance headers,
+     * VFS attachments, and optional per-token daily caps.
      *
      * @param array<string, mixed> $payload
+     * @param array<string, mixed>|null $tokenPolicy
      * @return array<string, mixed>
      */
-    public function sendEmail(array $payload, string $actor = 'mcp'): array
-    {
+    public function sendEmail(
+        array $payload,
+        string $actor = 'mcp',
+        ?WorkspaceManager $workspaces = null,
+        ?string $memberId = null,
+        ?array $tokenPolicy = null
+    ): array {
         $mailCfg = $this->getMailConfig();
         if (($mailCfg['enabled'] ?? true) === false) {
-            throw new \RuntimeException('Outbound email sending is disabled in config/config.php (mail.enabled = false).');
+            throw new McpException(McpException::FORBIDDEN, 'Outbound email sending is disabled in config/config.php (mail.enabled = false).', [], 403);
+        }
+
+        $dryRun = (bool) ($payload['dry_run'] ?? false);
+        $sandbox = (bool) ($payload['sandbox'] ?? false) || !empty($tokenPolicy['email_sandbox']);
+        $idempotencyKey = isset($payload['idempotency_key']) && is_string($payload['idempotency_key'])
+            ? trim($payload['idempotency_key'])
+            : '';
+        if ($idempotencyKey !== '' && strlen($idempotencyKey) > 128) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'idempotency_key must be <= 128 characters.');
+        }
+
+        $scopeKey = $memberId !== null && $memberId !== '' ? ('member:' . $memberId) : ('actor:' . $actor);
+        if ($idempotencyKey !== '' && !$dryRun) {
+            $existing = $this->findIdempotentRecord($scopeKey, $idempotencyKey);
+            if ($existing !== null) {
+                $existing['deduplicated'] = true;
+                return $existing;
+            }
         }
 
         $to = $this->parseRecipientList($payload['to'] ?? null, true);
@@ -157,18 +183,61 @@ final class MailService
             }
         }
 
-        // Enforce hourly rate limit atomically before dispatching
-        $limit = max(1, (int) ($mailCfg['rate_limit_per_hour'] ?? self::DEFAULT_RATE_LIMIT_PER_HOUR));
-        $rateState = $this->consumeHourlyQuota($limit);
-        if (!$rateState['allowed']) {
-            throw new \RuntimeException(
-                sprintf('Hourly email rate limit reached (%d/%d sent in the past hour).', $rateState['count'], $limit)
-            );
+        $customHeaders = $this->sanitizeComplianceHeaders(is_array($payload['headers'] ?? null) ? $payload['headers'] : []);
+        $attachments = $this->resolveVfsAttachments(
+            is_array($payload['vfs_attachments'] ?? null) ? $payload['vfs_attachments'] : [],
+            $workspaces,
+            $memberId
+        );
+
+        // Enforce optional per-token daily email cap
+        $dailyCap = isset($tokenPolicy['email_daily_cap']) && is_numeric($tokenPolicy['email_daily_cap'])
+            ? (int) $tokenPolicy['email_daily_cap']
+            : null;
+        if ($dailyCap !== null && !$dryRun && !$sandbox) {
+            $sentToday = $this->countDailySendsForScope($scopeKey);
+            if ($sentToday >= $dailyCap) {
+                throw new McpException(
+                    McpException::QUOTA_EXCEEDED,
+                    sprintf('Token daily email cap reached (%d/%d).', $sentToday, $dailyCap),
+                    ['sent_today' => $sentToday, 'email_daily_cap' => $dailyCap],
+                    429
+                );
+            }
         }
 
+        $limit = max(1, (int) ($mailCfg['rate_limit_per_hour'] ?? self::DEFAULT_RATE_LIMIT_PER_HOUR));
         $smtp = is_array($mailCfg['smtp'] ?? null) ? $mailCfg['smtp'] : [];
         $smtpHost = trim((string) ($smtp['host'] ?? ''));
         $transport = $smtpHost !== '' ? 'smtp' : 'mail';
+
+        if ($dryRun) {
+            return [
+                'dry_run' => true,
+                'sandbox' => $sandbox,
+                'transport' => $transport,
+                'from' => $fromEmail,
+                'recipient_count' => count($allRecipients),
+                'masked_to' => array_map([$this, 'maskEmailAddress'], $to),
+                'subject' => $subject,
+                'attachment_count' => count($attachments),
+                'custom_headers' => array_keys($customHeaders),
+                'idempotency_key' => $idempotencyKey !== '' ? $idempotencyKey : null,
+            ];
+        }
+
+        $rateState = ['allowed' => true, 'count' => $this->countRecentSends()];
+        if (!$sandbox) {
+            $rateState = $this->consumeHourlyQuota($limit);
+            if (!$rateState['allowed']) {
+                throw new McpException(
+                    McpException::RATE_LIMITED,
+                    sprintf('Hourly email rate limit reached (%d/%d sent in the past hour).', $rateState['count'], $limit),
+                    ['sent_last_hour' => $rateState['count'], 'limit' => $limit],
+                    429
+                );
+            }
+        }
 
         $messageId = sprintf(
             '<%s.%s@%s>',
@@ -186,11 +255,50 @@ final class MailService
             $subject,
             $textBody,
             $htmlBody,
-            $messageId
+            $messageId,
+            $customHeaders,
+            $attachments
         );
 
         $sentAt = gmdate('c');
         $logId = 'mail_' . bin2hex(random_bytes(6));
+        $start = microtime(true);
+
+        if ($sandbox) {
+            $latencyMs = (int) round((microtime(true) - $start) * 1000);
+            $maskedRecipients = array_map([$this, 'maskEmailAddress'], $allRecipients);
+            $this->appendLog([
+                'id' => $logId,
+                'ts' => $sentAt,
+                'transport' => 'sandbox',
+                'from' => $fromEmail,
+                'to' => $maskedRecipients,
+                'cc' => [],
+                'bcc_count' => count($bcc),
+                'subject' => $subject,
+                'message_id' => $messageId,
+                'status' => 'sandbox',
+                'actor' => $this->sanitizeSingleLine($actor, 80),
+            ]);
+            $res = [
+                'id' => $logId,
+                'message_id' => $messageId,
+                'status' => 'sandbox',
+                'sandbox' => true,
+                'transport' => 'sandbox',
+                'from' => $fromEmail,
+                'to' => $to,
+                'cc' => $cc,
+                'bcc_count' => count($bcc),
+                'subject' => $subject,
+                'attachment_count' => count($attachments),
+                'sent_at' => $sentAt,
+                'latency_ms' => $latencyMs,
+                'remaining_this_hour' => max(0, $limit - $rateState['count']),
+            ];
+            $this->recordLedgerEntry($logId, $scopeKey, $idempotencyKey, $messageId, 'sandbox', $latencyMs, $maskedRecipients, $subject, $attachments, $res);
+            return $res;
+        }
 
         try {
             if ($transport === 'smtp') {
@@ -211,6 +319,8 @@ final class MailService
                 }
             }
         } catch (\Throwable $e) {
+            $latencyMs = (int) round((microtime(true) - $start) * 1000);
+            $maskedRecipients = array_map([$this, 'maskEmailAddress'], $allRecipients);
             $this->appendLog([
                 'id' => $logId,
                 'ts' => $sentAt,
@@ -224,8 +334,12 @@ final class MailService
                 'error' => $e->getMessage(),
                 'actor' => $this->sanitizeSingleLine($actor, 80),
             ]);
-            throw new \RuntimeException('Email delivery failed: ' . $e->getMessage());
+            $this->recordLedgerEntry($logId, $scopeKey, $idempotencyKey, $messageId, 'failed', $latencyMs, $maskedRecipients, $subject, $attachments, ['error' => $e->getMessage()]);
+            throw new McpException(McpException::INTERNAL_ERROR, 'Email delivery failed: ' . $e->getMessage());
         }
+
+        $latencyMs = (int) round((microtime(true) - $start) * 1000);
+        $maskedRecipients = array_map([$this, 'maskEmailAddress'], $allRecipients);
 
         $this->appendLog([
             'id' => $logId,
@@ -241,18 +355,325 @@ final class MailService
             'actor' => $this->sanitizeSingleLine($actor, 80),
         ]);
 
-        return [
+        $res = [
             'id' => $logId,
             'message_id' => $messageId,
+            'status' => 'sent',
+            'sandbox' => false,
             'transport' => $transport,
             'from' => $fromEmail,
             'to' => $to,
             'cc' => $cc,
             'bcc_count' => count($bcc),
             'subject' => $subject,
+            'attachment_count' => count($attachments),
             'sent_at' => $sentAt,
+            'latency_ms' => $latencyMs,
             'remaining_this_hour' => max(0, $limit - $rateState['count']),
         ];
+        $this->recordLedgerEntry($logId, $scopeKey, $idempotencyKey, $messageId, 'sent', $latencyMs, $maskedRecipients, $subject, $attachments, $res);
+        return $res;
+    }
+
+    /**
+     * Zero-PII masked email logs for member or admin callers (MCP v1.4).
+     *
+     * @return array<string, mixed>
+     */
+    public function listMaskedLogs(?string $scopeKey = null, int $limit = 30): array
+    {
+        $limit = max(1, min(100, $limit));
+        $pdo = $this->openLedgerDb();
+        if ($pdo === null) {
+            return ['count' => 0, 'logs' => []];
+        }
+
+        if ($scopeKey !== null && $scopeKey !== '') {
+            $stmt = $pdo->prepare(
+                'SELECT id, message_id, status, latency_ms, recipient_count, masked_recipients_json, subject, attachment_count, created_at
+                 FROM email_ledger WHERE scope_key = ? ORDER BY created_at DESC LIMIT ?'
+            );
+            $stmt->bindValue(1, $scopeKey, \PDO::PARAM_STR);
+            $stmt->bindValue(2, $limit, \PDO::PARAM_INT);
+            $stmt->execute();
+        } else {
+            $stmt = $pdo->prepare(
+                'SELECT id, message_id, status, latency_ms, recipient_count, masked_recipients_json, subject, attachment_count, created_at
+                 FROM email_ledger ORDER BY created_at DESC LIMIT ?'
+            );
+            $stmt->bindValue(1, $limit, \PDO::PARAM_INT);
+            $stmt->execute();
+        }
+
+        $logs = [];
+        while ($row = $stmt->fetch(\PDO::FETCH_ASSOC)) {
+            $logs[] = [
+                'id' => (string) $row['id'],
+                'message_id' => (string) $row['message_id'],
+                'status' => (string) $row['status'],
+                'latency_ms' => (int) $row['latency_ms'],
+                'recipient_count' => (int) $row['recipient_count'],
+                'masked_recipients' => json_decode((string) $row['masked_recipients_json'], true) ?: [],
+                'subject' => (string) $row['subject'],
+                'attachment_count' => (int) $row['attachment_count'],
+                'created_at' => (string) $row['created_at'],
+            ];
+        }
+
+        return [
+            'count' => count($logs),
+            'logs' => $logs,
+        ];
+    }
+
+    /**
+     * Looks up delivery status by log id or message_id (MCP v1.4).
+     *
+     * @return array<string, mixed>
+     */
+    public function getDeliveryStatus(string $lookupId, ?string $scopeKey = null): array
+    {
+        $clean = trim($lookupId);
+        if ($clean === '') {
+            throw new McpException(McpException::VALIDATION_ERROR, 'id or message_id is required.');
+        }
+
+        $pdo = $this->openLedgerDb();
+        if ($pdo === null) {
+            throw new McpException(McpException::FILE_NOT_FOUND, "Email delivery record '{$clean}' not found.");
+        }
+
+        if ($scopeKey !== null && $scopeKey !== '') {
+            $stmt = $pdo->prepare(
+                'SELECT * FROM email_ledger WHERE (id = ? OR message_id = ?) AND scope_key = ? LIMIT 1'
+            );
+            $stmt->execute([$clean, $clean, $scopeKey]);
+        } else {
+            $stmt = $pdo->prepare('SELECT * FROM email_ledger WHERE id = ? OR message_id = ? LIMIT 1');
+            $stmt->execute([$clean, $clean]);
+        }
+        $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            throw new McpException(McpException::FILE_NOT_FOUND, "Email delivery record '{$clean}' not found.");
+        }
+
+        return [
+            'id' => (string) $row['id'],
+            'message_id' => (string) $row['message_id'],
+            'status' => (string) $row['status'],
+            'latency_ms' => (int) $row['latency_ms'],
+            'recipient_count' => (int) $row['recipient_count'],
+            'masked_recipients' => json_decode((string) $row['masked_recipients_json'], true) ?: [],
+            'subject' => (string) $row['subject'],
+            'attachment_count' => (int) $row['attachment_count'],
+            'created_at' => (string) $row['created_at'],
+        ];
+    }
+
+    public function maskEmailAddress(string $email): string
+    {
+        $parts = explode('@', trim($email), 2);
+        if (count($parts) !== 2) {
+            return '***';
+        }
+        $local = $parts[0];
+        $maskedLocal = strlen($local) <= 1 ? '*' : substr($local, 0, 1) . '***';
+        return $maskedLocal . '@' . strtolower($parts[1]);
+    }
+
+    /**
+     * @param array<string, mixed> $headers
+     * @return array<string, string>
+     */
+    private function sanitizeComplianceHeaders(array $headers): array
+    {
+        $allow = [
+            'list-unsubscribe' => 'List-Unsubscribe',
+            'list-unsubscribe-post' => 'List-Unsubscribe-Post',
+            'x-entity-ref-id' => 'X-Entity-Ref-ID',
+            'auto-submitted' => 'Auto-Submitted',
+        ];
+        $clean = [];
+        foreach ($headers as $k => $v) {
+            if (!is_string($k) || !is_scalar($v)) {
+                continue;
+            }
+            $lower = strtolower(trim($k));
+            if (!isset($allow[$lower])) {
+                continue;
+            }
+            $val = $this->sanitizeSingleLine((string) $v, 256);
+            if ($val !== '') {
+                $clean[$allow[$lower]] = $val;
+            }
+        }
+        return $clean;
+    }
+
+    /**
+     * @param array<int, mixed> $specs
+     * @return array<int, array{filename: string, mime_type: string, bytes: string}>
+     */
+    private function resolveVfsAttachments(array $specs, ?WorkspaceManager $workspaces, ?string $memberId): array
+    {
+        if (count($specs) === 0) {
+            return [];
+        }
+        if ($workspaces === null || $memberId === null || $memberId === '') {
+            throw new McpException(McpException::VALIDATION_ERROR, 'vfs_attachments requires a valid workspace member_id.');
+        }
+        if (count($specs) > 5) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'Maximum 5 VFS attachments per email.');
+        }
+
+        $totalBytes = 0;
+        $attachments = [];
+        foreach ($specs as $item) {
+            $path = is_string($item) ? $item : (is_array($item) ? (string) ($item['path'] ?? $item['vfs_path'] ?? '') : '');
+            $filename = is_array($item) && isset($item['filename']) && is_string($item['filename'])
+                ? $this->sanitizeSingleLine($item['filename'], 120)
+                : basename($path);
+            if (trim($path) === '') {
+                continue;
+            }
+            $file = $workspaces->readVfsFile($memberId, $path);
+            $bytes = ($file['encoding'] ?? 'utf-8') === 'base64'
+                ? (base64_decode((string) ($file['content'] ?? ''), true) ?: '')
+                : (string) ($file['content'] ?? '');
+            $totalBytes += strlen($bytes);
+            if ($totalBytes > 5 * 1024 * 1024) {
+                throw new McpException(McpException::QUOTA_EXCEEDED, 'Total VFS attachment size exceeds 5 MB limit.');
+            }
+            $attachments[] = [
+                'filename' => $filename !== '' ? $filename : 'attachment.bin',
+                'mime_type' => (string) ($file['mime_type'] ?? 'application/octet-stream'),
+                'bytes' => $bytes,
+            ];
+        }
+        return $attachments;
+    }
+
+    private function openLedgerDb(): ?\PDO
+    {
+        if (!extension_loaded('pdo_sqlite')) {
+            return null;
+        }
+        $dataDir = rtrim((string) ($this->config['data_dir'] ?? dirname(__DIR__) . '/storage/data'), DIRECTORY_SEPARATOR);
+        if (!is_dir($dataDir)) {
+            @mkdir($dataDir, 0750, true);
+        }
+        $pdo = new \PDO('sqlite:' . $dataDir . DIRECTORY_SEPARATOR . 'email_ledger.sqlite', null, null, [
+            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
+            \PDO::ATTR_TIMEOUT => 5,
+        ]);
+        $pdo->exec('PRAGMA busy_timeout = 5000');
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS email_ledger (
+                id TEXT PRIMARY KEY,
+                scope_key TEXT NOT NULL,
+                idempotency_key TEXT NULL,
+                message_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                latency_ms INTEGER NOT NULL,
+                recipient_count INTEGER NOT NULL,
+                masked_recipients_json TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                attachment_count INTEGER NOT NULL DEFAULT 0,
+                response_json TEXT NOT NULL,
+                expires_at INTEGER NULL,
+                created_at TEXT NOT NULL
+            )'
+        );
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_email_ledger_idem ON email_ledger(scope_key, idempotency_key)');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_email_ledger_scope_ts ON email_ledger(scope_key, created_at)');
+        return $pdo;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function findIdempotentRecord(string $scopeKey, string $idempotencyKey): ?array
+    {
+        $pdo = $this->openLedgerDb();
+        if ($pdo === null) {
+            return null;
+        }
+        $stmt = $pdo->prepare(
+            'SELECT response_json, expires_at FROM email_ledger WHERE scope_key = ? AND idempotency_key = ? ORDER BY created_at DESC LIMIT 1'
+        );
+        $stmt->execute([$scopeKey, $idempotencyKey]);
+        $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            return null;
+        }
+        if ($row['expires_at'] !== null && (int) $row['expires_at'] < time()) {
+            return null;
+        }
+        $decoded = json_decode((string) $row['response_json'], true);
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    private function countDailySendsForScope(string $scopeKey): int
+    {
+        $pdo = $this->openLedgerDb();
+        if ($pdo === null) {
+            return 0;
+        }
+        $since = gmdate('c', time() - 86400);
+        $stmt = $pdo->prepare(
+            "SELECT COUNT(*) FROM email_ledger WHERE scope_key = ? AND status = 'sent' AND created_at >= ?"
+        );
+        $stmt->execute([$scopeKey, $since]);
+        return (int) $stmt->fetchColumn();
+    }
+
+    /**
+     * @param string[] $maskedRecipients
+     * @param array<int, array<string, mixed>> $attachments
+     * @param array<string, mixed> $response
+     */
+    private function recordLedgerEntry(
+        string $id,
+        string $scopeKey,
+        string $idempotencyKey,
+        string $messageId,
+        string $status,
+        int $latencyMs,
+        array $maskedRecipients,
+        string $subject,
+        array $attachments,
+        array $response
+    ): void {
+        try {
+            $pdo = $this->openLedgerDb();
+            if ($pdo === null) {
+                return;
+            }
+            $stmt = $pdo->prepare(
+                'INSERT OR REPLACE INTO email_ledger (
+                    id, scope_key, idempotency_key, message_id, status, latency_ms,
+                    recipient_count, masked_recipients_json, subject, attachment_count,
+                    response_json, expires_at, created_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            );
+            $stmt->execute([
+                $id,
+                $scopeKey,
+                $idempotencyKey !== '' ? $idempotencyKey : null,
+                $messageId,
+                $status,
+                $latencyMs,
+                count($maskedRecipients),
+                json_encode($maskedRecipients, JSON_UNESCAPED_SLASHES) ?: '[]',
+                $subject,
+                count($attachments),
+                json_encode($response, JSON_UNESCAPED_SLASHES) ?: '{}',
+                $idempotencyKey !== '' ? (time() + 86400) : null,
+                gmdate('c'),
+            ]);
+        } catch (\Throwable) {
+            // Best-effort ledger write
+        }
     }
 
     /**
@@ -392,6 +813,13 @@ final class MailService
      * @param string[] $cc
      * @return array{encoded_subject: string, mail_headers: string[], body: string, full_message: string}
      */
+    /**
+     * @param string[] $to
+     * @param string[] $cc
+     * @param array<string, string> $customHeaders
+     * @param array<int, array{filename: string, mime_type: string, bytes: string}> $attachments
+     * @return array{encoded_subject: string, mail_headers: string[], body: string, full_message: string}
+     */
     private function buildMimeMessage(
         string $fromEmail,
         string $fromName,
@@ -401,7 +829,9 @@ final class MailService
         string $subject,
         string $textBody,
         string $htmlBody,
-        string $messageId
+        string $messageId,
+        array $customHeaders = [],
+        array $attachments = []
     ): array {
         $encodedFromName = '=?UTF-8?B?' . base64_encode($fromName) . '?=';
         $encodedSubject = '=?UTF-8?B?' . base64_encode($subject) . '?=';
@@ -419,13 +849,16 @@ final class MailService
         if ($replyTo !== null) {
             $commonHeaders[] = 'Reply-To: ' . $replyTo;
         }
-        $commonHeaders[] = 'X-Mailer: PapiHost-Agent/1.0';
+        foreach ($customHeaders as $hk => $hv) {
+            $commonHeaders[] = $hk . ': ' . $hv;
+        }
+        $commonHeaders[] = 'X-Mailer: PapiHost-Agent/1.4';
 
         $contentHeaders = [];
         if ($textBody !== '' && $htmlBody !== '') {
             $boundary = 'ph_alt_' . bin2hex(random_bytes(12));
-            $contentHeaders[] = 'Content-Type: multipart/alternative; boundary="' . $boundary . '"';
-            $body = implode("\r\n", [
+            $innerContentType = 'multipart/alternative; boundary="' . $boundary . '"';
+            $innerBody = implode("\r\n", [
                 '--' . $boundary,
                 'Content-Type: text/plain; charset=UTF-8',
                 'Content-Transfer-Encoding: base64',
@@ -439,14 +872,48 @@ final class MailService
                 '--' . $boundary . '--',
                 '',
             ]);
+            $innerTransferEncoding = null;
         } elseif ($htmlBody !== '') {
-            $contentHeaders[] = 'Content-Type: text/html; charset=UTF-8';
-            $contentHeaders[] = 'Content-Transfer-Encoding: base64';
-            $body = chunk_split(base64_encode($htmlBody));
+            $innerContentType = 'text/html; charset=UTF-8';
+            $innerBody = chunk_split(base64_encode($htmlBody));
+            $innerTransferEncoding = 'base64';
         } else {
-            $contentHeaders[] = 'Content-Type: text/plain; charset=UTF-8';
-            $contentHeaders[] = 'Content-Transfer-Encoding: base64';
-            $body = chunk_split(base64_encode($textBody));
+            $innerContentType = 'text/plain; charset=UTF-8';
+            $innerBody = chunk_split(base64_encode($textBody));
+            $innerTransferEncoding = 'base64';
+        }
+
+        if (count($attachments) > 0) {
+            $mixedBoundary = 'ph_mix_' . bin2hex(random_bytes(12));
+            $contentHeaders[] = 'Content-Type: multipart/mixed; boundary="' . $mixedBoundary . '"';
+            $parts = [
+                '--' . $mixedBoundary,
+                'Content-Type: ' . $innerContentType,
+            ];
+            if ($innerTransferEncoding !== null) {
+                $parts[] = 'Content-Transfer-Encoding: ' . $innerTransferEncoding;
+            }
+            $parts[] = '';
+            $parts[] = $innerBody;
+
+            foreach ($attachments as $att) {
+                $safeName = str_replace(['"', "\r", "\n"], '', $att['filename']);
+                $parts[] = '--' . $mixedBoundary;
+                $parts[] = 'Content-Type: ' . $att['mime_type'] . '; name="' . $safeName . '"';
+                $parts[] = 'Content-Disposition: attachment; filename="' . $safeName . '"';
+                $parts[] = 'Content-Transfer-Encoding: base64';
+                $parts[] = '';
+                $parts[] = chunk_split(base64_encode($att['bytes']));
+            }
+            $parts[] = '--' . $mixedBoundary . '--';
+            $parts[] = '';
+            $body = implode("\r\n", $parts);
+        } else {
+            $contentHeaders[] = 'Content-Type: ' . $innerContentType;
+            if ($innerTransferEncoding !== null) {
+                $contentHeaders[] = 'Content-Transfer-Encoding: ' . $innerTransferEncoding;
+            }
+            $body = $innerBody;
         }
 
         $mailHeaders = array_merge($commonHeaders, $contentHeaders);

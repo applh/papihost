@@ -6,6 +6,7 @@ import path from 'path';
 import type { NextRequest } from 'next/server';
 import { resolvePapiHostEnv } from './envConfig';
 import { readJsonFile, writeJsonFileAtomic } from './jsonFileStore';
+import { sanitizeMcpPolicy, type McpTokenPolicy } from './mcpProtocol';
 
 export const DATA_DIR = path.join(os.tmpdir(), 'papihost-data');
 const AUTH_FILE = 'auth.json';
@@ -98,6 +99,7 @@ export interface StoredMcpToken {
   createdAt: string;
   lastUsedAt?: string;
   scope?: McpTokenScope;
+  policy?: McpTokenPolicy;
 }
 
 function readAuthFile(): StoredAuthFile {
@@ -281,6 +283,7 @@ export function listMcpTokens(): Array<{
   createdAt: string;
   lastUsedAt?: string;
   scope: McpTokenScope;
+  policy?: McpTokenPolicy;
 }> {
   const stored = readAuthFile();
   return stored.mcpTokens.map((t) => ({
@@ -290,12 +293,14 @@ export function listMcpTokens(): Array<{
     createdAt: t.createdAt,
     lastUsedAt: t.lastUsedAt,
     scope: t.scope ?? { kind: 'admin' },
+    policy: sanitizeMcpPolicy(t.policy),
   }));
 }
 
 export function createMcpToken(
   label: string,
-  scope?: McpTokenScope
+  scope?: McpTokenScope,
+  policy?: McpTokenPolicy
 ): {
   id: string;
   label: string;
@@ -303,6 +308,7 @@ export function createMcpToken(
   token: string;
   createdAt: string;
   scope: McpTokenScope;
+  policy?: McpTokenPolicy;
 } {
   const rawSecret = `ph_mcp_${crypto.randomBytes(24).toString('base64url')}`;
   const hash = crypto.createHash('sha256').update(rawSecret).digest('hex');
@@ -318,6 +324,7 @@ export function createMcpToken(
           allowEmail: Boolean(scope.allowEmail),
         }
       : { kind: 'admin' };
+  const normalizedPolicy = sanitizeMcpPolicy(policy);
 
   const stored = readAuthFile();
   stored.mcpTokens.unshift({
@@ -327,6 +334,7 @@ export function createMcpToken(
     hash,
     createdAt,
     scope: normalizedScope,
+    ...(normalizedPolicy ? { policy: normalizedPolicy } : {}),
   });
   stored.mcpTokens = stored.mcpTokens.slice(0, 50);
   writeAuthFile(stored);
@@ -338,6 +346,7 @@ export function createMcpToken(
     token: rawSecret,
     createdAt,
     scope: normalizedScope,
+    ...(normalizedPolicy ? { policy: normalizedPolicy } : {}),
   };
 }
 
@@ -354,6 +363,7 @@ export function verifyMcpAccess(req: NextRequest): {
   ok: boolean;
   actor: string;
   scope: McpTokenScope;
+  policy?: McpTokenPolicy;
 } {
   const token = extractBearerToken(req);
   if (!token) return { ok: false, actor: 'anonymous', scope: { kind: 'admin' } };
@@ -375,6 +385,13 @@ export function verifyMcpAccess(req: NextRequest): {
   for (const item of stored.mcpTokens) {
     const itemBuf = Buffer.from(item.hash, 'hex');
     if (itemBuf.length === incomingHash.length && crypto.timingSafeEqual(incomingHash, itemBuf)) {
+      const policy = sanitizeMcpPolicy(item.policy);
+      if (policy?.expires_at) {
+        const expMs = Date.parse(policy.expires_at);
+        if (Number.isFinite(expMs) && Date.now() > expMs) {
+          return { ok: false, actor: 'expired', scope: { kind: 'admin' } };
+        }
+      }
       const nowMs = Date.now();
       const prevMs = item.lastUsedAt ? Date.parse(item.lastUsedAt) : 0;
       if (!Number.isFinite(prevMs) || nowMs - prevMs >= MCP_TOKEN_TOUCH_THROTTLE_MS) {
@@ -384,7 +401,7 @@ export function verifyMcpAccess(req: NextRequest): {
       const scope: McpTokenScope = item.scope ?? { kind: 'admin' };
       const actorPrefix =
         scope.kind === 'member' ? `mcp-member:${scope.memberId}` : `mcp:${item.label}`;
-      return { ok: true, actor: actorPrefix, scope };
+      return { ok: true, actor: actorPrefix, scope, policy };
     }
   }
 

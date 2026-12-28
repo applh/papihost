@@ -5,18 +5,23 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
+  Globe,
   KeyRound,
   Play,
   Plus,
+  RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
   Terminal,
   Trash2,
   XCircle,
 } from 'lucide-react';
 import { deriveDirectMcpUrl } from '@/lib/papihostUrls';
 import type { DirectMcpProbeSummary } from '@/lib/server/directMcpProbe';
-import type { HostItem, McpInspectorDraft, McpTokenItem } from './types';
+import type { HostItem, McpInspectorDraft, McpTokenItem, McpTokenPolicy } from './types';
 import { formatShortTime } from './types';
 
 interface McpTokenDraft {
@@ -90,14 +95,56 @@ function buildPresets(defaultHostId: string): PresetItem[] {
       label: 'resources/list',
       method: 'resources/list',
       params: '{}',
-      modes: ['control-plane'],
+      modes: ['direct-php', 'control-plane'],
+    },
+    {
+      id: 'resources/templates/list',
+      label: 'resources/templates/list (v1.4)',
+      method: 'resources/templates/list',
+      params: '{}',
+      modes: ['direct-php', 'control-plane'],
+    },
+    {
+      id: 'resources/read:health',
+      label: 'resources/read (mcp://health)',
+      method: 'resources/read',
+      params: '{"uri":"mcp://health"}',
+      modes: ['direct-php', 'control-plane'],
     },
     {
       id: 'tools/call:whoami',
       label: 'tools/call (papihost_whoami)',
       method: 'tools/call',
       params: '{"name":"papihost_whoami","arguments":{}}',
-      modes: ['direct-php'],
+      modes: ['direct-php', 'control-plane'],
+    },
+    {
+      id: 'tools/call:server_status',
+      label: 'tools/call (papihost_server_status)',
+      method: 'tools/call',
+      params: '{"name":"papihost_server_status","arguments":{}}',
+      modes: ['direct-php', 'control-plane'],
+    },
+    {
+      id: 'tools/call:ws_db_info',
+      label: 'tools/call (papihost_workspace_db_info)',
+      method: 'tools/call',
+      params: `{"name":"papihost_workspace_db_info","arguments":${withHost('"member_id":"ada-dev","db":"main"')}}`,
+      modes: ['direct-php', 'control-plane'],
+    },
+    {
+      id: 'tools/call:ws_kv_list',
+      label: 'tools/call (papihost_workspace_kv_list)',
+      method: 'tools/call',
+      params: `{"name":"papihost_workspace_kv_list","arguments":${withHost('"member_id":"ada-dev"')}}`,
+      modes: ['direct-php', 'control-plane'],
+    },
+    {
+      id: 'tools/call:ws_schedule_list',
+      label: 'tools/call (papihost_workspace_schedule_list)',
+      method: 'tools/call',
+      params: `{"name":"papihost_workspace_schedule_list","arguments":${withHost('"member_id":"ada-dev"')}}`,
+      modes: ['direct-php', 'control-plane'],
     },
     {
       id: 'tools/call:health_direct',
@@ -261,6 +308,23 @@ export default function McpAgentsPanel({
   );
   const [scopeMemberId, setScopeMemberId] = useState<string>(initialTokenDraft?.memberId || '');
   const [scopeAllowEmail, setScopeAllowEmail] = useState<boolean>(false);
+
+  // Scoped Token Policy (v1.4) builder state
+  const [showPolicyBuilder, setShowPolicyBuilder] = useState(false);
+  const [policyReadOnly, setPolicyReadOnly] = useState(false);
+  const [policyCapabilities, setPolicyCapabilities] = useState<string[]>([]);
+  const [policyAllowedDbs, setPolicyAllowedDbs] = useState('');
+  const [policyAllowedVfsPrefixes, setPolicyAllowedVfsPrefixes] = useState('');
+  const [policyAllowedKvPrefixes, setPolicyAllowedKvPrefixes] = useState('');
+  const [policyEmailDailyCap, setPolicyEmailDailyCap] = useState('');
+  const [policyExpiresAt, setPolicyExpiresAt] = useState('');
+
+  // Live /.well-known/mcp.json discovery viewer state
+  const [showDiscovery, setShowDiscovery] = useState(false);
+  const [loadingDiscovery, setLoadingDiscovery] = useState(false);
+  const [discoveryJson, setDiscoveryJson] = useState<string | null>(null);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+
   const [creatingToken, setCreatingToken] = useState(false);
   const [newlyCreatedToken, setNewlyCreatedToken] = useState<string | null>(null);
   const [tokenError, setTokenError] = useState<string | null>(null);
@@ -292,6 +356,7 @@ export default function McpAgentsPanel({
     durationMs: number;
     targetLabel: string;
     body: string;
+    hasStructuredContent?: boolean;
   } | null>(null);
 
   const origin = useSyncExternalStore(
@@ -417,6 +482,72 @@ ${JSON.stringify(
     setRpcOutput(null);
   }
 
+  async function loadWellKnownDiscovery() {
+    setLoadingDiscovery(true);
+    setDiscoveryError(null);
+    try {
+      const res = await fetch('/.well-known/mcp.json', {
+        headers: { Accept: 'application/json' },
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        setDiscoveryError(`HTTP ${res.status}: could not load /.well-known/mcp.json`);
+        return;
+      }
+      try {
+        setDiscoveryJson(JSON.stringify(JSON.parse(text), null, 2));
+      } catch {
+        setDiscoveryJson(text);
+      }
+    } catch {
+      setDiscoveryError('Network error while fetching /.well-known/mcp.json.');
+    } finally {
+      setLoadingDiscovery(false);
+    }
+  }
+
+  function handleToggleDiscovery() {
+    const next = !showDiscovery;
+    setShowDiscovery(next);
+    if (next && !discoveryJson && !loadingDiscovery) {
+      void loadWellKnownDiscovery();
+    }
+  }
+
+  function togglePolicyCapability(cap: string) {
+    setPolicyCapabilities((prev) =>
+      prev.includes(cap) ? prev.filter((c) => c !== cap) : [...prev, cap]
+    );
+  }
+
+  function buildDraftPolicy(): McpTokenPolicy | undefined {
+    const splitCsv = (raw: string) =>
+      raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+    const policy: McpTokenPolicy = {};
+    if (policyReadOnly) policy.read_only = true;
+    if (policyCapabilities.length > 0) policy.capabilities = policyCapabilities;
+    const dbs = splitCsv(policyAllowedDbs);
+    if (dbs.length > 0) policy.allowed_dbs = dbs;
+    const vfs = splitCsv(policyAllowedVfsPrefixes);
+    if (vfs.length > 0) policy.allowed_vfs_prefixes = vfs;
+    const kv = splitCsv(policyAllowedKvPrefixes);
+    if (kv.length > 0) policy.allowed_kv_prefixes = kv;
+    if (policyEmailDailyCap.trim()) {
+      const cap = Number(policyEmailDailyCap.trim());
+      if (Number.isFinite(cap) && cap >= 0) policy.email_daily_cap = Math.round(cap);
+    }
+    if (policyExpiresAt.trim()) {
+      const d = new Date(policyExpiresAt.trim());
+      if (!Number.isNaN(d.getTime())) policy.expires_at = d.toISOString();
+    }
+
+    return Object.keys(policy).length > 0 ? policy : undefined;
+  }
+
   async function handleRunDirectProbe() {
     setRunningProbe(true);
     setProbeError(null);
@@ -482,13 +613,18 @@ ${JSON.stringify(
         return;
       }
 
+      const draftPolicy = buildDraftPolicy();
       const res = await fetch('/api/mcp-tokens', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ label: newTokenLabel, scope }),
+        body: JSON.stringify({
+          label: newTokenLabel,
+          scope,
+          ...(draftPolicy ? { policy: draftPolicy } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
@@ -500,6 +636,13 @@ ${JSON.stringify(
       if (tokenScopeKind === 'member') {
         setScopeMemberId('');
       }
+      setPolicyReadOnly(false);
+      setPolicyCapabilities([]);
+      setPolicyAllowedDbs('');
+      setPolicyAllowedVfsPrefixes('');
+      setPolicyAllowedKvPrefixes('');
+      setPolicyEmailDailyCap('');
+      setPolicyExpiresAt('');
       onClearTokenDraft?.();
       await onRefreshTokens();
     } catch {
@@ -591,6 +734,14 @@ ${JSON.stringify(
         }
 
         const result = data.result;
+        const hasStructuredContent = Boolean(
+          result.response &&
+            typeof result.response === 'object' &&
+            'result' in result.response &&
+            result.response.result &&
+            typeof result.response.result === 'object' &&
+            'structuredContent' in result.response.result
+        );
         setRpcOutput({
           status: result.httpStatus,
           durationMs: result.latencyMs ?? durationMs,
@@ -599,6 +750,7 @@ ${JSON.stringify(
             result.response !== null && result.response !== undefined
               ? JSON.stringify(result.response, null, 2)
               : result.rawPreview || result.error || 'Empty response',
+          hasStructuredContent,
         });
         void onRefreshActivity?.();
         return;
@@ -618,8 +770,17 @@ ${JSON.stringify(
       const durationMs = Math.round(performance.now() - started);
       const text = await res.text();
       let formatted = text;
+      let hasStructuredContent = false;
       try {
-        formatted = JSON.stringify(JSON.parse(text), null, 2);
+        const parsed = JSON.parse(text);
+        formatted = JSON.stringify(parsed, null, 2);
+        hasStructuredContent = Boolean(
+          parsed &&
+            typeof parsed === 'object' &&
+            parsed.result &&
+            typeof parsed.result === 'object' &&
+            'structuredContent' in parsed.result
+        );
       } catch {
         // Leave raw text
       }
@@ -628,6 +789,7 @@ ${JSON.stringify(
         durationMs,
         targetLabel: '/api/mcp (console session)',
         body: formatted,
+        hasStructuredContent,
       });
     } catch (err) {
       setRpcOutput({
@@ -694,57 +856,97 @@ ${JSON.stringify(
       {/* Live Endpoint Bar */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg self-start">
+          <div className="w-full sm:w-auto inline-flex flex-wrap sm:flex-nowrap items-center p-0.5 bg-slate-100 rounded-lg max-w-full">
             <button
               type="button"
               onClick={() => handleModeSwitch('direct-php')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`flex-1 sm:flex-initial px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap text-center ${
                 endpointMode === 'direct-php'
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Direct PHP Host (/mcp)
+              Direct PHP (/mcp)
             </button>
             <button
               type="button"
               onClick={() => handleModeSwitch('control-plane')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`flex-1 sm:flex-initial px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap text-center ${
                 endpointMode === 'control-plane'
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Control Plane Proxy (/api/mcp)
+              Control Plane (/api/mcp)
             </button>
           </div>
-          <button
-            type="button"
-            onClick={() => void copyText('url', mcpUrl)}
-            className="h-9 px-3.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start"
-          >
-            {copiedKey === 'url' ? (
-              <Check className="w-3.5 h-3.5 text-green-700" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" />
-            )}
-            <span>{copiedKey === 'url' ? 'Copied URL' : 'Copy Endpoint URL'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              aria-expanded={showDiscovery}
+              onClick={handleToggleDiscovery}
+              className="h-9 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Globe className="w-3.5 h-3.5 text-blue-600" />
+              <span>/.well-known/mcp.json</span>
+              {showDiscovery ? (
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => void copyText('url', mcpUrl)}
+              className="h-9 px-3.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              {copiedKey === 'url' ? (
+                <Check className="w-3.5 h-3.5 text-green-700" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedKey === 'url' ? 'Copied URL' : 'Copy Endpoint URL'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="min-w-0">
           <div className="text-xs font-medium text-slate-500">
             {endpointMode === 'direct-php'
-              ? `Direct PHP Shared Host MCP Endpoint${targetHost ? ` · Active Host: ${targetHost.name}` : ''}`
-              : 'Control Plane Multi-Host MCP Endpoint (Streamable HTTP)'}
+              ? `Direct PHP Shared Host MCP v1.4.0 Endpoint${targetHost ? ` · Active Host: ${targetHost.name}` : ''}`
+              : 'Control Plane Multi-Host MCP v1.4.0 Endpoint (Streamable HTTP)'}
           </div>
           <div className="mt-1 font-mono text-sm text-slate-900 truncate">{mcpUrl}</div>
           <div className="mt-1 text-xs text-slate-500">
             {endpointMode === 'direct-php'
-              ? '45 native PHP tools (files, ZIP & URL releases, DB, emails, members, tokens, SQLite & ZIP workspaces) · Routed by minimal public/index.php + .htaccess · Fallback: /index.php?__route=mcp'
-              : '36 tools across registered hosts · 6 agent prompts · Admin & member-scoped Bearer tokens'}
+              ? '125 native PHP tools (SQLite/MariaDB batch, VFS ETag/TTL/presign, KV store, scheduled webhooks, scoped token policies) · /.well-known/mcp.json discovery · Fallback: /index.php?__route=mcp'
+              : '119 proxy tools across registered hosts · 7 agent prompts · /.well-known/mcp.json discovery · Scoped token policies'}
           </div>
         </div>
+
+        {showDiscovery && (
+          <div className="border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-xs">
+              <span className="font-mono text-slate-700">GET /.well-known/mcp.json</span>
+              <button
+                type="button"
+                disabled={loadingDiscovery}
+                onClick={() => void loadWellKnownDiscovery()}
+                className="text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3 h-3 ${loadingDiscovery ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+            {discoveryError ? (
+              <div className="p-3 text-xs text-red-700 bg-red-50">{discoveryError}</div>
+            ) : (
+              <pre className="p-3.5 bg-slate-950 text-slate-100 font-mono text-[11px] leading-relaxed overflow-auto max-h-[240px]">
+                <code>{loadingDiscovery ? 'Fetching /.well-known/mcp.json...' : discoveryJson || '{}'}</code>
+              </pre>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Direct PHP /mcp Live Conformance Tester */}
@@ -1068,6 +1270,133 @@ ${JSON.stringify(
                 </label>
               </div>
             )}
+
+            {/* Collapsible Scoped Token Policy (v1.4) Builder */}
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <button
+                type="button"
+                aria-expanded={showPolicyBuilder}
+                onClick={() => setShowPolicyBuilder((v) => !v)}
+                className="w-full px-3 py-2 bg-slate-50 hover:bg-slate-100/80 text-xs font-medium text-slate-700 flex items-center justify-between gap-2"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Scoped Token Policy (v1.4)</span>
+                </span>
+                {showPolicyBuilder ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                )}
+              </button>
+
+              {showPolicyBuilder && (
+                <div className="p-3 space-y-3 bg-white text-xs border-t border-slate-200">
+                  <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={policyReadOnly}
+                      onChange={(e) => setPolicyReadOnly(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+                    />
+                    <span>Read-only policy (blocks all mutating tools)</span>
+                  </label>
+
+                  <div>
+                    <div className="text-[11px] font-medium text-slate-600 mb-1.5">
+                      Allowed Capabilities (leave unchecked for all)
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {['sqlite', 'mariadb', 'vfs', 'kv', 'schedules', 'email', 'files', 'deploy', 'domains'].map(
+                        (cap) => (
+                          <label
+                            key={cap}
+                            className="inline-flex items-center gap-1.5 px-2 py-1 bg-slate-50 border border-slate-200 rounded text-[11px] font-mono text-slate-700 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={policyCapabilities.includes(cap)}
+                              onChange={() => togglePolicyCapability(cap)}
+                              className="w-3 h-3 rounded border-slate-300 text-blue-600"
+                            />
+                            <span>{cap}</span>
+                          </label>
+                        )
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label htmlFor="policy-dbs" className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Allowed DBs (CSV)
+                      </label>
+                      <input
+                        id="policy-dbs"
+                        type="text"
+                        value={policyAllowedDbs}
+                        onChange={(e) => setPolicyAllowedDbs(e.target.value)}
+                        placeholder="main, analytics"
+                        className="w-full h-8 px-2.5 font-mono text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="policy-vfs" className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Allowed VFS Prefixes (CSV)
+                      </label>
+                      <input
+                        id="policy-vfs"
+                        type="text"
+                        value={policyAllowedVfsPrefixes}
+                        onChange={(e) => setPolicyAllowedVfsPrefixes(e.target.value)}
+                        placeholder="docs/, exports/"
+                        className="w-full h-8 px-2.5 font-mono text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="policy-kv" className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Allowed KV Prefixes (CSV)
+                      </label>
+                      <input
+                        id="policy-kv"
+                        type="text"
+                        value={policyAllowedKvPrefixes}
+                        onChange={(e) => setPolicyAllowedKvPrefixes(e.target.value)}
+                        placeholder="cache:, rate:"
+                        className="w-full h-8 px-2.5 font-mono text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="policy-email-cap" className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Email Daily Cap
+                      </label>
+                      <input
+                        id="policy-email-cap"
+                        type="number"
+                        min={0}
+                        value={policyEmailDailyCap}
+                        onChange={(e) => setPolicyEmailDailyCap(e.target.value)}
+                        placeholder="25"
+                        className="w-full h-8 px-2.5 font-mono text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="policy-expires" className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Token Expiration (ISO UTC or local date/time)
+                    </label>
+                    <input
+                      id="policy-expires"
+                      type="datetime-local"
+                      value={policyExpiresAt}
+                      onChange={(e) => setPolicyExpiresAt(e.target.value)}
+                      className="w-full h-8 px-2.5 font-mono text-xs bg-white border border-slate-300 rounded-md"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
           </form>
 
           {tokenError && (
@@ -1138,6 +1467,45 @@ ${JSON.stringify(
                         ? `Member scope: ${t.scope.memberId} @ ${hostNameForId(t.scope.hostId)}${t.scope.allowEmail ? ' · email enabled' : ' · workspace only'}`
                         : 'Admin scope · All hosts & tools'}
                     </div>
+                    {t.policy && (
+                      <div className="mt-1 flex flex-wrap gap-1 font-mono text-[10px] text-slate-600">
+                        {t.policy.read_only && (
+                          <span className="px-1.5 py-0.5 bg-amber-50 border border-amber-200 text-amber-800 rounded">
+                            read_only
+                          </span>
+                        )}
+                        {t.policy.capabilities && t.policy.capabilities.length > 0 && (
+                          <span className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded">
+                            caps:{t.policy.capabilities.join(',')}
+                          </span>
+                        )}
+                        {t.policy.allowed_dbs && t.policy.allowed_dbs.length > 0 && (
+                          <span className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded">
+                            dbs:{t.policy.allowed_dbs.join(',')}
+                          </span>
+                        )}
+                        {t.policy.allowed_vfs_prefixes && t.policy.allowed_vfs_prefixes.length > 0 && (
+                          <span className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded">
+                            vfs:{t.policy.allowed_vfs_prefixes.join(',')}
+                          </span>
+                        )}
+                        {t.policy.allowed_kv_prefixes && t.policy.allowed_kv_prefixes.length > 0 && (
+                          <span className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded">
+                            kv:{t.policy.allowed_kv_prefixes.join(',')}
+                          </span>
+                        )}
+                        {typeof t.policy.email_daily_cap === 'number' && (
+                          <span className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded">
+                            email_cap:{t.policy.email_daily_cap}/d
+                          </span>
+                        )}
+                        {t.policy.expires_at && (
+                          <span className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded">
+                            exp:{formatShortTime(t.policy.expires_at)}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                   {confirmRevokeId === t.id ? (
                     <div className="inline-flex items-center gap-1 shrink-0">
@@ -1293,7 +1661,14 @@ ${JSON.stringify(
 
           <div className="lg:col-span-7 flex flex-col">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 text-xs">
-              <span className="font-medium text-slate-700">Live Response</span>
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-slate-700">Live Response</span>
+                {rpcOutput?.hasStructuredContent && (
+                  <span className="font-mono text-[11px] text-green-700 bg-green-50 border border-green-200 px-1.5 py-0.5 rounded">
+                    structuredContent ✓
+                  </span>
+                )}
+              </div>
               {rpcOutput && (
                 <span className="font-mono tabular-nums text-slate-500">
                   HTTP {rpcOutput.status} · {rpcOutput.durationMs} ms · {rpcOutput.targetLabel}

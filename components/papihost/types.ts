@@ -31,6 +31,70 @@ export type McpTokenScope =
       allowEmail: boolean;
     };
 
+export interface McpTokenPolicy {
+  capabilities?: string[];
+  allowed_dbs?: string[];
+  allowed_vfs_prefixes?: string[];
+  allowed_kv_prefixes?: string[];
+  read_only?: boolean;
+  email_daily_cap?: number;
+  expires_at?: string;
+}
+
+export interface WorkspaceKvEntry {
+  key: string;
+  value?: unknown;
+  value_preview?: string;
+  type?: string;
+  size_bytes?: number;
+  expires_at?: string | null;
+  ttl_remaining_seconds?: number | null;
+  updated_at?: string;
+}
+
+export interface WorkspaceScheduleRecord {
+  id: string;
+  name?: string;
+  url: string;
+  method?: string;
+  cron?: string | null;
+  cron_expr?: string | null;
+  interval_seconds?: number | null;
+  enabled?: boolean;
+  has_signing_secret?: boolean;
+  next_run_at?: string | null;
+  last_run_at?: string | null;
+  last_status?: number | string | null;
+  run_count?: number;
+  created_at?: string;
+}
+
+export interface WorkspaceScheduleRun {
+  id?: string | number;
+  schedule_id?: string;
+  started_at?: string;
+  finished_at?: string;
+  created_at?: string;
+  status?: string;
+  http_status?: number | null;
+  duration_ms?: number | null;
+  error?: string | null;
+  response_preview?: string | null;
+}
+
+export interface SqliteDbInfoResult {
+  db: string;
+  filename?: string;
+  size_bytes?: number;
+  sqlite_version?: string;
+  journal_mode?: string;
+  page_size?: number;
+  page_count?: number;
+  fts5_available?: boolean;
+  tables?: Array<{ name: string; row_count?: number; columns?: unknown[] }>;
+  indexes?: Array<{ name: string; table?: string }>;
+}
+
 export interface AuthStatusResponse {
   ok: boolean;
   authenticated: boolean;
@@ -87,6 +151,7 @@ export interface McpTokenItem {
   createdAt: string;
   lastUsedAt?: string;
   scope?: McpTokenScope;
+  policy?: McpTokenPolicy;
 }
 
 export interface WorkspaceQuotaMetrics {
@@ -127,6 +192,7 @@ export interface PhpMcpTokenRecord {
   prefix: string;
   scope: 'member' | 'admin';
   allow_email: boolean;
+  policy?: McpTokenPolicy;
   expires_at: string | null;
   expired: boolean;
   revoked_at: string | null;
