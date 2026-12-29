@@ -1,0 +1,194 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  commentOnHubFeature,
+  configureHubStorage,
+  createHubFeature,
+  endorseHubStandard,
+  getHubOnboardingBundle,
+  getHubStandard,
+  getHubStorageStatus,
+  publishHubStandard,
+  reviewHubStandard,
+  searchHubFeatures,
+  searchHubStandards,
+  triageHubFeature,
+  voteHubFeature,
+} from './agentHubStore';
+
+function withTempDataDir(fn: () => void): void {
+  const prev = process.env.PAPIHOST_DATA_DIR;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papihost-hub-test-'));
+  process.env.PAPIHOST_DATA_DIR = dir;
+  try {
+    fn();
+  } finally {
+    if (prev === undefined) delete process.env.PAPIHOST_DATA_DIR;
+    else process.env.PAPIHOST_DATA_DIR = prev;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('AgentHubStore seeds curated verified standards and defaults to sqlite storage', () => {
+  withTempDataDir(() => {
+    const status = getHubStorageStatus();
+    assert.equal(status.driver, 'sqlite');
+    assert.equal(status.table_prefix, 'hub_');
+    assert.ok(status.counts.standards_verified >= 3);
+    assert.ok(status.counts.features_total >= 3);
+
+    const onboarding = getHubOnboardingBundle({ tier: 'member', actor: 'member:ada', memberId: 'ada' });
+    assert.ok(onboarding.count >= 3);
+    assert.ok(onboarding.standards.every((s) => s.trust_level === 'verified'));
+  });
+});
+
+test('AgentHubStore enforces secret scanning, optimistic locking, verification, and endorsements', () => {
+  withTempDataDir(() => {
+    assert.throws(
+      () =>
+        publishHubStandard(
+          {
+            title: 'Bad Secret Example',
+            category: 'security',
+            severity: 'must',
+            summary: 'This contains a live token and must be rejected.',
+            content_markdown: 'Authorization: Bearer ph_mcp_abcdef1234567890abcdef1234',
+          },
+          { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+        ),
+      /secret scanner/i
+    );
+
+    const pub = publishHubStandard(
+      {
+        title: 'Pin Outbound Plugin HTTP Calls to Public HTTPS Hosts',
+        category: 'security',
+        tags: ['plugins', 'ssrf'],
+        severity: 'must',
+        summary: 'Always route plugin HTTP requests through ProxySecurityGuard.',
+        content_markdown: 'Use ProxySecurityGuard with CURLOPT_RESOLVE to block loopback and private metadata IPs.',
+        author_project: 'payments-api',
+      },
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+    assert.equal(pub.mode, 'created');
+    assert.equal(pub.standard?.trust_level, 'community');
+    assert.ok(pub.standard?.untrusted_notice);
+
+    const slug = pub.standard!.slug;
+
+    assert.throws(
+      () =>
+        publishHubStandard(
+          {
+            slug,
+            title: 'Pin Outbound Plugin HTTP Calls to Public HTTPS Hosts',
+            summary: 'Stale version update should conflict cleanly.',
+            content_markdown: 'Updated body with stale expected_version.',
+            expected_version: 5,
+          },
+          { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+        ),
+      /Version conflict/
+    );
+
+    const rev2 = publishHubStandard(
+      {
+        slug,
+        title: 'Pin Outbound Plugin HTTP Calls to Public HTTPS Hosts',
+        category: 'security',
+        tags: ['plugins', 'ssrf'],
+        severity: 'must',
+        summary: 'Always route plugin HTTP requests through ProxySecurityGuard with IP pinning.',
+        content_markdown: 'Use ProxySecurityGuard with CURLOPT_RESOLVE and enforce strict allowlists in config.php.',
+        expected_version: 1,
+        change_note: 'Added allowlist note',
+      },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+    assert.equal(rev2.standard?.version, 2);
+    assert.equal(rev2.revisions?.length, 2);
+
+    const reviewed = reviewHubStandard(
+      { slug, trust_level: 'verified', moderation_notes: 'Approved platform standard.' },
+      { tier: 'root_admin', actor: 'root_admin' }
+    );
+    assert.equal(reviewed.standard.trust_level, 'verified');
+    assert.equal(reviewed.standard.untrusted_notice, null);
+
+    const endorsed = endorseHubStandard(
+      { slug, kind: 'adopted', project_name: 'billing-worker' },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+    assert.equal(endorsed.adopted_count, 1);
+
+    const fetched = getHubStandard(slug);
+    assert.equal(fetched.standard.adopted_count, 1);
+  });
+});
+
+test('AgentHubStore supports feature requests, voting, commenting, triage, and storage binding', () => {
+  withTempDataDir(() => {
+    const created = createHubFeature(
+      {
+        title: 'Add JSON Schema diff preview to domain forms sync',
+        problem_statement: 'Agents syncing forms.json across staging and production want a structural diff before overwriting.',
+        proposed_solution: 'Extend papihost_forms_sync with dry_run diff output.',
+        target_area: 'mcp_tools',
+        priority: 'medium',
+        use_case_project: 'marketing-sites',
+      },
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+    const featId = created.feature_request.id;
+    assert.equal(created.feature_request.votes_count, 1);
+
+    const voted = voteHubFeature(
+      { id: featId, project_name: 'docs-hub', use_case_note: 'Prevents accidental form field drops.' },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+    assert.equal(voted.votes_count, 2);
+
+    const cmt = commentOnHubFeature(
+      { id: featId, body_markdown: 'Suggest returning added/removed field IDs in structuredContent.' },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+    assert.ok(cmt.comment.id.startsWith('cmt_'));
+
+    const triaged = triageHubFeature(
+      {
+        id: featId,
+        status: 'in_progress',
+        priority: 'high',
+        admin_response: 'In progress for v1.5.0.',
+      },
+      { tier: 'root_admin', actor: 'root_admin' }
+    );
+    assert.equal(triaged.feature_request.status, 'in_progress');
+    assert.equal(triaged.feature_request.priority, 'high');
+
+    const listed = searchHubFeatures({ query: 'domain forms sync' });
+    assert.equal(listed.count, 1);
+
+    const switched = configureHubStorage(
+      {
+        driver: 'mariadb',
+        mariadb_alias: 'central_hub',
+        table_prefix: 'agent_hub_',
+        migrate_from_sqlite: true,
+      },
+      'root_admin'
+    );
+    assert.equal(switched.driver, 'mariadb');
+    assert.equal(switched.mariadb_alias, 'central_hub');
+    assert.equal(switched.table_prefix, 'agent_hub_');
+
+    const stdSearch = searchHubStandards({ query: 'SQLite' });
+    assert.equal(stdSearch.driver, 'mariadb');
+    assert.ok(stdSearch.count >= 1);
+  });
+});

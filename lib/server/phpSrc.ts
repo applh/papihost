@@ -415,6 +415,17 @@ return [
             'codeberg.org',
         ],
     ],
+    'hub' => [
+        'enabled' => true,
+        'storage_driver' => 'sqlite',
+        'sqlite_path' => $baseDir . '/storage/data/hub.sqlite',
+        'mariadb_alias' => null,
+        'table_prefix' => 'hub_',
+        'require_approval' => false,
+        'allow_collaborative_edits' => true,
+        'max_standard_bytes' => 48 * 1024,
+        'max_feature_bytes' => 16 * 1024,
+    ],
 ];
 `;
 }

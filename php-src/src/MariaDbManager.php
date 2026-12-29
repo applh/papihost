@@ -920,6 +920,34 @@ final class MariaDbManager
     }
 
     /**
+     * Internal core-subsystem helper (used by root_admin-configured modules such as AgentHubManager).
+     * Verifies the registered alias exists and has allow_writes enabled without requiring a member grant.
+     *
+     * @return array{pdo: PDO, alias: string, database: string, label: string}
+     */
+    public function openInternalPdoForSystem(string $alias): array
+    {
+        $clean = strtolower(trim($alias));
+        $found = $this->findDatabaseRecord($clean);
+        if ($found === null) {
+            throw new \RuntimeException(sprintf("MariaDB database '%s' is not registered.", $alias));
+        }
+        if (empty($found['record']['allow_writes'])) {
+            throw new \RuntimeException(sprintf(
+                "MariaDB database '%s' has allow_writes disabled. Enable allow_writes on this alias before binding Agent Hub storage.",
+                $clean
+            ));
+        }
+
+        return [
+            'pdo' => $this->openPdoByAlias($clean),
+            'alias' => $clean,
+            'database' => (string) ($found['record']['db_name'] ?? $found['record']['database'] ?? ''),
+            'label' => (string) ($found['record']['label'] ?? $clean),
+        ];
+    }
+
+    /**
      * @return array{source: string, record: array<string, mixed>}|null
      */
     private function findDatabaseRecord(string $alias): ?array

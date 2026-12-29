@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  BookMarked,
   BookOpen,
   ClipboardList,
   Code2,
@@ -26,6 +27,7 @@ import DomainFormsPanel from '@/components/forms/DomainFormsPanel';
 import PublishedMediaPlayer from '@/components/media/PublishedMediaPlayer';
 import PluginsPanel from '@/components/plugins/PluginsPanel';
 import ScalingDocsView from '@/components/scaling/ScalingDocsView';
+import AgentHubPanel from './AgentHubPanel';
 import AuthGate from './AuthGate';
 import DatabaseLogsPanel from './DatabaseLogsPanel';
 import DomainsPanel from './DomainsPanel';
@@ -61,6 +63,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentTyp
   { id: 'workspaces', label: 'Workspaces', icon: FolderArchive },
   { id: 'media-player', label: 'Media Player', icon: Film },
   { id: 'php-src', label: 'PHP Agent (php-src)', icon: Code2 },
+  { id: 'agent-hub', label: 'Agent Hub', icon: BookMarked },
   { id: 'mcp', label: 'MCP & AI Agents', icon: Plug },
   { id: 'mcp-docs', label: 'MCP Docs', icon: BookOpen },
   { id: 'scaling-docs', label: 'Scale & Plugins', icon: Layers },
@@ -79,6 +82,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   workspaces: 'Virtual Workspaces',
   'media-player': 'Multimedia Player',
   'php-src': 'PHP Agent (php-src)',
+  'agent-hub': 'Agent Hub (Standards & Roadmap)',
   mcp: 'MCP & AI Agents',
   'mcp-docs': 'PHP MCP Documentation',
   'scaling-docs': 'Scaling Use Cases & Missing Plugins',
@@ -583,6 +587,10 @@ export default function PapiHostApp() {
                 files={phpSrcFiles}
                 totalBytes={phpSrcTotalBytes}
               />
+            )}
+
+            {activeSection === 'agent-hub' && (
+              <AgentHubPanel token={sessionToken} activeHost={activeHost} />
             )}
 
             {activeSection === 'mcp' && (

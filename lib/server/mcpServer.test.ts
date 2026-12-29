@@ -101,9 +101,9 @@ const MARIADB_WORKSPACE_TOOLS = [
   'papihost_workspace_mariadb_batch',
 ] as const;
 
-test('admin scope lists all 119 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, and 24 v1.4 tools), 7 prompts, and plugin/host/mcp resources', async () => {
-  assert.equal(MCP_TOOLS.length, 119);
-  assert.equal(MCP_PROMPTS.length, 7);
+test('admin scope lists all 133 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, and 14 Agent Hub tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
+  assert.equal(MCP_TOOLS.length, 133);
+  assert.equal(MCP_PROMPTS.length, 10);
 
   const toolsRes = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 1, method: 'tools/list' },
@@ -118,7 +118,7 @@ test('admin scope lists all 119 MCP tools (including 25 domain/form, 21 plugin, 
       outputSchema?: { type: string };
     }>;
   }).tools;
-  assert.equal(tools.length, 119);
+  assert.equal(tools.length, 133);
   assert.ok(tools.every((t) => Boolean(t.annotations) && t.outputSchema?.type === 'object'));
 
   const toolNames = new Set(tools.map((t) => t.name));
@@ -218,9 +218,10 @@ test('admin scope lists all 119 MCP tools (including 25 domain/form, 21 plugin, 
   );
   assert.ok(promptsRes && !promptsRes.error);
   const prompts = (promptsRes.result as { prompts: Array<{ name: string }> }).prompts;
-  assert.equal(prompts.length, 7);
+  assert.equal(prompts.length, 10);
   assert.ok(prompts.some((p) => p.name === 'upgrade-project-from-zip'));
   assert.ok(prompts.some((p) => p.name === 'manage-plugin-lifecycle'));
+  assert.ok(prompts.some((p) => p.name === 'onboard-project-agent'));
 
   const resourcesRes = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 3, method: 'resources/list' },
@@ -248,16 +249,18 @@ test('admin scope lists all 119 MCP tools (including 25 domain/form, 21 plugin, 
   assert.ok(exParsed.examples.some((e) => e.slug === 'client-portal-site'));
 });
 
-test('member scope restricts tools, resources, and prompts strictly to member workspace (blocks admin domain/form/plugin/MariaDB tools)', async () => {
+test('member scope restricts tools, resources, and prompts strictly to member workspace & shared Agent Hub (blocks admin domain/form/plugin/MariaDB/hub-admin tools)', async () => {
   const noEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_NO_EMAIL).map((t) => t.name);
-  assert.equal(noEmailTools.length, 36);
+  assert.equal(noEmailTools.length, 46);
   assert.ok(
     noEmailTools.every(
       (name) =>
         name === 'papihost_get_member' ||
         name === 'papihost_whoami' ||
         name === 'papihost_server_status' ||
-        name.startsWith('papihost_workspace_')
+        name.startsWith('papihost_workspace_') ||
+        name.startsWith('papihost_kb_') ||
+        name.startsWith('papihost_features_')
     )
   );
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_list'));
@@ -265,13 +268,19 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_batch'));
   assert.ok(noEmailTools.includes('papihost_workspace_kv_incr'));
   assert.ok(noEmailTools.includes('papihost_workspace_schedule_create'));
+  assert.ok(noEmailTools.includes('papihost_kb_search'));
+  assert.ok(noEmailTools.includes('papihost_features_request'));
+  assert.equal(noEmailTools.includes('papihost_kb_review'), false);
+  assert.equal(noEmailTools.includes('papihost_features_triage'), false);
+  assert.equal(noEmailTools.includes('papihost_hub_storage_status'), false);
+  assert.equal(noEmailTools.includes('papihost_hub_storage_configure'), false);
   assert.equal(noEmailTools.includes('papihost_send_email'), false);
   assert.equal(noEmailTools.includes('papihost_email_status'), false);
   assert.equal(noEmailTools.includes('papihost_list_hosts'), false);
   assert.equal(noEmailTools.includes('papihost_create_member'), false);
 
   const withEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_WITH_EMAIL).map((t) => t.name);
-  assert.equal(withEmailTools.length, 38);
+  assert.equal(withEmailTools.length, 48);
   assert.ok(withEmailTools.includes('papihost_send_email'));
   assert.ok(withEmailTools.includes('papihost_email_status'));
 
@@ -301,7 +310,14 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   const memberResourceUris = (
     resourcesList.result as { resources: Array<{ uri: string }> }
   ).resources.map((r) => r.uri);
-  assert.deepEqual(memberResourceUris, ['mcp://health', 'mcp://quotas', 'mcp://sqlite/databases']);
+  assert.deepEqual(memberResourceUris, [
+    'mcp://health',
+    'papihost://standards/onboarding',
+    'papihost://standards',
+    'papihost://feature-requests',
+    'mcp://quotas',
+    'mcp://sqlite/databases',
+  ]);
 
   const resourceRead = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 11, method: 'resources/read', params: { uri: 'papihost://hosts' } },
@@ -320,7 +336,12 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   const prompts = (promptsList.result as { prompts: Array<{ name: string }> }).prompts;
   assert.deepEqual(
     prompts.map((p) => p.name),
-    ['inspect-member-workspace']
+    [
+      'inspect-member-workspace',
+      'onboard-project-agent',
+      'publish-best-practice',
+      'propose-platform-feature',
+    ]
   );
 
   const deniedPrompt = await handleMcpJsonRpc(
@@ -1345,7 +1366,7 @@ test('MCP v1.4.0 supports whoami, server_status, camelCase aliases, scoped polic
   ).resourceTemplates;
   assert.deepEqual(
     templates.map((t) => t.uriTemplate),
-    ['mcp://sqlite/{db}/schema', 'mcp://vfs/{path}']
+    ['mcp://sqlite/{db}/schema', 'mcp://vfs/{path}', 'papihost://standards/{slug}']
   );
 
   const healthResource = await handleMcpJsonRpc(
@@ -1363,6 +1384,57 @@ test('MCP v1.4.0 supports whoami, server_status, camelCase aliases, scoped polic
     healthResource.result as { contents: Array<{ text: string }> }
   ).contents[0].text;
   assert.equal((JSON.parse(healthText) as { version: string }).version, '1.4.0');
+});
+
+test('Agent Hub MCP tools, onboarding resource, and prompts enforce member/admin boundaries', async () => {
+  const onboardingRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'hub-onboard',
+      method: 'resources/read',
+      params: { uri: 'papihost://standards/onboarding' },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  assert.ok(onboardingRes && !onboardingRes.error);
+  const bundle = JSON.parse(
+    (onboardingRes.result as { contents: Array<{ text: string }> }).contents[0].text
+  ) as { count: number; standards: Array<{ trust_level: string }> };
+  assert.ok(bundle.count >= 1);
+  assert.ok(bundle.standards.every((s) => s.trust_level === 'verified'));
+
+  const blockedAdminHub = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'hub-deny-storage',
+      method: 'tools/call',
+      params: { name: 'papihost_hub_storage_configure', arguments: { driver: 'sqlite' } },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  const blockedResult = blockedAdminHub?.result as { isError: boolean };
+  assert.equal(blockedResult.isError, true);
+
+  const promptRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'hub-prompt',
+      method: 'prompts/get',
+      params: {
+        name: 'onboard-project-agent',
+        arguments: { project_name: 'billing-portal', stack: 'php8' },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  assert.ok(promptRes && !promptRes.error);
+  const msg = (
+    promptRes.result as { messages: Array<{ content: { text: string } }> }
+  ).messages[0].content.text;
+  assert.ok(msg.includes('papihost://standards/onboarding'));
 });
 
 

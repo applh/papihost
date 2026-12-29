@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace PapiHost\Core;
 
+use PapiHost\AgentHubManager;
 use PapiHost\Cache\CacheConfig;
 use PapiHost\Cache\CacheStore;
 use PapiHost\DatabaseManager;
@@ -52,6 +53,7 @@ final class ServiceContainer
     private ?PluginManager $plugins = null;
     private ?KvStoreManager $kv = null;
     private ?ScheduleManager $schedules = null;
+    private ?AgentHubManager $hub = null;
 
     /**
      * @param array<string, mixed> $config
@@ -172,5 +174,10 @@ final class ServiceContainer
     public function schedules(): ScheduleManager
     {
         return $this->schedules ??= new ScheduleManager($this->security, $this->config);
+    }
+
+    public function hub(): AgentHubManager
+    {
+        return $this->hub ??= new AgentHubManager($this->security, $this->config, $this->mariadb());
     }
 }

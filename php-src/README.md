@@ -14,6 +14,7 @@ php-src/
 │   ├── config.example.php     # Configuration template
 │   └── config.php             # Live secrets & credentials (generated or copied on server)
 ├── src/                       # Core PSR-4 classes (outside public/)
+│   ├── AgentHubManager.php    # Shared multi-agent standards KB & feature requests (SQLite + MariaDB)
 │   ├── Application.php        # Signed REST API kernel & shared action router (/api, /api/<action>)
 │   ├── ContactMailer.php      # CSRF-protected contact form validator & mailer
 │   ├── DatabaseManager.php    # Parameterized PDO inspector & query runner
@@ -34,7 +35,7 @@ php-src/
 │   └── cron.php               # Scheduled CLI crontab runner
 ├── storage/                   # Confidential runtime state (outside public/)
 │   ├── .htaccess              # Defense-in-depth HTTP deny
-│   ├── data/                  # Nonces, rate limits, audit log, mail logs, members.sqlite, plugins.sqlite & mariadb.sqlite
+│   ├── data/                  # Nonces, rate limits, audit log, mail logs, members.sqlite, plugins.sqlite, mariadb.sqlite & hub.sqlite
 │   ├── backups/               # Pre-write and pre-deploy rollback snapshots
 │   ├── plugins/               # Versioned ZIP plugin installations & private staging (outside public/)
 │   └── workspaces/            # Per-member isolated SQLite databases & workspace.zip VFS
@@ -116,6 +117,16 @@ PapiHost includes an encrypted multi-database MariaDB registry (`storage/data/ma
 
 - **PHP Test Suite**: Run `php php-src/tests/mariadb_test.php` on PHP 8.1+ (`pdo_sqlite` + `openssl`).
 - **Full Documentation**: See [`../docs/mariadb/README.md`](../docs/mariadb/README.md) for provider setup (IONOS, cPanel, OVH, Hostinger, o2switch, Plesk), SQLite vs MariaDB guidance, security best practices, and 8 project blueprints.
+
+## Shared Multi-Agent Hub (`src/AgentHubManager.php`)
+
+PapiHost includes a central multi-agent knowledge base and feature-request roadmap directly on `/mcp` so AI agents working across different projects can share proven engineering standards and request new central MCP server features:
+
+- **Dual Storage Backend**: Defaults to zero-config SQLite (`storage/data/hub.sqlite`, NFS-safe `DELETE` journal mode + FTS5) and supports optional `root_admin` binding to any registered MariaDB alias (`MariaDbManager`, InnoDB + `FULLTEXT`, configurable `table_prefix`, idempotent SQLite-to-MariaDB migration) without ever exposing raw hub SQL to member agents.
+- **Native MCP Surface**: Exposes 14 `papihost_kb_*` / `papihost_features_*` / `papihost_hub_storage_*` tools, 4 shared resources/templates (`papihost://standards/onboarding`, `papihost://standards`, `papihost://standards/{slug}`, `papihost://feature-requests`), and 3 workflow prompts (`onboard-project-agent`, `publish-best-practice`, `propose-platform-feature`).
+- **Built-In Guardrails**: Server-side secret scanner, verified-only onboarding bundle, optimistic version locking with revision history, and server-derived actor attribution.
+- **PHP Test Suite**: Run `php php-src/tests/agent_hub_test.php` on PHP 8.1+ (`pdo_sqlite`).
+- **Full Documentation**: See [`../docs/agent-hub/README.md`](../docs/agent-hub/README.md) and [`../docs/agent-hub/IMPLEMENTATION_PLAN.md`](../docs/agent-hub/IMPLEMENTATION_PLAN.md).
 
 ## Cache Subsystem Documentation (IONOS Shared Hosting)
 

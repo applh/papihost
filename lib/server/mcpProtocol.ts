@@ -53,6 +53,7 @@ const ALLOWED_CAPABILITIES = new Set([
   'cron',
   'tokens',
   'hosts',
+  'hub',
 ]);
 
 const META_TOOLS = new Set(['papihost_whoami', 'papihost_server_status']);
@@ -91,6 +92,7 @@ const READ_ONLY_TOOL_SUFFIXES = [
   '_tail_logs',
   '_test_proxy',
   '_check_updates',
+  '_tags',
 ];
 
 const DESTRUCTIVE_TOOL_KEYWORDS = [
@@ -142,6 +144,25 @@ const CAMEL_AND_SHORTHAND_ALIASES: Record<string, string> = {
   purgeData: 'purge_data',
   quotaMb: 'quota_mb',
   roleExpiresAt: 'role_expires_at',
+  contentMarkdown: 'content_markdown',
+  examplesMarkdown: 'examples_markdown',
+  antiPatternsMarkdown: 'anti_patterns_markdown',
+  expectedVersion: 'expected_version',
+  trustLevel: 'trust_level',
+  includeCommunity: 'include_community',
+  problemStatement: 'problem_statement',
+  proposedSolution: 'proposed_solution',
+  targetArea: 'target_area',
+  useCaseProject: 'use_case_project',
+  useCaseNote: 'use_case_note',
+  projectName: 'project_name',
+  bodyMarkdown: 'body_markdown',
+  featureId: 'feature_id',
+  adminResponse: 'admin_response',
+  shippedInVersion: 'shipped_in_version',
+  mariadbAlias: 'mariadb_alias',
+  tablePrefix: 'table_prefix',
+  migrateFromSqlite: 'migrate_from_sqlite',
 };
 
 function normalizeStringList(
@@ -246,6 +267,7 @@ function inferToolCapability(toolName: string): string | null {
   if (toolName.includes('_deploy') || toolName.includes('_upgrade') || toolName.includes('_release')) return 'deploy';
   if (toolName.includes('_backup') || toolName.includes('_rollback')) return 'backups';
   if (toolName.includes('_cron')) return 'cron';
+  if (toolName.includes('_kb_') || toolName.includes('_features_') || toolName.includes('_hub_')) return 'hub';
   if (toolName.includes('_file') || toolName.includes('_mkdir') || toolName.includes('_logs')) return 'files';
   if (toolName.includes('_host') || toolName.includes('_php_src')) return 'hosts';
   return null;

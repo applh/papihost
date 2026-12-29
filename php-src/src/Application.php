@@ -848,6 +848,74 @@ final class Application
                 $services->security()->isReadOnly()
             ),
 
+            // --- Agent Hub: Shared Best Practices & Feature Requests (SQLite default + optional MariaDB binding) ---
+            'hub.storage.status' => $services->hub()->getStorageStatus(),
+
+            'hub.storage.configure' => $services->hub()->configureStorage(
+                $body,
+                (string) (is_array($body['_actor_context'] ?? null) ? ($body['_actor_context']['actor'] ?? 'root_admin') : ($body['actor'] ?? 'root_admin'))
+            ),
+
+            'hub.kb.onboarding' => $services->hub()->getOnboardingBundle(
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
+            'hub.kb.search' => $services->hub()->searchStandards(
+                $body,
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
+            'hub.kb.get' => $services->hub()->getStandard(
+                (string) ($body['slug'] ?? $body['id'] ?? $_GET['slug'] ?? ''),
+                array_key_exists('include_revisions', $body) ? (bool) $body['include_revisions'] : true,
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
+            'hub.kb.publish' => $services->hub()->publishStandard(
+                $body,
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
+            'hub.kb.endorse' => $services->hub()->endorseStandard(
+                $body,
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
+            'hub.kb.tags' => $services->hub()->listStandardTags(
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
+            'hub.kb.review' => $services->hub()->reviewStandard(
+                $body,
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
+            'hub.features.search' => $services->hub()->searchFeatureRequests($body),
+
+            'hub.features.get' => $services->hub()->getFeatureRequest(
+                (string) ($body['id'] ?? $body['feature_id'] ?? $body['slug'] ?? $_GET['id'] ?? '')
+            ),
+
+            'hub.features.request' => $services->hub()->createFeatureRequest(
+                $body,
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
+            'hub.features.vote' => $services->hub()->voteFeatureRequest(
+                $body,
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
+            'hub.features.comment' => $services->hub()->commentOnFeatureRequest(
+                $body,
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
+            'hub.features.triage' => $services->hub()->triageFeatureRequest(
+                $body,
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
             default => throw new \InvalidArgumentException('Unknown API action: ' . $action),
         };
     }

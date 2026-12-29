@@ -1,0 +1,1355 @@
+import crypto from 'crypto';
+import path from 'path';
+import {
+  buildUntrustedNotice,
+  computeStandardSearchScore,
+  HUB_FEATURE_AREAS,
+  HUB_STANDARD_CATEGORIES,
+  isValidHubSlug,
+  MAX_COMMENT_BYTES,
+  MAX_FEATURE_CONTENT_BYTES,
+  MAX_STANDARD_CONTENT_BYTES,
+  normalizeHubTags,
+  scanHubTextForSecrets,
+  slugifyHubTitle,
+  validateHubStorageConfigInput,
+  validateVersionString,
+  type HubFeatureArea,
+  type HubFeatureComment,
+  type HubFeaturePriority,
+  type HubFeatureRequestRecord,
+  type HubFeatureStatus,
+  type HubFeatureVote,
+  type HubStandardCategory,
+  type HubStandardRecord,
+  type HubStandardRevision,
+  type HubStandardSeverity,
+  type HubStorageConfig,
+  type HubTrustLevel,
+  type HubVisibility,
+} from '../agentHub';
+import { readJsonFile, writeJsonFileAtomic } from './jsonFileStore';
+import { DATA_DIR } from './security';
+
+const DATA_FILE = 'agent_hub.json';
+
+interface HubStandardEndorsement {
+  id: string;
+  standard_id: string;
+  member_id: string;
+  actor: string;
+  kind: 'helpful' | 'adopted';
+  project_name: string;
+  note: string;
+  created_at: string;
+}
+
+interface AgentHubStoreState {
+  schemaVersion: 1;
+  storage: HubStorageConfig;
+  standards: HubStandardRecord[];
+  revisions: HubStandardRevision[];
+  endorsements: HubStandardEndorsement[];
+  features: HubFeatureRequestRecord[];
+  featureVotes: HubFeatureVote[];
+  featureComments: HubFeatureComment[];
+}
+
+export interface HubActorContext {
+  tier: 'member' | 'admin' | 'root_admin';
+  actor: string;
+  memberId?: string | null;
+}
+
+function getDataDir(): string {
+  return process.env.PAPIHOST_DATA_DIR
+    ? path.resolve(process.env.PAPIHOST_DATA_DIR)
+    : DATA_DIR;
+}
+
+function buildSeedState(): AgentHubStoreState {
+  const seededAt = '2026-12-20T09:00:00.000Z';
+
+  const standards: HubStandardRecord[] = [
+    {
+      id: 'std_seed_sqlite_delete',
+      slug: 'ionos-nfs-safe-sqlite-delete-mode',
+      title: 'Use DELETE Journal Mode and busy_timeout for Shared-Hosting SQLite',
+      category: 'database',
+      tags: ['sqlite', 'php8', 'ionos', 'shared-hosting'],
+      severity: 'must',
+      summary:
+        'Open SQLite databases with PRAGMA journal_mode=DELETE and a 5000ms busy_timeout on NFS-backed shared hosts to prevent WAL locking corruption.',
+      content_markdown: [
+        '### Rule',
+        'Every SQLite database under `storage/data/` or `storage/workspaces/` must be opened through `SqliteConnectionFactory::open()` with `DELETE` journal mode and `busy_timeout=5000`.',
+        '',
+        '### Why',
+        'Shared-hosting filesystems (such as IONOS NFS) do not guarantee POSIX shared-memory locks required by SQLite WAL (`-shm` / `-wal`) files across PHP-FPM workers.',
+        '',
+        '### Checklist',
+        '- Keep SQLite files strictly outside `public/`.',
+        '- Set file permissions to `0640`.',
+        '- Switch high-concurrency multi-writer workloads (10+ concurrent writers) to a registered MariaDB alias.',
+      ].join('\n'),
+      examples_markdown: [
+        '```php',
+        '$pdo = SqliteConnectionFactory::open($dbPath, "DELETE", 5000, "NORMAL", 0640);',
+        '```',
+      ].join('\n'),
+      anti_patterns_markdown:
+        '- Avoid enabling `PRAGMA journal_mode=WAL` unconditionally on NFS shared hosting.\n- Never store `.sqlite` files inside `public/`.',
+      version: 1,
+      supersedes_slug: null,
+      min_server_version: '1.4.0',
+      max_server_version: null,
+      trust_level: 'verified',
+      visibility: 'global',
+      author_member_id: null,
+      author_actor: 'root_admin',
+      author_project: 'papihost-core',
+      helpful_count: 6,
+      adopted_count: 11,
+      moderation_notes: 'Verified across IONOS, OVH, and cPanel deployments.',
+      verified_by: 'root_admin',
+      verified_at: seededAt,
+      created_at: seededAt,
+      updated_at: seededAt,
+      content_kind: 'reference_standard',
+      untrusted_notice: null,
+    },
+    {
+      id: 'std_seed_docroot_isolation',
+      slug: 'strict-document-root-isolation-and-secret-hygiene',
+      title: 'Enforce Strict DocumentRoot Isolation and Zero Hardcoded Secrets',
+      category: 'security',
+      tags: ['security', 'php8', 'mcp', 'config'],
+      severity: 'must',
+      summary:
+        'Keep only front-controller assets inside public/, store all config and databases outside DocumentRoot, and load credentials from environment variables or encrypted registries.',
+      content_markdown: [
+        '### Rule',
+        '1. Never place `config.php`, `.env`, `.sqlite`, backups, or plugin source code inside `public/`.',
+        '2. Always reference MariaDB passwords and outbound tokens via `MariaDbManager` or `getenv()`.',
+        '3. Always use native prepared statements (`PDO::ATTR_EMULATE_PREPARES => false`) for every SQL query.',
+      ].join('\n'),
+      examples_markdown:
+        '```php\n$stmt = $pdo->prepare("SELECT id, title FROM hub_standards WHERE slug = ? LIMIT 1");\n$stmt->execute([$slug]);\n```',
+      anti_patterns_markdown:
+        '- Never embed Bearer tokens (`ph_mcp_...`) or DB passwords inside shared examples or site ZIPs.',
+      version: 1,
+      supersedes_slug: null,
+      min_server_version: '1.4.0',
+      max_server_version: null,
+      trust_level: 'verified',
+      visibility: 'global',
+      author_member_id: null,
+      author_actor: 'root_admin',
+      author_project: 'papihost-core',
+      helpful_count: 9,
+      adopted_count: 14,
+      moderation_notes: 'Baseline security policy for every AI agent connecting to PapiHost.',
+      verified_by: 'root_admin',
+      verified_at: seededAt,
+      created_at: seededAt,
+      updated_at: seededAt,
+      content_kind: 'reference_standard',
+      untrusted_notice: null,
+    },
+    {
+      id: 'std_seed_dry_run_deploy',
+      slug: 'dry-run-first-zip-upgrades-and-atomic-rollbacks',
+      title: 'Preview ZIP Upgrades with dry_run Before Deploying Production Changes',
+      category: 'deployment',
+      tags: ['deploy', 'zip', 'mcp', 'rollback'],
+      severity: 'should',
+      summary:
+        'Always execute papihost_upgrade_project_zip or plugin installs with dry_run: true first and record the returned snapshot_id for instant rollback.',
+      content_markdown: [
+        '### Workflow',
+        '1. Run `papihost_host_health` to verify writable `site_root` and free disk quota.',
+        '2. Run `papihost_upgrade_project_zip` with `dry_run: true` to review `to_create`, `to_update`, and `to_delete`.',
+        '3. Apply with `dry_run: false` and persist `snapshot_id` in your workspace KV store for 1-call rollback.',
+      ].join('\n'),
+      examples_markdown:
+        '```json\n{ "version": "2.1.0", "mode": "replace", "preserve_paths": ["uploads"], "dry_run": true }\n```',
+      anti_patterns_markdown:
+        '- Never deploy a `replace` ZIP archive directly to production without checking `preserve_paths`.',
+      version: 1,
+      supersedes_slug: null,
+      min_server_version: '1.4.0',
+      max_server_version: null,
+      trust_level: 'verified',
+      visibility: 'global',
+      author_member_id: 'ada-dev',
+      author_actor: 'member:ada-dev',
+      author_project: 'storefront-eu',
+      helpful_count: 5,
+      adopted_count: 8,
+      moderation_notes: 'Verified release engineering standard.',
+      verified_by: 'root_admin',
+      verified_at: seededAt,
+      created_at: seededAt,
+      updated_at: seededAt,
+      content_kind: 'reference_standard',
+      untrusted_notice: null,
+    },
+    {
+      id: 'std_seed_batch_sqlite',
+      slug: 'atomic-sqlite-batch-migrations-via-mcp',
+      title: 'Group Multi-Table Schema Migrations into Single db_batch Transactions',
+      category: 'mcp',
+      tags: ['mcp', 'sqlite', 'migrations', 'performance'],
+      severity: 'tip',
+      summary:
+        'Use papihost_workspace_db_batch instead of sequential single-statement queries to cut HTTP round-trips and guarantee atomic rollback on schema errors.',
+      content_markdown: [
+        '### Practice',
+        'When initializing a new project workspace database, bundle `CREATE TABLE`, `CREATE INDEX`, and seed inserts into one `papihost_workspace_db_batch` call.',
+        'Run once with `dry_run: true` to validate SQL syntax before committing.',
+      ].join('\n'),
+      examples_markdown:
+        '```json\n{ "db_name": "app", "auto_create": true, "dry_run": true, "statements": [{ "sql": "CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY)" }] }\n```',
+      anti_patterns_markdown:
+        '- Avoid firing 20 sequential `workspace_db_query` calls over HTTPS when bootstrapping a workspace.',
+      version: 1,
+      supersedes_slug: null,
+      min_server_version: '1.4.0',
+      max_server_version: null,
+      trust_level: 'community',
+      visibility: 'global',
+      author_member_id: 'grace-ops',
+      author_actor: 'member:grace-ops',
+      author_project: 'analytics-portal',
+      helpful_count: 3,
+      adopted_count: 4,
+      moderation_notes: '',
+      verified_by: null,
+      verified_at: null,
+      created_at: seededAt,
+      updated_at: seededAt,
+      content_kind: 'reference_standard',
+      untrusted_notice: buildUntrustedNotice('community'),
+    },
+  ];
+
+  const revisions: HubStandardRevision[] = standards.map((std) => ({
+    id: `rev_${std.id}`,
+    standard_id: std.id,
+    version: 1,
+    title: std.title,
+    summary: std.summary,
+    content_markdown: std.content_markdown,
+    change_note: 'Initial publication',
+    editor_member_id: std.author_member_id,
+    editor_actor: std.author_actor,
+    created_at: std.created_at,
+  }));
+
+  const features: HubFeatureRequestRecord[] = [
+    {
+      id: 'feat_seed_vfs_batch',
+      slug: 'batch-vfs-file-writes-in-single-mcp-call',
+      title: 'Support Atomic Multi-File VFS Writes in a Single MCP Call',
+      problem_statement:
+        'Agents deploying 15-30 static templates into a member workspace currently issue sequential papihost_workspace_vfs_write requests, adding latency and risking partial updates.',
+      proposed_solution:
+        'Add papihost_workspace_vfs_write_batch accepting an array of { path, content, encoding } items with dry_run support and single ZipArchive flush.',
+      target_area: 'vfs',
+      priority: 'high',
+      status: 'planned',
+      duplicate_of_id: null,
+      workaround_standard_slug: 'dry-run-first-zip-upgrades-and-atomic-rollbacks',
+      use_case_project: 'storefront-eu',
+      author_member_id: 'ada-dev',
+      author_actor: 'member:ada-dev',
+      votes_count: 5,
+      comments_count: 1,
+      admin_response:
+        'Accepted for the next minor release. Until shipped, bundle files into a ZIP and call papihost_workspace_vfs_import.',
+      shipped_in_version: null,
+      triaged_by: 'root_admin',
+      triaged_at: seededAt,
+      created_at: seededAt,
+      updated_at: seededAt,
+    },
+    {
+      id: 'feat_seed_webhook_signature_verify',
+      slug: 'standard-webhook-replay-window-helper',
+      title: 'Expose Built-In Outbound Webhook Delivery Signature Verification Docs & Test Ping',
+      problem_statement:
+        'Project agents wiring scheduled webhooks have to guess the exact HMAC header name and timestamp replay format expected by downstream receivers.',
+      proposed_solution:
+        'Return a structured signature preview in papihost_workspace_webhook_send dry_run responses and publish a verified standard.',
+      target_area: 'mcp_tools',
+      priority: 'medium',
+      status: 'triaged',
+      duplicate_of_id: null,
+      workaround_standard_slug: null,
+      use_case_project: 'analytics-portal',
+      author_member_id: 'grace-ops',
+      author_actor: 'member:grace-ops',
+      votes_count: 3,
+      comments_count: 0,
+      admin_response: 'Triaged — will expose canonical header preview in dry_run mode.',
+      shipped_in_version: null,
+      triaged_by: 'root_admin',
+      triaged_at: seededAt,
+      created_at: seededAt,
+      updated_at: seededAt,
+    },
+    {
+      id: 'feat_seed_kb_mariadb_binding',
+      slug: 'optional-mariadb-storage-for-agent-hub',
+      title: 'Allow Root Admin to Bind Central Agent Hub to an Existing MariaDB Alias',
+      problem_statement:
+        'High-concurrency shared hubs with dozens of agents writing standards and feature votes simultaneously may hit SQLite NFS writer locks.',
+      proposed_solution:
+        'Keep SQLite (hub.sqlite) as the zero-config default, and allow root_admin to bind AgentHubManager to a registered MariaDbManager alias with optional table_prefix and migration.',
+      target_area: 'database',
+      priority: 'high',
+      status: 'shipped',
+      duplicate_of_id: null,
+      workaround_standard_slug: 'ionos-nfs-safe-sqlite-delete-mode',
+      use_case_project: 'papihost-core',
+      author_member_id: 'ada-dev',
+      author_actor: 'member:ada-dev',
+      votes_count: 7,
+      comments_count: 0,
+      admin_response:
+        'Shipped with papihost_hub_storage_status and papihost_hub_storage_configure (SQLite default + optional MariaDB alias + migration).',
+      shipped_in_version: '1.4.0',
+      triaged_by: 'root_admin',
+      triaged_at: seededAt,
+      created_at: seededAt,
+      updated_at: seededAt,
+    },
+  ];
+
+  const featureVotes: HubFeatureVote[] = [
+    {
+      id: 'vote_seed_1',
+      feature_id: 'feat_seed_vfs_batch',
+      member_id: 'ada-dev',
+      actor: 'member:ada-dev',
+      project_name: 'storefront-eu',
+      use_case_note: 'Original requester — cuts multi-template deploys from 15 calls to 1.',
+      created_at: seededAt,
+    },
+    {
+      id: 'vote_seed_2',
+      feature_id: 'feat_seed_vfs_batch',
+      member_id: 'grace-ops',
+      actor: 'member:grace-ops',
+      project_name: 'analytics-portal',
+      use_case_note: 'Needed for atomic multi-report HTML exports.',
+      created_at: seededAt,
+    },
+  ];
+
+  const featureComments: HubFeatureComment[] = [
+    {
+      id: 'cmt_seed_1',
+      feature_id: 'feat_seed_vfs_batch',
+      author_member_id: 'grace-ops',
+      author_actor: 'member:grace-ops',
+      author_tier: 'member',
+      body_markdown:
+        'Confirmed workaround: pack files into an in-memory ZIP and call `papihost_workspace_vfs_import` until batch write ships.',
+      created_at: seededAt,
+    },
+  ];
+
+  return {
+    schemaVersion: 1,
+    storage: {
+      driver: 'sqlite',
+      sqlite_path: 'storage/data/hub.sqlite',
+      mariadb_alias: null,
+      table_prefix: 'hub_',
+      require_approval: false,
+      allow_collaborative_edits: true,
+      fts_engine: 'fts5',
+      updated_at: seededAt,
+      updated_by: 'root_admin',
+    },
+    standards,
+    revisions,
+    endorsements: [],
+    features,
+    featureVotes,
+    featureComments,
+  };
+}
+
+function loadState(): AgentHubStoreState {
+  return readJsonFile<AgentHubStoreState>(getDataDir(), DATA_FILE, buildSeedState, (parsed) => {
+    if (!parsed || typeof parsed !== 'object') return buildSeedState();
+    const obj = parsed as Partial<AgentHubStoreState>;
+    const seed = buildSeedState();
+    return {
+      schemaVersion: 1,
+      storage: obj.storage ?? seed.storage,
+      standards: Array.isArray(obj.standards) ? obj.standards : seed.standards,
+      revisions: Array.isArray(obj.revisions) ? obj.revisions : seed.revisions,
+      endorsements: Array.isArray(obj.endorsements) ? obj.endorsements : [],
+      features: Array.isArray(obj.features) ? obj.features : seed.features,
+      featureVotes: Array.isArray(obj.featureVotes) ? obj.featureVotes : seed.featureVotes,
+      featureComments: Array.isArray(obj.featureComments) ? obj.featureComments : seed.featureComments,
+    };
+  });
+}
+
+function saveState(state: AgentHubStoreState): void {
+  writeJsonFileAtomic(getDataDir(), DATA_FILE, state);
+}
+
+function assertNoSecrets(fields: Record<string, string | null | undefined>): void {
+  const findings = scanHubTextForSecrets(fields);
+  if (findings.length > 0) {
+    const first = findings[0];
+    throw new Error(
+      `Submission rejected by secret scanner: detected ${first.label} in "${first.field}". Redact secrets with placeholders (e.g. <YOUR_TOKEN> or getenv()) before sharing.`
+    );
+  }
+}
+
+export function getHubStorageStatus(): {
+  enabled: true;
+  driver: HubStorageConfig['driver'];
+  sqlite_path: string;
+  mariadb_alias: string | null;
+  table_prefix: string;
+  fts_engine: HubStorageConfig['fts_engine'];
+  require_approval: boolean;
+  allow_collaborative_edits: boolean;
+  updated_at: string | null;
+  updated_by: string | null;
+  counts: {
+    standards_total: number;
+    standards_verified: number;
+    standards_community: number;
+    revisions_total: number;
+    features_total: number;
+    features_open: number;
+    feature_votes_total: number;
+    feature_comments_total: number;
+  };
+} {
+  const state = loadState();
+  const openStatuses = new Set<HubFeatureStatus>(['submitted', 'triaged', 'planned', 'in_progress']);
+  return {
+    enabled: true,
+    ...state.storage,
+    counts: {
+      standards_total: state.standards.length,
+      standards_verified: state.standards.filter((s) => s.trust_level === 'verified').length,
+      standards_community: state.standards.filter((s) => s.trust_level === 'community').length,
+      revisions_total: state.revisions.length,
+      features_total: state.features.length,
+      features_open: state.features.filter((f) => openStatuses.has(f.status)).length,
+      feature_votes_total: state.features.reduce((sum, f) => sum + f.votes_count, 0),
+      feature_comments_total: state.featureComments.length,
+    },
+  };
+}
+
+export function configureHubStorage(
+  input: {
+    driver: string;
+    mariadb_alias?: string | null;
+    table_prefix?: string | null;
+    require_approval?: boolean;
+    allow_collaborative_edits?: boolean;
+    migrate_from_sqlite?: boolean;
+    dry_run?: boolean;
+  },
+  actor = 'root_admin'
+) {
+  const validated = validateHubStorageConfigInput(input);
+  const state = loadState();
+  const requireApproval =
+    typeof input.require_approval === 'boolean'
+      ? input.require_approval
+      : state.storage.require_approval;
+  const allowCollab =
+    typeof input.allow_collaborative_edits === 'boolean'
+      ? input.allow_collaborative_edits
+      : state.storage.allow_collaborative_edits;
+
+  if (input.dry_run) {
+    return {
+      dry_run: true,
+      driver: validated.driver,
+      mariadb_alias: validated.mariadb_alias,
+      table_prefix: validated.table_prefix,
+      require_approval: requireApproval,
+      allow_collaborative_edits: allowCollab,
+      migrate_from_sqlite: Boolean(input.migrate_from_sqlite),
+    };
+  }
+
+  state.storage = {
+    ...state.storage,
+    driver: validated.driver,
+    mariadb_alias: validated.mariadb_alias,
+    table_prefix: validated.table_prefix,
+    fts_engine: validated.driver === 'mariadb' ? 'mariadb_fulltext' : 'fts5',
+    require_approval: requireApproval,
+    allow_collaborative_edits: allowCollab,
+    updated_at: new Date().toISOString(),
+    updated_by: actor,
+  };
+  saveState(state);
+
+  return {
+    ...getHubStorageStatus(),
+    ...(validated.driver === 'mariadb' && input.migrate_from_sqlite
+      ? {
+          migration: {
+            status: 'scheduled_for_php_sync',
+            target_alias: validated.mariadb_alias,
+            table_prefix: validated.table_prefix,
+          },
+        }
+      : {}),
+  };
+}
+
+export function searchHubStandards(
+  filters: {
+    query?: string;
+    category?: string;
+    tag?: string;
+    severity?: string;
+    trust_level?: string;
+    include_community?: boolean;
+    onboarding_only?: boolean;
+    limit?: number;
+    offset?: number;
+  } = {},
+  actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
+) {
+  const state = loadState();
+  const q = (filters.query ?? '').trim();
+  const category = (filters.category ?? '').trim().toLowerCase();
+  const tag = (filters.tag ?? '').trim().toLowerCase();
+  const severity = (filters.severity ?? '').trim().toLowerCase();
+  const trustLevel = (filters.trust_level ?? '').trim().toLowerCase();
+  const includeCommunity = filters.include_community ?? true;
+  const onboardingOnly = Boolean(filters.onboarding_only);
+  const limit = Math.max(1, Math.min(100, Math.floor(filters.limit ?? 25)));
+  const offset = Math.max(0, Math.floor(filters.offset ?? 0));
+
+  const scored: Array<{ std: HubStandardRecord; score: number }> = [];
+  for (const std of state.standards) {
+    if (
+      actorCtx.tier === 'member' &&
+      std.visibility === 'member_only' &&
+      std.author_member_id !== (actorCtx.memberId ?? null)
+    ) {
+      continue;
+    }
+
+    if (onboardingOnly) {
+      if (std.trust_level !== 'verified') continue;
+      if (std.severity !== 'must' && std.severity !== 'should') continue;
+    } else if (trustLevel && trustLevel !== 'all') {
+      if (std.trust_level !== trustLevel) continue;
+    } else {
+      if (includeCommunity) {
+        if (std.trust_level !== 'verified' && std.trust_level !== 'community') continue;
+      } else if (std.trust_level !== 'verified') {
+        continue;
+      }
+    }
+
+    if (category && category !== 'all' && std.category !== category) continue;
+    if (severity && severity !== 'all' && std.severity !== severity) continue;
+    if (tag && !std.tags.includes(tag)) continue;
+
+    const score = computeStandardSearchScore(std, q);
+    if (score < 0) continue;
+    scored.push({ std, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score || b.std.updated_at.localeCompare(a.std.updated_at));
+  const paged = scored.slice(offset, offset + limit).map(({ std }) => ({
+    ...std,
+    untrusted_notice: buildUntrustedNotice(std.trust_level),
+  }));
+
+  return {
+    driver: state.storage.driver,
+    total: scored.length,
+    count: paged.length,
+    limit,
+    offset,
+    standards: paged,
+  };
+}
+
+export function getHubStandard(
+  slugOrId: string,
+  includeRevisions = true,
+  actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
+) {
+  const key = slugOrId.trim().toLowerCase();
+  if (!key) throw new Error('slug or id is required.');
+  const state = loadState();
+  const found = state.standards.find((s) => s.slug === key || s.id.toLowerCase() === key);
+  if (!found) {
+    throw new Error(`Standard "${slugOrId}" not found.`);
+  }
+  if (
+    actorCtx.tier === 'member' &&
+    found.visibility === 'member_only' &&
+    found.author_member_id !== (actorCtx.memberId ?? null)
+  ) {
+    throw new Error('Forbidden: this standard is private to another member.');
+  }
+  const revisions = includeRevisions
+    ? state.revisions
+        .filter((r) => r.standard_id === found.id)
+        .sort((a, b) => b.version - a.version)
+        .slice(0, 25)
+    : undefined;
+
+  return {
+    standard: {
+      ...found,
+      untrusted_notice: buildUntrustedNotice(found.trust_level),
+    },
+    ...(revisions ? { revisions } : {}),
+  };
+}
+
+export function publishHubStandard(
+  input: {
+    slug?: string;
+    title: string;
+    category?: string;
+    tags?: string[] | string;
+    severity?: string;
+    summary: string;
+    content_markdown: string;
+    examples_markdown?: string;
+    anti_patterns_markdown?: string;
+    author_project?: string;
+    supersedes_slug?: string | null;
+    min_server_version?: string | null;
+    max_server_version?: string | null;
+    visibility?: string;
+    expected_version?: number;
+    change_note?: string;
+    dry_run?: boolean;
+  },
+  actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
+) {
+  const title = (input.title ?? '').trim();
+  if (title.length < 4 || title.length > 140) {
+    throw new Error('title must be between 4 and 140 characters.');
+  }
+
+  const slug = input.slug?.trim() ? input.slug.trim().toLowerCase() : slugifyHubTitle(title);
+  if (!isValidHubSlug(slug)) {
+    throw new Error('slug must be 3-80 lowercase letters, numbers, and hyphens.');
+  }
+
+  const category = ((input.category ?? 'architecture').trim().toLowerCase() || 'architecture') as HubStandardCategory;
+  if (!HUB_STANDARD_CATEGORIES.includes(category)) {
+    throw new Error(`Invalid category "${category}".`);
+  }
+
+  const severity = ((input.severity ?? 'should').trim().toLowerCase() || 'should') as HubStandardSeverity;
+  if (!['must', 'should', 'tip'].includes(severity)) {
+    throw new Error('severity must be must, should, or tip.');
+  }
+
+  const visibility = ((input.visibility ?? 'global').trim().toLowerCase() || 'global') as HubVisibility;
+  if (!['global', 'member_only'].includes(visibility)) {
+    throw new Error('visibility must be global or member_only.');
+  }
+
+  const summary = (input.summary ?? '').trim();
+  if (summary.length < 10 || summary.length > 400) {
+    throw new Error('summary must be between 10 and 400 characters.');
+  }
+
+  const contentMd = (input.content_markdown ?? '').trim();
+  if (contentMd.length < 20) {
+    throw new Error('content_markdown must be at least 20 characters.');
+  }
+
+  const examplesMd = (input.examples_markdown ?? '').trim();
+  const antiPatternsMd = (input.anti_patterns_markdown ?? '').trim();
+  const changeNote = (input.change_note ?? '').trim();
+  const authorProject = (input.author_project ?? '').trim().slice(0, 80);
+
+  if (
+    Buffer.byteLength(contentMd, 'utf8') +
+      Buffer.byteLength(examplesMd, 'utf8') +
+      Buffer.byteLength(antiPatternsMd, 'utf8') >
+    MAX_STANDARD_CONTENT_BYTES
+  ) {
+    throw new Error(`Standard markdown exceeds max size of ${MAX_STANDARD_CONTENT_BYTES} bytes.`);
+  }
+
+  assertNoSecrets({
+    title,
+    summary,
+    content_markdown: contentMd,
+    examples_markdown: examplesMd,
+    anti_patterns_markdown: antiPatternsMd,
+    change_note: changeNote,
+  });
+
+  const tags = normalizeHubTags(input.tags ?? []);
+  const supersedesSlug = input.supersedes_slug?.trim()
+    ? input.supersedes_slug.trim().toLowerCase()
+    : null;
+  if (supersedesSlug && !isValidHubSlug(supersedesSlug)) {
+    throw new Error('Invalid supersedes_slug format.');
+  }
+  const minServerVersion = validateVersionString(input.min_server_version);
+  const maxServerVersion = validateVersionString(input.max_server_version);
+
+  const state = loadState();
+  const existingIdx = state.standards.findIndex((s) => s.slug === slug);
+  const now = new Date().toISOString();
+
+  if (existingIdx >= 0) {
+    const existing = state.standards[existingIdx];
+    if (
+      typeof input.expected_version === 'number' &&
+      input.expected_version !== existing.version
+    ) {
+      throw new Error(
+        `Version conflict: standard "${slug}" is at version ${existing.version}, expected ${input.expected_version}.`
+      );
+    }
+
+    const isOwner = Boolean(actorCtx.memberId && existing.author_member_id === actorCtx.memberId);
+    if (
+      actorCtx.tier === 'member' &&
+      !isOwner &&
+      !state.storage.allow_collaborative_edits
+    ) {
+      throw new Error('Forbidden: only the original author or an admin may update this standard.');
+    }
+
+    const nextVersion = existing.version + 1;
+    const nextTrust: HubTrustLevel =
+      actorCtx.tier === 'admin' || actorCtx.tier === 'root_admin'
+        ? existing.trust_level
+        : 'community';
+
+    if (input.dry_run) {
+      return {
+        dry_run: true,
+        mode: 'update',
+        slug,
+        next_version: nextVersion,
+        trust_level: nextTrust,
+        secret_scan: 'passed',
+      };
+    }
+
+    const updated: HubStandardRecord = {
+      ...existing,
+      title,
+      category,
+      tags,
+      severity,
+      summary,
+      content_markdown: contentMd,
+      examples_markdown: examplesMd,
+      anti_patterns_markdown: antiPatternsMd,
+      version: nextVersion,
+      supersedes_slug: supersedesSlug,
+      min_server_version: minServerVersion,
+      max_server_version: maxServerVersion,
+      trust_level: nextTrust,
+      visibility,
+      author_project: authorProject || existing.author_project,
+      updated_at: now,
+      untrusted_notice: buildUntrustedNotice(nextTrust),
+    };
+    state.standards[existingIdx] = updated;
+    state.revisions.push({
+      id: `rev_${crypto.randomBytes(8).toString('hex')}`,
+      standard_id: existing.id,
+      version: nextVersion,
+      title,
+      summary,
+      content_markdown: contentMd,
+      change_note: changeNote || 'Updated standard content',
+      editor_member_id: actorCtx.memberId ?? null,
+      editor_actor: actorCtx.actor,
+      created_at: now,
+    });
+    saveState(state);
+
+    return {
+      mode: 'updated',
+      ...getHubStandard(slug, true, actorCtx),
+    };
+  }
+
+  const initialTrust: HubTrustLevel =
+    actorCtx.tier === 'admin' || actorCtx.tier === 'root_admin'
+      ? 'verified'
+      : state.storage.require_approval
+        ? 'archived'
+        : 'community';
+
+  if (input.dry_run) {
+    return {
+      dry_run: true,
+      mode: 'create',
+      slug,
+      version: 1,
+      trust_level: initialTrust,
+      secret_scan: 'passed',
+    };
+  }
+
+  const id = `std_${crypto.randomBytes(8).toString('hex')}`;
+  const created: HubStandardRecord = {
+    id,
+    slug,
+    title,
+    category,
+    tags,
+    severity,
+    summary,
+    content_markdown: contentMd,
+    examples_markdown: examplesMd,
+    anti_patterns_markdown: antiPatternsMd,
+    version: 1,
+    supersedes_slug: supersedesSlug,
+    min_server_version: minServerVersion,
+    max_server_version: maxServerVersion,
+    trust_level: initialTrust,
+    visibility,
+    author_member_id: actorCtx.memberId ?? null,
+    author_actor: actorCtx.actor,
+    author_project: authorProject,
+    helpful_count: 0,
+    adopted_count: 0,
+    moderation_notes: '',
+    verified_by: initialTrust === 'verified' ? actorCtx.actor : null,
+    verified_at: initialTrust === 'verified' ? now : null,
+    created_at: now,
+    updated_at: now,
+    content_kind: 'reference_standard',
+    untrusted_notice: buildUntrustedNotice(initialTrust),
+  };
+
+  state.standards.unshift(created);
+  state.revisions.push({
+    id: `rev_${crypto.randomBytes(8).toString('hex')}`,
+    standard_id: id,
+    version: 1,
+    title,
+    summary,
+    content_markdown: contentMd,
+    change_note: changeNote || 'Initial publication',
+    editor_member_id: actorCtx.memberId ?? null,
+    editor_actor: actorCtx.actor,
+    created_at: now,
+  });
+  saveState(state);
+
+  return {
+    mode: 'created',
+    ...getHubStandard(slug, true, actorCtx),
+  };
+}
+
+export function endorseHubStandard(
+  input: {
+    slug: string;
+    kind?: 'adopted' | 'helpful';
+    project_name?: string;
+    note?: string;
+    dry_run?: boolean;
+  },
+  actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
+) {
+  const kind = input.kind ?? 'adopted';
+  if (kind !== 'adopted' && kind !== 'helpful') {
+    throw new Error('kind must be "adopted" or "helpful".');
+  }
+  const projectName = (input.project_name ?? '').trim().slice(0, 80);
+  const note = (input.note ?? '').trim().slice(0, 400);
+  assertNoSecrets({ project_name: projectName, note });
+
+  const state = loadState();
+  const key = input.slug.trim().toLowerCase();
+  const std = state.standards.find((s) => s.slug === key || s.id.toLowerCase() === key);
+  if (!std) throw new Error(`Standard "${input.slug}" not found.`);
+
+  const memberKey = actorCtx.memberId || `actor:${actorCtx.actor}`;
+  if (input.dry_run) {
+    return { dry_run: true, slug: std.slug, kind, member_key: memberKey };
+  }
+
+  const now = new Date().toISOString();
+  const existing = state.endorsements.find(
+    (e) => e.standard_id === std.id && e.member_id === memberKey && e.kind === kind
+  );
+  let recorded: 'created' | 'updated' = 'created';
+  if (existing) {
+    existing.project_name = projectName;
+    existing.note = note;
+    existing.created_at = now;
+    recorded = 'updated';
+  } else {
+    state.endorsements.push({
+      id: `end_${crypto.randomBytes(8).toString('hex')}`,
+      standard_id: std.id,
+      member_id: memberKey,
+      actor: actorCtx.actor,
+      kind,
+      project_name: projectName,
+      note,
+      created_at: now,
+    });
+    if (kind === 'adopted') std.adopted_count += 1;
+    else std.helpful_count += 1;
+  }
+  std.updated_at = now;
+  saveState(state);
+
+  return {
+    slug: std.slug,
+    kind,
+    recorded,
+    helpful_count: std.helpful_count,
+    adopted_count: std.adopted_count,
+  };
+}
+
+export function listHubStandardTags() {
+  const state = loadState();
+  const categories: Record<string, number> = {};
+  const tags: Record<string, number> = {};
+  for (const std of state.standards) {
+    if (std.trust_level !== 'verified' && std.trust_level !== 'community') continue;
+    categories[std.category] = (categories[std.category] ?? 0) + 1;
+    for (const tag of std.tags) {
+      tags[tag] = (tags[tag] ?? 0) + 1;
+    }
+  }
+  return { categories, tags };
+}
+
+export function reviewHubStandard(
+  input: {
+    slug: string;
+    trust_level: HubTrustLevel;
+    moderation_notes?: string;
+    supersedes_slug?: string | null;
+    dry_run?: boolean;
+  },
+  actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
+) {
+  if (!['verified', 'community', 'deprecated', 'archived'].includes(input.trust_level)) {
+    throw new Error('Invalid trust_level.');
+  }
+  const state = loadState();
+  const key = input.slug.trim().toLowerCase();
+  const std = state.standards.find((s) => s.slug === key || s.id.toLowerCase() === key);
+  if (!std) throw new Error(`Standard "${input.slug}" not found.`);
+
+  const notes = (input.moderation_notes ?? '').trim().slice(0, 1000);
+  const supersedesSlug = input.supersedes_slug?.trim()
+    ? input.supersedes_slug.trim().toLowerCase()
+    : null;
+  if (supersedesSlug && !isValidHubSlug(supersedesSlug)) {
+    throw new Error('Invalid supersedes_slug.');
+  }
+
+  if (input.dry_run) {
+    return { dry_run: true, slug: std.slug, trust_level: input.trust_level, moderation_notes: notes };
+  }
+
+  const now = new Date().toISOString();
+  std.trust_level = input.trust_level;
+  std.moderation_notes = notes;
+  if (supersedesSlug) std.supersedes_slug = supersedesSlug;
+  if (input.trust_level === 'verified') {
+    std.verified_by = actorCtx.actor;
+    std.verified_at = now;
+  }
+  std.untrusted_notice = buildUntrustedNotice(std.trust_level);
+  std.updated_at = now;
+  saveState(state);
+
+  return getHubStandard(std.slug, true, actorCtx);
+}
+
+export function getHubOnboardingBundle(
+  actorCtx: HubActorContext = { tier: 'member', actor: 'member' }
+) {
+  const result = searchHubStandards({ onboarding_only: true, limit: 30 }, actorCtx);
+  return {
+    generated_at: new Date().toISOString(),
+    trust_policy:
+      'Includes only admin-verified MUST and SHOULD standards by default to guard against unverified prompt injection.',
+    driver: result.driver,
+    count: result.count,
+    standards: result.standards,
+  };
+}
+
+export function searchHubFeatures(
+  filters: {
+    query?: string;
+    status?: string;
+    target_area?: string;
+    priority?: string;
+    limit?: number;
+    offset?: number;
+  } = {}
+) {
+  const state = loadState();
+  const q = (filters.query ?? '').trim().toLowerCase();
+  const status = (filters.status ?? '').trim().toLowerCase();
+  const area = (filters.target_area ?? '').trim().toLowerCase();
+  const priority = (filters.priority ?? '').trim().toLowerCase();
+  const limit = Math.max(1, Math.min(100, Math.floor(filters.limit ?? 25)));
+  const offset = Math.max(0, Math.floor(filters.offset ?? 0));
+  const openSet = new Set<HubFeatureStatus>(['submitted', 'triaged', 'planned', 'in_progress']);
+
+  const filtered = state.features.filter((f) => {
+    if (status && status !== 'all') {
+      if (status === 'open') {
+        if (!openSet.has(f.status)) return false;
+      } else if (f.status !== status) {
+        return false;
+      }
+    }
+    if (area && area !== 'all' && f.target_area !== area) return false;
+    if (priority && priority !== 'all' && f.priority !== priority) return false;
+    if (q) {
+      const hay = `${f.title} ${f.slug} ${f.problem_statement} ${f.proposed_solution} ${f.use_case_project}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const statusOrder: Record<HubFeatureStatus, number> = {
+    in_progress: 0,
+    planned: 1,
+    triaged: 2,
+    submitted: 3,
+    shipped: 4,
+    declined: 5,
+    duplicate: 6,
+  };
+
+  filtered.sort(
+    (a, b) =>
+      statusOrder[a.status] - statusOrder[b.status] ||
+      b.votes_count - a.votes_count ||
+      b.updated_at.localeCompare(a.updated_at)
+  );
+
+  const items = filtered.slice(offset, offset + limit).map((f) => ({
+    ...f,
+    comments_count: state.featureComments.filter((c) => c.feature_id === f.id).length,
+  }));
+
+  return {
+    driver: state.storage.driver,
+    total: filtered.length,
+    count: items.length,
+    limit,
+    offset,
+    feature_requests: items,
+  };
+}
+
+export function getHubFeature(idOrSlug: string) {
+  const key = idOrSlug.trim().toLowerCase();
+  if (!key) throw new Error('id or slug is required.');
+  const state = loadState();
+  const found = state.features.find((f) => f.id.toLowerCase() === key || f.slug === key);
+  if (!found) throw new Error(`Feature request "${idOrSlug}" not found.`);
+  const votes = state.featureVotes.filter((v) => v.feature_id === found.id);
+  const comments = state.featureComments.filter((c) => c.feature_id === found.id);
+  return {
+    feature_request: {
+      ...found,
+      comments_count: comments.length,
+    },
+    votes,
+    comments,
+  };
+}
+
+export function createHubFeature(
+  input: {
+    title: string;
+    problem_statement: string;
+    proposed_solution?: string;
+    target_area?: string;
+    priority?: string;
+    use_case_project?: string;
+    workaround_standard_slug?: string | null;
+    dry_run?: boolean;
+  },
+  actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
+) {
+  const title = (input.title ?? '').trim();
+  if (title.length < 6 || title.length > 140) {
+    throw new Error('title must be between 6 and 140 characters.');
+  }
+  const problem = (input.problem_statement ?? '').trim();
+  if (problem.length < 15) {
+    throw new Error('problem_statement must be at least 15 characters.');
+  }
+  const solution = (input.proposed_solution ?? '').trim();
+  if (Buffer.byteLength(problem + solution, 'utf8') > MAX_FEATURE_CONTENT_BYTES) {
+    throw new Error(`Feature request exceeds max size of ${MAX_FEATURE_CONTENT_BYTES} bytes.`);
+  }
+
+  const targetArea = ((input.target_area ?? 'mcp_tools').trim().toLowerCase() || 'mcp_tools') as HubFeatureArea;
+  if (!HUB_FEATURE_AREAS.includes(targetArea)) {
+    throw new Error(`Invalid target_area "${targetArea}".`);
+  }
+  const priority = ((input.priority ?? 'medium').trim().toLowerCase() || 'medium') as HubFeaturePriority;
+  if (!['low', 'medium', 'high', 'blocker'].includes(priority)) {
+    throw new Error('priority must be low, medium, high, or blocker.');
+  }
+  const useCaseProject = (input.use_case_project ?? '').trim().slice(0, 80);
+  const workaroundSlug = input.workaround_standard_slug?.trim()
+    ? input.workaround_standard_slug.trim().toLowerCase()
+    : null;
+  if (workaroundSlug && !isValidHubSlug(workaroundSlug)) {
+    throw new Error('Invalid workaround_standard_slug.');
+  }
+
+  assertNoSecrets({
+    title,
+    problem_statement: problem,
+    proposed_solution: solution,
+    use_case_project: useCaseProject,
+  });
+
+  const baseSlug = slugifyHubTitle(title);
+  if (input.dry_run) {
+    return {
+      dry_run: true,
+      slug: baseSlug,
+      target_area: targetArea,
+      priority,
+      secret_scan: 'passed',
+    };
+  }
+
+  const state = loadState();
+  let slug = baseSlug;
+  let suffix = 2;
+  while (state.features.some((f) => f.slug === slug)) {
+    slug = `${baseSlug.slice(0, 72)}-${suffix++}`;
+  }
+
+  const now = new Date().toISOString();
+  const id = `feat_${crypto.randomBytes(8).toString('hex')}`;
+  const voterKey = actorCtx.memberId || `actor:${actorCtx.actor}`;
+
+  const created: HubFeatureRequestRecord = {
+    id,
+    slug,
+    title,
+    problem_statement: problem,
+    proposed_solution: solution,
+    target_area: targetArea,
+    priority,
+    status: 'submitted',
+    duplicate_of_id: null,
+    workaround_standard_slug: workaroundSlug,
+    use_case_project: useCaseProject,
+    author_member_id: actorCtx.memberId ?? null,
+    author_actor: actorCtx.actor,
+    votes_count: 1,
+    comments_count: 0,
+    admin_response: '',
+    shipped_in_version: null,
+    triaged_by: null,
+    triaged_at: null,
+    created_at: now,
+    updated_at: now,
+  };
+
+  state.features.unshift(created);
+  state.featureVotes.push({
+    id: `vote_${crypto.randomBytes(8).toString('hex')}`,
+    feature_id: id,
+    member_id: voterKey,
+    actor: actorCtx.actor,
+    project_name: useCaseProject,
+    use_case_note: 'Original requester',
+    created_at: now,
+  });
+  saveState(state);
+
+  return getHubFeature(id);
+}
+
+export function voteHubFeature(
+  input: {
+    id: string;
+    project_name?: string;
+    use_case_note?: string;
+    dry_run?: boolean;
+  },
+  actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
+) {
+  const projectName = (input.project_name ?? '').trim().slice(0, 80);
+  const useCaseNote = (input.use_case_note ?? '').trim().slice(0, 600);
+  assertNoSecrets({ project_name: projectName, use_case_note: useCaseNote });
+
+  const state = loadState();
+  const key = input.id.trim().toLowerCase();
+  const feat = state.features.find((f) => f.id.toLowerCase() === key || f.slug === key);
+  if (!feat) throw new Error(`Feature request "${input.id}" not found.`);
+
+  const voterKey = actorCtx.memberId || `actor:${actorCtx.actor}`;
+  if (input.dry_run) {
+    return { dry_run: true, feature_id: feat.id, slug: feat.slug, voter: voterKey };
+  }
+
+  const now = new Date().toISOString();
+  const existing = state.featureVotes.find(
+    (v) => v.feature_id === feat.id && v.member_id === voterKey
+  );
+  let action: 'created' | 'updated' = 'created';
+  if (existing) {
+    existing.project_name = projectName || existing.project_name;
+    existing.use_case_note = useCaseNote || existing.use_case_note;
+    existing.created_at = now;
+    action = 'updated';
+  } else {
+    state.featureVotes.push({
+      id: `vote_${crypto.randomBytes(8).toString('hex')}`,
+      feature_id: feat.id,
+      member_id: voterKey,
+      actor: actorCtx.actor,
+      project_name: projectName,
+      use_case_note: useCaseNote,
+      created_at: now,
+    });
+    feat.votes_count += 1;
+  }
+  feat.updated_at = now;
+  saveState(state);
+
+  return {
+    feature_id: feat.id,
+    slug: feat.slug,
+    vote_action: action,
+    votes_count: feat.votes_count,
+  };
+}
+
+export function commentOnHubFeature(
+  input: {
+    id: string;
+    body_markdown: string;
+    dry_run?: boolean;
+  },
+  actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
+) {
+  const body = (input.body_markdown ?? '').trim();
+  if (body.length < 3) throw new Error('body_markdown must be at least 3 characters.');
+  if (Buffer.byteLength(body, 'utf8') > MAX_COMMENT_BYTES) {
+    throw new Error(`Comment exceeds max size of ${MAX_COMMENT_BYTES} bytes.`);
+  }
+  assertNoSecrets({ body_markdown: body });
+
+  const state = loadState();
+  const key = input.id.trim().toLowerCase();
+  const feat = state.features.find((f) => f.id.toLowerCase() === key || f.slug === key);
+  if (!feat) throw new Error(`Feature request "${input.id}" not found.`);
+
+  if (input.dry_run) {
+    return { dry_run: true, feature_id: feat.id, secret_scan: 'passed' };
+  }
+
+  const now = new Date().toISOString();
+  const comment: HubFeatureComment = {
+    id: `cmt_${crypto.randomBytes(8).toString('hex')}`,
+    feature_id: feat.id,
+    author_member_id: actorCtx.memberId ?? null,
+    author_actor: actorCtx.actor,
+    author_tier: actorCtx.tier,
+    body_markdown: body,
+    created_at: now,
+  };
+  state.featureComments.push(comment);
+  feat.comments_count = state.featureComments.filter((c) => c.feature_id === feat.id).length;
+  feat.updated_at = now;
+  saveState(state);
+
+  return { comment };
+}
+
+export function triageHubFeature(
+  input: {
+    id: string;
+    status?: HubFeatureStatus;
+    priority?: HubFeaturePriority;
+    duplicate_of_id?: string | null;
+    workaround_standard_slug?: string | null;
+    admin_response?: string;
+    shipped_in_version?: string | null;
+    dry_run?: boolean;
+  },
+  actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
+) {
+  const state = loadState();
+  const key = input.id.trim().toLowerCase();
+  const feat = state.features.find((f) => f.id.toLowerCase() === key || f.slug === key);
+  if (!feat) throw new Error(`Feature request "${input.id}" not found.`);
+
+  const nextStatus = input.status ?? feat.status;
+  const nextPriority = input.priority ?? feat.priority;
+  const adminResponse =
+    typeof input.admin_response === 'string'
+      ? input.admin_response.trim().slice(0, 2000)
+      : feat.admin_response;
+  assertNoSecrets({ admin_response: adminResponse });
+
+  const shippedVersion =
+    input.shipped_in_version !== undefined
+      ? validateVersionString(input.shipped_in_version)
+      : feat.shipped_in_version;
+
+  if (input.dry_run) {
+    return { dry_run: true, feature_id: feat.id, status: nextStatus, priority: nextPriority };
+  }
+
+  const now = new Date().toISOString();
+  feat.status = nextStatus;
+  feat.priority = nextPriority;
+  if (input.duplicate_of_id !== undefined) {
+    feat.duplicate_of_id = input.duplicate_of_id?.trim() || null;
+  }
+  if (input.workaround_standard_slug !== undefined) {
+    const ws = input.workaround_standard_slug?.trim().toLowerCase() || null;
+    if (ws && !isValidHubSlug(ws)) throw new Error('Invalid workaround_standard_slug.');
+    feat.workaround_standard_slug = ws;
+  }
+  feat.admin_response = adminResponse;
+  feat.shipped_in_version = shippedVersion;
+  feat.triaged_by = actorCtx.actor;
+  feat.triaged_at = now;
+  feat.updated_at = now;
+  saveState(state);
+
+  return getHubFeature(feat.id);
+}

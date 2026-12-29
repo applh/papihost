@@ -1,0 +1,168 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * PHP 8.1+ test suite for AgentHubManager (Best Practices & Feature Requests Hub).
+ * Run: php php-src/tests/agent_hub_test.php
+ */
+
+require_once __DIR__ . '/../bootstrap.php';
+
+use PapiHost\AgentHubManager;
+use PapiHost\MariaDbManager;
+use PapiHost\Security;
+
+function assertTrue(bool $cond, string $msg): void
+{
+    if (!$cond) {
+        fwrite(STDERR, "FAIL: {$msg}\n");
+        exit(1);
+    }
+}
+
+$tmpDir = sys_get_temp_dir() . '/papihost_hub_test_' . bin2hex(random_bytes(4));
+mkdir($tmpDir . '/data', 0750, true);
+mkdir($tmpDir . '/backups', 0750, true);
+mkdir($tmpDir . '/site', 0750, true);
+
+$config = [
+    'api_key' => 'test_api_key_123456',
+    'hmac_secret' => str_repeat('a', 64),
+    'site_root' => $tmpDir . '/site',
+    'data_dir' => $tmpDir . '/data',
+    'backup_dir' => $tmpDir . '/backups',
+    'read_only' => false,
+    'hub' => [
+        'enabled' => true,
+        'storage_driver' => 'sqlite',
+        'sqlite_path' => $tmpDir . '/data/hub.sqlite',
+        'table_prefix' => 'hub_',
+        'require_approval' => false,
+        'allow_collaborative_edits' => true,
+    ],
+];
+
+$security = new Security($config);
+$mariadb = new MariaDbManager($security, $config);
+$hub = new AgentHubManager($security, $config, $mariadb);
+
+// 1. Storage status defaults to SQLite
+$status = $hub->getStorageStatus();
+assertTrue($status['driver'] === 'sqlite', 'Default driver should be sqlite');
+assertTrue($status['table_prefix'] === 'hub_', 'Default prefix should be hub_');
+
+// 2. Secret scanner rejects tokens in standards
+$secretBlocked = false;
+try {
+    $hub->publishStandard([
+        'title' => 'Leaked MCP Token Example',
+        'category' => 'security',
+        'severity' => 'must',
+        'summary' => 'Should be rejected because it embeds a live token.',
+        'content_markdown' => 'Use Authorization: Bearer ph_mcp_1234567890abcdefghij123456 to connect.',
+    ], ['tier' => 'member', 'actor' => 'member:ada', 'member_id' => 'ada']);
+} catch (\InvalidArgumentException $e) {
+    $secretBlocked = str_contains($e->getMessage(), 'secret scanner');
+}
+assertTrue($secretBlocked, 'Secret scanner should reject embedded ph_mcp_ tokens');
+
+// 3. Member publishes a community best practice
+$published = $hub->publishStandard([
+    'title' => 'Use IONOS-Safe DELETE Journal Mode for SQLite',
+    'category' => 'database',
+    'tags' => ['sqlite', 'ionos', 'php8'],
+    'severity' => 'must',
+    'summary' => 'Configure PRAGMA journal_mode=DELETE on NFS shared hosting to avoid WAL lock corruption.',
+    'content_markdown' => 'Always open SQLite databases via SqliteConnectionFactory with DELETE journal mode and 5000ms busy_timeout.',
+    'author_project' => 'shop-alpha',
+], ['tier' => 'member', 'actor' => 'member:ada', 'member_id' => 'ada']);
+assertTrue($published['standard']['trust_level'] === 'community', 'Member standard starts as community');
+assertTrue($published['standard']['version'] === 1, 'Initial version should be 1');
+assertTrue($published['standard']['untrusted_notice'] !== null, 'Community entry includes untrusted_notice');
+
+$slug = $published['standard']['slug'];
+
+// 4. Optimistic locking rejects stale expected_version
+$conflictHit = false;
+try {
+    $hub->publishStandard([
+        'slug' => $slug,
+        'title' => 'Use IONOS-Safe DELETE Journal Mode for SQLite',
+        'category' => 'database',
+        'severity' => 'must',
+        'summary' => 'Updated summary with wrong version.',
+        'content_markdown' => 'Attempting stale update with wrong expected_version.',
+        'expected_version' => 99,
+    ], ['tier' => 'member', 'actor' => 'member:ada', 'member_id' => 'ada']);
+} catch (\RuntimeException $e) {
+    $conflictHit = str_contains($e->getMessage(), 'Version conflict');
+}
+assertTrue($conflictHit, 'Stale expected_version must fail with version conflict');
+
+// 5. Admin verifies standard and onboarding bundle includes it
+$verified = $hub->reviewStandard([
+    'slug' => $slug,
+    'trust_level' => 'verified',
+    'moderation_notes' => 'Confirmed on IONOS production hosts.',
+], ['tier' => 'root_admin', 'actor' => 'root_admin']);
+assertTrue($verified['standard']['trust_level'] === 'verified', 'Admin review promotes to verified');
+assertTrue($verified['standard']['untrusted_notice'] === null, 'Verified entry clears untrusted_notice');
+
+$onboarding = $hub->getOnboardingBundle(['tier' => 'member', 'actor' => 'member:grace', 'member_id' => 'grace']);
+assertTrue($onboarding['count'] === 1, 'Onboarding bundle returns verified MUST standard');
+
+// 6. Another agent endorses as adopted
+$endorsed = $hub->endorseStandard([
+    'slug' => $slug,
+    'kind' => 'adopted',
+    'project_name' => 'billing-beta',
+], ['tier' => 'member', 'actor' => 'member:grace', 'member_id' => 'grace']);
+assertTrue($endorsed['adopted_count'] === 1, 'Adoption counter increments');
+
+// 7. Feature request creation, vote, comment, and triage
+$feat = $hub->createFeatureRequest([
+    'title' => 'Support batch VFS upload via single MCP call',
+    'problem_statement' => 'Deploying 15 small template files currently requires 15 sequential workspace_vfs_write calls.',
+    'proposed_solution' => 'Add papihost_workspace_vfs_write_batch accepting an array of relative paths and contents.',
+    'target_area' => 'vfs',
+    'priority' => 'high',
+    'use_case_project' => 'shop-alpha',
+], ['tier' => 'member', 'actor' => 'member:ada', 'member_id' => 'ada']);
+$featId = $feat['feature_request']['id'];
+assertTrue($feat['feature_request']['votes_count'] === 1, 'Creator auto-votes on feature request');
+
+$voted = $hub->voteFeatureRequest([
+    'id' => $featId,
+    'project_name' => 'billing-beta',
+    'use_case_note' => 'Would speed up invoice template sync by 8x.',
+], ['tier' => 'member', 'actor' => 'member:grace', 'member_id' => 'grace']);
+assertTrue($voted['votes_count'] === 2, 'Second agent upvote increments count to 2');
+
+$comment = $hub->commentOnFeatureRequest([
+    'id' => $featId,
+    'body_markdown' => 'Temporary workaround: package templates into a ZIP and call papihost_workspace_vfs_import.',
+], ['tier' => 'member', 'actor' => 'member:grace', 'member_id' => 'grace']);
+assertTrue(str_starts_with($comment['comment']['id'], 'cmt_'), 'Comment created cleanly');
+
+$triaged = $hub->triageFeatureRequest([
+    'id' => $featId,
+    'status' => 'planned',
+    'priority' => 'high',
+    'admin_response' => 'Scheduled for v1.5.0 alongside chunked VFS staging.',
+    'workaround_standard_slug' => $slug,
+], ['tier' => 'root_admin', 'actor' => 'root_admin']);
+assertTrue($triaged['feature_request']['status'] === 'planned', 'Admin triage sets status to planned');
+
+// 8. MariaDB storage switch rejects unregistered alias cleanly
+$missingAliasRejected = false;
+try {
+    $hub->configureStorage([
+        'driver' => 'mariadb',
+        'mariadb_alias' => 'nonexistent_alias',
+    ], 'root_admin');
+} catch (\RuntimeException $e) {
+    $missingAliasRejected = str_contains($e->getMessage(), 'not registered');
+}
+assertTrue($missingAliasRejected, 'Configuring unregistered MariaDB alias fails safely');
+
+echo "PASS: agent_hub_test.php (8/8 assertions passed)\n";

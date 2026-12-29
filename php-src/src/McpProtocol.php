@@ -32,6 +32,7 @@ final class McpProtocol
         'cron',
         'tokens',
         'hosts',
+        'hub',
     ];
 
     /** @var string[] */
@@ -74,6 +75,25 @@ final class McpProtocol
         'ifMatch' => 'if_match',
         'quotaMb' => 'quota_mb',
         'roleExpiresAt' => 'role_expires_at',
+        'contentMarkdown' => 'content_markdown',
+        'examplesMarkdown' => 'examples_markdown',
+        'antiPatternsMarkdown' => 'anti_patterns_markdown',
+        'expectedVersion' => 'expected_version',
+        'trustLevel' => 'trust_level',
+        'includeCommunity' => 'include_community',
+        'problemStatement' => 'problem_statement',
+        'proposedSolution' => 'proposed_solution',
+        'targetArea' => 'target_area',
+        'useCaseProject' => 'use_case_project',
+        'useCaseNote' => 'use_case_note',
+        'projectName' => 'project_name',
+        'bodyMarkdown' => 'body_markdown',
+        'featureId' => 'feature_id',
+        'adminResponse' => 'admin_response',
+        'shippedInVersion' => 'shipped_in_version',
+        'mariadbAlias' => 'mariadb_alias',
+        'tablePrefix' => 'table_prefix',
+        'migrateFromSqlite' => 'migrate_from_sqlite',
     ];
 
     /**
@@ -511,6 +531,9 @@ final class McpProtocol
         }
         if (str_contains($toolName, '_cron')) {
             return 'cron';
+        }
+        if (str_contains($toolName, '_kb_') || str_contains($toolName, '_features_') || str_contains($toolName, '_hub_')) {
+            return 'hub';
         }
         if (str_contains($toolName, '_file') || str_contains($toolName, '_mkdir') || str_contains($toolName, '_logs')) {
             return 'files';

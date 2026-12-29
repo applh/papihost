@@ -292,6 +292,21 @@ return [
         ],
     ],
 
+    // Shared Multi-Agent Knowledge Base (Best Practices & Standards) & Feature Requests Hub
+    // Defaults to zero-config SQLite (storage/data/hub.sqlite). Root admins may optionally bind
+    // storage_driver => 'mariadb' to any alias registered in 'mariadb' above (reusing AES-256-GCM credentials).
+    'hub' => [
+        'enabled' => true,
+        'storage_driver' => 'sqlite', // 'sqlite' (default) or 'mariadb'
+        'sqlite_path' => $baseDir . '/storage/data/hub.sqlite',
+        'mariadb_alias' => null,      // e.g. 'agent_hub' (must exist in MariaDbManager with allow_writes: true)
+        'table_prefix' => 'hub_',     // Optional table prefix when sharing a MariaDB database
+        'require_approval' => false,  // false = member posts go live as 'community'; true = held until verified
+        'allow_collaborative_edits' => true, // Allow other members to publish new revisions with full audit history
+        'max_standard_bytes' => 48 * 1024,
+        'max_feature_bytes' => 16 * 1024,
+    ],
+
     // Static multi-domain front-site registry (merged with dynamic domains.sqlite into config/domains.cache.php)
     'domains' => [
         // 'example.com' => [

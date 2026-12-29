@@ -11,6 +11,7 @@ export type NavSection =
   | 'workspaces'
   | 'media-player'
   | 'php-src'
+  | 'agent-hub'
   | 'mcp'
   | 'mcp-docs'
   | 'scaling-docs';

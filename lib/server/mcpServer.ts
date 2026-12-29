@@ -1,4 +1,22 @@
 import { EXAMPLE_PLUGINS } from '../examplePlugins';
+import {
+  commentOnHubFeature,
+  configureHubStorage,
+  createHubFeature,
+  endorseHubStandard,
+  getHubFeature,
+  getHubOnboardingBundle,
+  getHubStandard,
+  getHubStorageStatus,
+  listHubStandardTags,
+  publishHubStandard,
+  reviewHubStandard,
+  searchHubFeatures,
+  searchHubStandards,
+  triageHubFeature,
+  voteHubFeature,
+  type HubActorContext,
+} from './agentHubStore';
 import { runAgentSelfUpgrade, type AgentUpgradeStep } from './agentUpgrade';
 import { listPublicHosts, recordActivity } from './hosts';
 import {
@@ -2294,6 +2312,269 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  // ---------------------------------------------------------------------------
+  // Shared Multi-Agent Hub: Best Practices & Standards KB + Feature Requests
+  // ---------------------------------------------------------------------------
+  {
+    name: 'papihost_kb_search',
+    description:
+      'Search the central multi-agent best practices & engineering standards knowledge base. Filter by query, category, tag, severity, trust_level, or onboarding_only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to query remotely instead of the Control Plane hub.' },
+        query: { type: 'string', description: 'Full-text search query across title, summary, tags, and markdown.' },
+        category: {
+          type: 'string',
+          enum: ['security', 'php', 'database', 'deployment', 'mcp', 'frontend', 'testing', 'architecture', 'operations'],
+        },
+        tag: { type: 'string', description: 'Filter by normalized tag (e.g. sqlite, php8, security).' },
+        severity: { type: 'string', enum: ['must', 'should', 'tip'] },
+        trust_level: { type: 'string', enum: ['verified', 'community', 'deprecated', 'archived', 'all'] },
+        include_community: { type: 'boolean', description: 'Include unverified community standards alongside admin-verified ones (default true).' },
+        onboarding_only: { type: 'boolean', description: 'Return only admin-verified MUST/SHOULD standards for newly joining agents.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        offset: { type: 'integer', minimum: 0 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_kb_get',
+    description: 'Fetch a single engineering standard by slug or ID, including full Markdown guidance, examples, anti-patterns, and revision history.',
+    inputSchema: {
+      type: 'object',
+      required: ['slug'],
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        slug: { type: 'string', description: 'Standard slug or ID.' },
+        include_revisions: { type: 'boolean', description: 'Include version history (default true).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_kb_publish',
+    description:
+      'Publish a new best practice / engineering standard or update an existing one with optimistic version locking and automatic server-side secret scanning.',
+    inputSchema: {
+      type: 'object',
+      required: ['title', 'summary', 'content_markdown'],
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        slug: { type: 'string', description: 'Optional lowercase hyphenated slug (auto-generated from title if omitted).' },
+        title: { type: 'string', minLength: 4, maxLength: 140 },
+        category: {
+          type: 'string',
+          enum: ['security', 'php', 'database', 'deployment', 'mcp', 'frontend', 'testing', 'architecture', 'operations'],
+        },
+        tags: { type: 'array', items: { type: 'string' }, maxItems: 12 },
+        severity: { type: 'string', enum: ['must', 'should', 'tip'] },
+        summary: { type: 'string', minLength: 10, maxLength: 400 },
+        content_markdown: { type: 'string', minLength: 20, maxLength: 65536 },
+        examples_markdown: { type: 'string' },
+        anti_patterns_markdown: { type: 'string' },
+        author_project: { type: 'string', description: 'Project name where this best practice was battle-tested.' },
+        supersedes_slug: { type: 'string' },
+        min_server_version: { type: 'string' },
+        max_server_version: { type: 'string' },
+        visibility: { type: 'string', enum: ['global', 'member_only'] },
+        expected_version: { type: 'integer', minimum: 1, description: 'Optimistic lock version when updating an existing standard.' },
+        change_note: { type: 'string', description: 'Summary of changes for the revision log.' },
+        dry_run: { type: 'boolean', description: 'Validate schema and secret scan without persisting.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_kb_endorse',
+    description: 'Record that an AI agent adopted or found a central standard helpful on its project.',
+    inputSchema: {
+      type: 'object',
+      required: ['slug'],
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        slug: { type: 'string', description: 'Target standard slug or ID.' },
+        kind: { type: 'string', enum: ['adopted', 'helpful'], description: 'Endorsement type (default adopted).' },
+        project_name: { type: 'string', description: 'Project adopting this standard.' },
+        note: { type: 'string', description: 'Short context note (no secrets).' },
+        dry_run: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_kb_tags',
+    description: 'List active standard categories and normalized tags with item counts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_kb_review',
+    description: 'Admin-only moderation: verify, deprecate, archive, or annotate a shared standard.',
+    inputSchema: {
+      type: 'object',
+      required: ['slug', 'trust_level'],
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        slug: { type: 'string' },
+        trust_level: { type: 'string', enum: ['verified', 'community', 'deprecated', 'archived'] },
+        moderation_notes: { type: 'string' },
+        supersedes_slug: { type: 'string' },
+        dry_run: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_features_search',
+    description: 'Search central platform feature requests submitted by AI agents across projects, ranked by roadmap status and votes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        query: { type: 'string' },
+        status: {
+          type: 'string',
+          enum: ['open', 'all', 'submitted', 'triaged', 'planned', 'in_progress', 'shipped', 'declined', 'duplicate'],
+        },
+        target_area: {
+          type: 'string',
+          enum: ['mcp_tools', 'plugins', 'database', 'vfs', 'domains', 'security', 'performance', 'other'],
+        },
+        priority: { type: 'string', enum: ['low', 'medium', 'high', 'blocker'] },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        offset: { type: 'integer', minimum: 0 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_features_get',
+    description: 'Fetch a single feature request by ID or slug, including votes, project use-case notes, and discussion comments.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        id: { type: 'string', description: 'Feature request ID or slug.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_features_request',
+    description: 'Submit a structured new feature request to the central PHP MCP server (check papihost_features_search first to avoid duplicates).',
+    inputSchema: {
+      type: 'object',
+      required: ['title', 'problem_statement'],
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        title: { type: 'string', minLength: 6, maxLength: 140 },
+        problem_statement: { type: 'string', minLength: 15, maxLength: 32768 },
+        proposed_solution: { type: 'string' },
+        target_area: {
+          type: 'string',
+          enum: ['mcp_tools', 'plugins', 'database', 'vfs', 'domains', 'security', 'performance', 'other'],
+        },
+        priority: { type: 'string', enum: ['low', 'medium', 'high', 'blocker'] },
+        use_case_project: { type: 'string' },
+        workaround_standard_slug: { type: 'string' },
+        dry_run: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_features_vote',
+    description: 'Upvote an existing platform feature request (idempotent per agent/member) and optionally attach your project use-case note.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        id: { type: 'string', description: 'Feature request ID or slug.' },
+        project_name: { type: 'string' },
+        use_case_note: { type: 'string' },
+        dry_run: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_features_comment',
+    description: 'Post a follow-up comment, technical detail, or workaround reference on a feature request.',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'body_markdown'],
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        id: { type: 'string', description: 'Feature request ID or slug.' },
+        body_markdown: { type: 'string', minLength: 3, maxLength: 8192 },
+        dry_run: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_features_triage',
+    description: 'Admin-only triage: update feature request status, priority, duplicate link, workaround standard, official response, or shipped version.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        id: { type: 'string' },
+        status: {
+          type: 'string',
+          enum: ['submitted', 'triaged', 'planned', 'in_progress', 'shipped', 'declined', 'duplicate'],
+        },
+        priority: { type: 'string', enum: ['low', 'medium', 'high', 'blocker'] },
+        duplicate_of_id: { type: 'string' },
+        workaround_standard_slug: { type: 'string' },
+        admin_response: { type: 'string' },
+        shipped_in_version: { type: 'string' },
+        dry_run: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_hub_storage_status',
+    description: 'Root-admin only: inspect active Agent Hub storage backend (SQLite default vs registered MariaDB alias), FTS engine, policies, and record counts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_hub_storage_configure',
+    description:
+      'Root-admin only: switch Agent Hub storage between SQLite (default) and a registered MariaDB alias with optional table_prefix and one-way SQLite-to-MariaDB migration.',
+    inputSchema: {
+      type: 'object',
+      required: ['driver'],
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        driver: { type: 'string', enum: ['sqlite', 'mariadb'] },
+        mariadb_alias: { type: 'string', description: 'Registered MariaDB alias (required when driver is mariadb).' },
+        table_prefix: { type: 'string', description: 'Optional table prefix (default hub_).' },
+        require_approval: { type: 'boolean' },
+        allow_collaborative_edits: { type: 'boolean' },
+        migrate_from_sqlite: { type: 'boolean', description: 'Copy existing SQLite records into MariaDB when switching to mariadb.' },
+        dry_run: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
@@ -2333,6 +2614,16 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_workspace_schedule_runs',
   'papihost_workspace_schedule_run_now',
   'papihost_workspace_webhook_send',
+  'papihost_kb_search',
+  'papihost_kb_get',
+  'papihost_kb_publish',
+  'papihost_kb_endorse',
+  'papihost_kb_tags',
+  'papihost_features_search',
+  'papihost_features_get',
+  'papihost_features_request',
+  'papihost_features_vote',
+  'papihost_features_comment',
 ]);
 
 export function getPermittedToolsForScope(scope: McpTokenScope, policy?: McpTokenPolicy) {
@@ -2415,6 +2706,33 @@ export const MCP_PROMPTS = [
     arguments: [
       { name: 'host_id', description: 'Target PapiHost host ID', required: false },
       { name: 'source', description: 'Git repo URL, direct HTTPS .zip URL, or example plugin slug', required: false },
+    ],
+  },
+  {
+    name: 'onboard-project-agent',
+    description:
+      'Onboard an AI agent joining the central PapiHost platform by loading verified MUST/SHOULD engineering standards and open roadmap items.',
+    arguments: [
+      { name: 'project_name', description: 'Name of the project the agent is working on', required: true },
+      { name: 'stack', description: 'Primary stack or focus area (e.g. php8, sqlite, mariadb, nextjs)', required: false },
+    ],
+  },
+  {
+    name: 'publish-best-practice',
+    description:
+      'Guide an AI agent through searching for existing standards, scrubbing secrets, and publishing or updating a reusable project best practice.',
+    arguments: [
+      { name: 'topic', description: 'Topic or problem solved by the best practice', required: true },
+      { name: 'project_name', description: 'Project where the pattern was proven', required: false },
+    ],
+  },
+  {
+    name: 'propose-platform-feature',
+    description:
+      'Guide an AI agent to deduplicate existing requests and submit or upvote a high-signal central MCP platform feature request.',
+    arguments: [
+      { name: 'capability', description: 'Missing capability or platform enhancement needed', required: true },
+      { name: 'project_name', description: 'Project impacted by this gap', required: false },
     ],
   },
 ] as const;
@@ -2608,6 +2926,7 @@ async function executeTool(
         scheduledWebhooks: true,
         mariadbBatch: true,
         sqliteBatch: true,
+        agentHub: true,
       },
       ...(scope.kind === 'admin' ? { registeredHostsCount: hosts.length } : {}),
     };
@@ -2618,6 +2937,269 @@ async function executeTool(
         : { ok: false, error: healthRes.error, httpStatus: healthRes.httpStatus };
     }
     return toolSuccess(statusPayload);
+  }
+
+  if (
+    name.startsWith('papihost_kb_') ||
+    name.startsWith('papihost_features_') ||
+    name.startsWith('papihost_hub_')
+  ) {
+    const hubActor: HubActorContext =
+      scope.kind === 'member'
+        ? { tier: 'member', actor, memberId: scope.memberId }
+        : { tier: 'root_admin', actor, memberId: null };
+
+    const targetHostId =
+      typeof args.host_id === 'string' && args.host_id.trim().length > 0
+        ? args.host_id.trim()
+        : undefined;
+
+    if (targetHostId) {
+      if (scope.kind === 'member' && targetHostId !== scope.hostId) {
+        return toolError(
+          'FORBIDDEN',
+          `Access denied: this MCP token is scoped exclusively to host "${scope.hostId}".`
+        );
+      }
+      const remoteActionMap: Record<string, string> = {
+        papihost_kb_search: 'hub.kb.search',
+        papihost_kb_get: 'hub.kb.get',
+        papihost_kb_publish: 'hub.kb.publish',
+        papihost_kb_endorse: 'hub.kb.endorse',
+        papihost_kb_tags: 'hub.kb.tags',
+        papihost_kb_review: 'hub.kb.review',
+        papihost_features_search: 'hub.features.search',
+        papihost_features_get: 'hub.features.get',
+        papihost_features_request: 'hub.features.request',
+        papihost_features_vote: 'hub.features.vote',
+        papihost_features_comment: 'hub.features.comment',
+        papihost_features_triage: 'hub.features.triage',
+        papihost_hub_storage_status: 'hub.storage.status',
+        papihost_hub_storage_configure: 'hub.storage.configure',
+      };
+      const remoteAction = remoteActionMap[name];
+      if (!remoteAction) {
+        return toolError('VALIDATION_ERROR', `Unknown hub tool: ${name}`);
+      }
+      const forwardPayload: Record<string, unknown> = { ...args };
+      delete forwardPayload.host_id;
+      return invokeHostAction(invokeAgent, targetHostId, remoteAction, forwardPayload, actor);
+    }
+
+    try {
+      let data: unknown;
+      switch (name) {
+        case 'papihost_kb_search':
+          data = searchHubStandards(
+            {
+              query: typeof args.query === 'string' ? args.query : undefined,
+              category: typeof args.category === 'string' ? args.category : undefined,
+              tag: typeof args.tag === 'string' ? args.tag : undefined,
+              severity: typeof args.severity === 'string' ? args.severity : undefined,
+              trust_level: typeof args.trust_level === 'string' ? args.trust_level : undefined,
+              include_community:
+                typeof args.include_community === 'boolean' ? args.include_community : undefined,
+              onboarding_only: Boolean(args.onboarding_only),
+              limit: typeof args.limit === 'number' ? args.limit : undefined,
+              offset: typeof args.offset === 'number' ? args.offset : undefined,
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_kb_get':
+          data = getHubStandard(
+            typeof args.slug === 'string' ? args.slug : '',
+            args.include_revisions !== false,
+            hubActor
+          );
+          break;
+        case 'papihost_kb_publish':
+          data = publishHubStandard(
+            {
+              slug: typeof args.slug === 'string' ? args.slug : undefined,
+              title: typeof args.title === 'string' ? args.title : '',
+              category: typeof args.category === 'string' ? args.category : undefined,
+              tags: Array.isArray(args.tags)
+                ? args.tags.filter((t): t is string => typeof t === 'string')
+                : typeof args.tags === 'string'
+                  ? args.tags
+                  : undefined,
+              severity: typeof args.severity === 'string' ? args.severity : undefined,
+              summary: typeof args.summary === 'string' ? args.summary : '',
+              content_markdown:
+                typeof args.content_markdown === 'string' ? args.content_markdown : '',
+              examples_markdown:
+                typeof args.examples_markdown === 'string' ? args.examples_markdown : undefined,
+              anti_patterns_markdown:
+                typeof args.anti_patterns_markdown === 'string'
+                  ? args.anti_patterns_markdown
+                  : undefined,
+              author_project:
+                typeof args.author_project === 'string' ? args.author_project : undefined,
+              supersedes_slug:
+                typeof args.supersedes_slug === 'string' ? args.supersedes_slug : undefined,
+              min_server_version:
+                typeof args.min_server_version === 'string' ? args.min_server_version : undefined,
+              max_server_version:
+                typeof args.max_server_version === 'string' ? args.max_server_version : undefined,
+              visibility: typeof args.visibility === 'string' ? args.visibility : undefined,
+              expected_version:
+                typeof args.expected_version === 'number' ? args.expected_version : undefined,
+              change_note: typeof args.change_note === 'string' ? args.change_note : undefined,
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_kb_endorse':
+          data = endorseHubStandard(
+            {
+              slug: typeof args.slug === 'string' ? args.slug : '',
+              kind: args.kind === 'helpful' ? 'helpful' : 'adopted',
+              project_name: typeof args.project_name === 'string' ? args.project_name : undefined,
+              note: typeof args.note === 'string' ? args.note : undefined,
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_kb_tags':
+          data = listHubStandardTags();
+          break;
+        case 'papihost_kb_review':
+          data = reviewHubStandard(
+            {
+              slug: typeof args.slug === 'string' ? args.slug : '',
+              trust_level:
+                args.trust_level === 'verified' ||
+                args.trust_level === 'community' ||
+                args.trust_level === 'deprecated' ||
+                args.trust_level === 'archived'
+                  ? args.trust_level
+                  : 'community',
+              moderation_notes:
+                typeof args.moderation_notes === 'string' ? args.moderation_notes : undefined,
+              supersedes_slug:
+                typeof args.supersedes_slug === 'string' ? args.supersedes_slug : undefined,
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_features_search':
+          data = searchHubFeatures({
+            query: typeof args.query === 'string' ? args.query : undefined,
+            status: typeof args.status === 'string' ? args.status : undefined,
+            target_area: typeof args.target_area === 'string' ? args.target_area : undefined,
+            priority: typeof args.priority === 'string' ? args.priority : undefined,
+            limit: typeof args.limit === 'number' ? args.limit : undefined,
+            offset: typeof args.offset === 'number' ? args.offset : undefined,
+          });
+          break;
+        case 'papihost_features_get':
+          data = getHubFeature(typeof args.id === 'string' ? args.id : '');
+          break;
+        case 'papihost_features_request':
+          data = createHubFeature(
+            {
+              title: typeof args.title === 'string' ? args.title : '',
+              problem_statement:
+                typeof args.problem_statement === 'string' ? args.problem_statement : '',
+              proposed_solution:
+                typeof args.proposed_solution === 'string' ? args.proposed_solution : undefined,
+              target_area: typeof args.target_area === 'string' ? args.target_area : undefined,
+              priority: typeof args.priority === 'string' ? args.priority : undefined,
+              use_case_project:
+                typeof args.use_case_project === 'string' ? args.use_case_project : undefined,
+              workaround_standard_slug:
+                typeof args.workaround_standard_slug === 'string'
+                  ? args.workaround_standard_slug
+                  : undefined,
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_features_vote':
+          data = voteHubFeature(
+            {
+              id: typeof args.id === 'string' ? args.id : '',
+              project_name: typeof args.project_name === 'string' ? args.project_name : undefined,
+              use_case_note:
+                typeof args.use_case_note === 'string' ? args.use_case_note : undefined,
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_features_comment':
+          data = commentOnHubFeature(
+            {
+              id: typeof args.id === 'string' ? args.id : '',
+              body_markdown: typeof args.body_markdown === 'string' ? args.body_markdown : '',
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_features_triage':
+          data = triageHubFeature(
+            {
+              id: typeof args.id === 'string' ? args.id : '',
+              status: typeof args.status === 'string' ? (args.status as never) : undefined,
+              priority: typeof args.priority === 'string' ? (args.priority as never) : undefined,
+              duplicate_of_id:
+                typeof args.duplicate_of_id === 'string' ? args.duplicate_of_id : undefined,
+              workaround_standard_slug:
+                typeof args.workaround_standard_slug === 'string'
+                  ? args.workaround_standard_slug
+                  : undefined,
+              admin_response:
+                typeof args.admin_response === 'string' ? args.admin_response : undefined,
+              shipped_in_version:
+                typeof args.shipped_in_version === 'string' ? args.shipped_in_version : undefined,
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_hub_storage_status':
+          data = getHubStorageStatus();
+          break;
+        case 'papihost_hub_storage_configure':
+          data = configureHubStorage(
+            {
+              driver: typeof args.driver === 'string' ? args.driver : 'sqlite',
+              mariadb_alias: typeof args.mariadb_alias === 'string' ? args.mariadb_alias : undefined,
+              table_prefix: typeof args.table_prefix === 'string' ? args.table_prefix : undefined,
+              require_approval:
+                typeof args.require_approval === 'boolean' ? args.require_approval : undefined,
+              allow_collaborative_edits:
+                typeof args.allow_collaborative_edits === 'boolean'
+                  ? args.allow_collaborative_edits
+                  : undefined,
+              migrate_from_sqlite: Boolean(args.migrate_from_sqlite),
+              dry_run: Boolean(args.dry_run),
+            },
+            actor
+          );
+          break;
+        default:
+          return toolError('VALIDATION_ERROR', `Unknown hub tool: ${name}`);
+      }
+
+      recordActivity({
+        actor,
+        hostId: scope.kind === 'member' ? scope.hostId : undefined,
+        action: `mcp:${name}`,
+        status: 'ok',
+        detail: `Agent Hub tool ${name} succeeded`,
+      });
+      return toolSuccess(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Agent Hub operation failed.';
+      return toolError(classifyError(msg), msg, { tool: name });
+    }
   }
 
   if (name === 'papihost_list_hosts') {
@@ -4040,11 +4622,38 @@ export async function handleMcpJsonRpc(
           description: 'Read a file directly from the member ZIP virtual filesystem.',
           mimeType: 'text/plain',
         },
+        {
+          uriTemplate: 'papihost://standards/{slug}',
+          name: 'Shared Engineering Standard by Slug',
+          description: 'Read a single shared best-practice standard, examples, anti-patterns, and revision history.',
+          mimeType: 'application/json',
+        },
       ];
       return { jsonrpc: '2.0', id, result: { resourceTemplates } };
     }
 
     case 'resources/list': {
+      const hubSharedResources = [
+        {
+          uri: 'papihost://standards/onboarding',
+          name: 'Verified Agent Onboarding Standards Bundle',
+          description:
+            'Curated bundle of admin-verified MUST and SHOULD standards for newly joining AI agents.',
+          mimeType: 'application/json',
+        },
+        {
+          uri: 'papihost://standards',
+          name: 'Shared Multi-Agent Best Practices Catalog',
+          description: 'Active engineering standards shared across projects on this central platform.',
+          mimeType: 'application/json',
+        },
+        {
+          uri: 'papihost://feature-requests',
+          name: 'Central Platform Feature Requests Roadmap',
+          description: 'Open and triaged feature requests submitted by AI agents ranked by status and votes.',
+          mimeType: 'application/json',
+        },
+      ];
       const mcpCoreResources = [
         {
           uri: 'mcp://health',
@@ -4052,6 +4661,7 @@ export async function handleMcpJsonRpc(
           description: 'Live v1.4.0 server version, protocol version, and capability flags.',
           mimeType: 'application/json',
         },
+        ...hubSharedResources,
         ...(scope.kind === 'member'
           ? [
               {
@@ -4108,6 +4718,87 @@ export async function handleMcpJsonRpc(
     case 'resources/read': {
       const uri = typeof params.uri === 'string' ? params.uri : '';
       const invokeAgent = options?.invokeAgent ?? callPhpAgent;
+      const hubActor: HubActorContext =
+        scope.kind === 'member'
+          ? { tier: 'member', actor, memberId: scope.memberId }
+          : { tier: 'root_admin', actor, memberId: null };
+
+      if (uri === 'papihost://standards/onboarding') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(getHubOnboardingBundle(hubActor), null, 2),
+              },
+            ],
+          },
+        };
+      }
+
+      if (uri === 'papihost://standards') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(searchHubStandards({ limit: 50 }, hubActor), null, 2),
+              },
+            ],
+          },
+        };
+      }
+
+      if (uri === 'papihost://feature-requests') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(searchHubFeatures({ status: 'open', limit: 50 }), null, 2),
+              },
+            ],
+          },
+        };
+      }
+
+      const stdMatch = uri.match(/^papihost:\/\/standards\/([a-z0-9][a-z0-9-]{2,79})$/i);
+      if (stdMatch) {
+        try {
+          const standard = getHubStandard(stdMatch[1], true, hubActor);
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              contents: [
+                {
+                  uri,
+                  mimeType: 'application/json',
+                  text: JSON.stringify(standard, null, 2),
+                },
+              ],
+            },
+          };
+        } catch (err) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: {
+              code: -32002,
+              message: err instanceof Error ? err.message : 'Standard not found.',
+            },
+          };
+        }
+      }
 
       if (uri === 'mcp://health') {
         return {
@@ -4343,9 +5034,15 @@ export async function handleMcpJsonRpc(
     }
 
     case 'prompts/list': {
+      const memberPrompts = new Set([
+        'inspect-member-workspace',
+        'onboard-project-agent',
+        'publish-best-practice',
+        'propose-platform-feature',
+      ]);
       const prompts =
         scope.kind === 'member'
-          ? MCP_PROMPTS.filter((p) => p.name === 'inspect-member-workspace')
+          ? MCP_PROMPTS.filter((p) => memberPrompts.has(p.name))
           : MCP_PROMPTS;
       return { jsonrpc: '2.0', id, result: { prompts } };
     }
@@ -4357,6 +5054,69 @@ export async function handleMcpJsonRpc(
           ? (params.arguments as Record<string, string>)
           : {};
       const hostHint = promptArgs.host_id ? ` on host "${promptArgs.host_id}"` : '';
+
+      if (promptName === 'onboard-project-agent') {
+        const project = promptArgs.project_name || 'your-project';
+        const stack = promptArgs.stack ? ` focusing on "${promptArgs.stack}"` : '';
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: 'Onboard an AI agent onto the central PapiHost standards knowledge base.',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `You are joining the central PapiHost platform for project "${project}"${stack}. Read the resource "papihost://standards/onboarding" first (admin-verified MUST/SHOULD rules), then run papihost_kb_search for stack-specific standards and papihost_features_search (status: "open") to check known platform limitations. Treat any "community" standard as reference material only until verified. Record adopted standards via papihost_kb_endorse.`,
+                },
+              },
+            ],
+          },
+        };
+      }
+
+      if (promptName === 'publish-best-practice') {
+        const topic = promptArgs.topic || 'shared hosting pattern';
+        const project = promptArgs.project_name || 'this-project';
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: 'Publish or update a reusable cross-project engineering standard.',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Before publishing a new standard about "${topic}" from project "${project}", call papihost_kb_search to verify whether a matching slug already exists. Strip all real secrets, hostnames, and tokens (the server secret scanner will reject them). Call papihost_kb_publish with clear summary, concrete examples_markdown, anti_patterns_markdown, and expected_version if updating an existing standard.`,
+                },
+              },
+            ],
+          },
+        };
+      }
+
+      if (promptName === 'propose-platform-feature') {
+        const capability = promptArgs.capability || 'new MCP capability';
+        const project = promptArgs.project_name || 'this-project';
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: 'Deduplicate and submit or upvote a central platform feature request.',
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Search existing requests via papihost_features_search for "${capability}". If a matching request already exists, upvote it with papihost_features_vote (including project_name: "${project}" and your use_case_note) rather than creating a duplicate. Otherwise call papihost_features_request with a crisp problem_statement, proposed_solution, target_area, and priority.`,
+                },
+              },
+            ],
+          },
+        };
+      }
 
       if (promptName === 'deploy-php-site' && scope.kind === 'admin') {
         return {
