@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   ThumbsUp,
   X,
 } from 'lucide-react';
@@ -35,9 +36,10 @@ import {
   type HubStorageDriver,
   type HubTrustLevel,
 } from '@/lib/agentHub';
+import AgentHubAutoFeedTab from './AgentHubAutoFeedTab';
 import { formatShortTime, type HostItem } from './types';
 
-type HubTab = 'standards' | 'features' | 'storage';
+type HubTab = 'standards' | 'features' | 'autofeed' | 'storage';
 
 interface StorageStatusPayload {
   enabled: boolean;
@@ -78,7 +80,7 @@ interface AgentHubPanelProps {
   onTabChange?: (tab: HubTab) => void;
 }
 
-const HUB_TABS: readonly HubTab[] = ['standards', 'features', 'storage'];
+const HUB_TABS: readonly HubTab[] = ['standards', 'features', 'autofeed', 'storage'];
 
 function normalizeHubTab(tab?: string): HubTab {
   return tab && HUB_TABS.includes(tab as HubTab) ? (tab as HubTab) : 'standards';
@@ -963,6 +965,7 @@ export default function AgentHubPanel({
           [
             { id: 'standards', label: 'Best Practices & Standards', icon: BookMarked },
             { id: 'features', label: 'Feature Requests', icon: Lightbulb },
+            { id: 'autofeed', label: 'Auto-Feed', icon: Sparkles },
             { id: 'storage', label: 'Storage & Policies', icon: Database },
           ] as const
         ).map((tab) => {
@@ -2204,6 +2207,24 @@ export default function AgentHubPanel({
             </div>
           </div>
         </div>
+      )}
+      {/* TAB 4: AUTO-FEED AUTOMATION & GEMINI DISTILLER */}
+      {activeTab === 'autofeed' && (
+        <AgentHubAutoFeedTab
+          token={token}
+          activeHost={activeHost}
+          targetScope={targetScope}
+          onPublished={async (slug) => {
+            await loadHubOverview();
+            if (slug) {
+              setSelectedStdSlug(slug);
+            }
+          }}
+          onOpenStandard={(slug) => {
+            setSelectedStdSlug(slug);
+            setActiveTab('standards');
+          }}
+        />
       )}
     </div>
   );
