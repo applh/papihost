@@ -312,6 +312,57 @@ export default function AgentHubPanel({ token, activeHost }: AgentHubPanelProps)
     [token]
   );
 
+  const applyOverviewPayload = useCallback((data: Record<string, unknown>) => {
+    const nextStorage = data.storage as StorageStatusPayload;
+    const nextStandards =
+      ((data.standards as { standards?: HubStandardRecord[] } | undefined)?.standards) || [];
+    const nextFeatures =
+      ((data.features as { feature_requests?: HubFeatureRequestRecord[] } | undefined)
+        ?.feature_requests) || [];
+    const nextAliases = (data.availableMariaDbAliases as MariaDbAliasOption[]) || [];
+
+    setStorage(nextStorage);
+    setStandards(nextStandards);
+    setFeatures(nextFeatures);
+    setMariaDbAliases(nextAliases);
+
+    if (nextStorage) {
+      setCfgDriver(nextStorage.driver || 'sqlite');
+      setCfgAlias(nextStorage.mariadb_alias || nextAliases[0]?.alias || '');
+      setCfgPrefix(nextStorage.table_prefix || 'hub_');
+      setCfgRequireApproval(Boolean(nextStorage.require_approval));
+      setCfgAllowCollab(nextStorage.allow_collaborative_edits !== false);
+    }
+
+    setSelectedStdSlug((curr) => {
+      const nextSlug =
+        curr && nextStandards.some((s) => s.slug === curr)
+          ? curr
+          : nextStandards[0]?.slug ?? null;
+      const nextStd = nextStandards.find((s) => s.slug === nextSlug);
+      if (nextStd) {
+        setReviewTrust(nextStd.trust_level);
+        setReviewNotes(nextStd.moderation_notes || '');
+      }
+      return nextSlug;
+    });
+    setSelectedFeatureId((curr) => {
+      const nextId =
+        curr && nextFeatures.some((f) => f.id === curr)
+          ? curr
+          : nextFeatures[0]?.id ?? null;
+      const nextFeat = nextFeatures.find((f) => f.id === nextId);
+      if (nextFeat) {
+        setTriageStatus(nextFeat.status);
+        setTriagePriority(nextFeat.priority);
+        setTriageResponse(nextFeat.admin_response || '');
+        setTriageWorkaround(nextFeat.workaround_standard_slug || '');
+        setTriageShippedVersion(nextFeat.shipped_in_version || '');
+      }
+      return nextId;
+    });
+  }, []);
+
   const loadHubOverview = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -324,45 +375,40 @@ export default function AgentHubPanel({ token, activeHost }: AgentHubPanelProps)
         setError(data.error || 'Failed to load Agent Hub data.');
         return;
       }
-
-      const nextStorage = data.storage as StorageStatusPayload;
-      const nextStandards = (data.standards?.standards as HubStandardRecord[]) || [];
-      const nextFeatures = (data.features?.feature_requests as HubFeatureRequestRecord[]) || [];
-      const nextAliases = (data.availableMariaDbAliases as MariaDbAliasOption[]) || [];
-
-      setStorage(nextStorage);
-      setStandards(nextStandards);
-      setFeatures(nextFeatures);
-      setMariaDbAliases(nextAliases);
-
-      if (nextStorage) {
-        setCfgDriver(nextStorage.driver || 'sqlite');
-        setCfgAlias(nextStorage.mariadb_alias || nextAliases[0]?.alias || '');
-        setCfgPrefix(nextStorage.table_prefix || 'hub_');
-        setCfgRequireApproval(Boolean(nextStorage.require_approval));
-        setCfgAllowCollab(nextStorage.allow_collaborative_edits !== false);
-      }
-
-      setSelectedStdSlug((curr) =>
-        curr && nextStandards.some((s) => s.slug === curr)
-          ? curr
-          : nextStandards[0]?.slug ?? null
-      );
-      setSelectedFeatureId((curr) =>
-        curr && nextFeatures.some((f) => f.id === curr)
-          ? curr
-          : nextFeatures[0]?.id ?? null
-      );
+      applyOverviewPayload(data);
     } catch {
       setError('Network error while contacting the Agent Hub API.');
     } finally {
       setLoading(false);
     }
-  }, [hostQuerySuffix, token]);
+  }, [applyOverviewPayload, hostQuerySuffix, token]);
 
   useEffect(() => {
-    void loadHubOverview();
-  }, [loadHubOverview]);
+    let cancelled = false;
+    fetch(`/api/hub${hostQuerySuffix}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async (res) => ({ ok: res.ok, data: await res.json() }))
+      .then(({ ok, data }) => {
+        if (cancelled) return;
+        if (!ok || !data.ok) {
+          setError(data.error || 'Failed to load Agent Hub data.');
+          setLoading(false);
+          return;
+        }
+        setError(null);
+        applyOverviewPayload(data);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setError('Network error while contacting the Agent Hub API.');
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyOverviewPayload, hostQuerySuffix, token]);
 
   // Load standard revisions when selection changes
   const selectedStandard = useMemo(
@@ -372,13 +418,7 @@ export default function AgentHubPanel({ token, activeHost }: AgentHubPanelProps)
 
   useEffect(() => {
     if (!selectedStdSlug) {
-      setSelectedStdRevisions([]);
       return;
-    }
-    const current = standards.find((s) => s.slug === selectedStdSlug);
-    if (current) {
-      setReviewTrust(current.trust_level);
-      setReviewNotes(current.moderation_notes || '');
     }
     let cancelled = false;
     const qs = new URLSearchParams({ slug: selectedStdSlug });
@@ -390,8 +430,14 @@ export default function AgentHubPanel({ token, activeHost }: AgentHubPanelProps)
     })
       .then((r) => r.json())
       .then((data) => {
-        if (!cancelled && data.ok && Array.isArray(data.revisions)) {
+        if (cancelled || !data.ok) return;
+        if (Array.isArray(data.revisions)) {
           setSelectedStdRevisions(data.revisions as HubStandardRevision[]);
+        }
+        const std = data.standard as HubStandardRecord | undefined;
+        if (std) {
+          setReviewTrust(std.trust_level);
+          setReviewNotes(std.moderation_notes || '');
         }
       })
       .catch(() => {
@@ -400,7 +446,7 @@ export default function AgentHubPanel({ token, activeHost }: AgentHubPanelProps)
     return () => {
       cancelled = true;
     };
-  }, [selectedStdSlug, standards, targetScope, activeHost?.id, token]);
+  }, [selectedStdSlug, targetScope, activeHost?.id, token]);
 
   // Load feature votes & comments when selection changes
   const selectedFeature = useMemo(
@@ -410,17 +456,7 @@ export default function AgentHubPanel({ token, activeHost }: AgentHubPanelProps)
 
   useEffect(() => {
     if (!selectedFeatureId) {
-      setSelectedFeatureVotes([]);
-      setSelectedFeatureComments([]);
       return;
-    }
-    const current = features.find((f) => f.id === selectedFeatureId);
-    if (current) {
-      setTriageStatus(current.status);
-      setTriagePriority(current.priority);
-      setTriageResponse(current.admin_response || '');
-      setTriageWorkaround(current.workaround_standard_slug || '');
-      setTriageShippedVersion(current.shipped_in_version || '');
     }
     let cancelled = false;
     const qs = new URLSearchParams({ id: selectedFeatureId });
@@ -432,9 +468,16 @@ export default function AgentHubPanel({ token, activeHost }: AgentHubPanelProps)
     })
       .then((r) => r.json())
       .then((data) => {
-        if (!cancelled && data.ok) {
-          setSelectedFeatureVotes((data.votes as HubFeatureVote[]) || []);
-          setSelectedFeatureComments((data.comments as HubFeatureComment[]) || []);
+        if (cancelled || !data.ok) return;
+        setSelectedFeatureVotes((data.votes as HubFeatureVote[]) || []);
+        setSelectedFeatureComments((data.comments as HubFeatureComment[]) || []);
+        const feat = data.feature_request as HubFeatureRequestRecord | undefined;
+        if (feat) {
+          setTriageStatus(feat.status);
+          setTriagePriority(feat.priority);
+          setTriageResponse(feat.admin_response || '');
+          setTriageWorkaround(feat.workaround_standard_slug || '');
+          setTriageShippedVersion(feat.shipped_in_version || '');
         }
       })
       .catch(() => {
@@ -443,7 +486,7 @@ export default function AgentHubPanel({ token, activeHost }: AgentHubPanelProps)
     return () => {
       cancelled = true;
     };
-  }, [selectedFeatureId, features, targetScope, activeHost?.id, token]);
+  }, [selectedFeatureId, targetScope, activeHost?.id, token]);
 
   const filteredStandards = useMemo(() => {
     const q = stdQuery.trim().toLowerCase();
@@ -993,6 +1036,9 @@ export default function AgentHubPanel({ token, activeHost }: AgentHubPanelProps)
                       onClick={() => {
                         setShowPublishForm(false);
                         setSelectedStdSlug(std.slug);
+                        setSelectedStdRevisions([]);
+                        setReviewTrust(std.trust_level);
+                        setReviewNotes(std.moderation_notes || '');
                       }}
                       className={`w-full text-left px-4 py-3.5 transition-colors block ${
                         selected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
@@ -1510,6 +1556,13 @@ export default function AgentHubPanel({ token, activeHost }: AgentHubPanelProps)
                         onClick={() => {
                           setShowFeatureForm(false);
                           setSelectedFeatureId(feat.id);
+                          setSelectedFeatureVotes([]);
+                          setSelectedFeatureComments([]);
+                          setTriageStatus(feat.status);
+                          setTriagePriority(feat.priority);
+                          setTriageResponse(feat.admin_response || '');
+                          setTriageWorkaround(feat.workaround_standard_slug || '');
+                          setTriageShippedVersion(feat.shipped_in_version || '');
                         }}
                         className="flex-1 min-w-0 text-left"
                       >
