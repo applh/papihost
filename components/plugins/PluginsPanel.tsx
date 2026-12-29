@@ -65,10 +65,25 @@ interface PluginsPanelProps {
   token: string;
   activeHost: HostItem | null;
   onNavigate: (section: NavSection) => void;
+  initialTab?: string;
+  onTabChange?: (tab: SubTab) => void;
 }
 
 type SubTab = 'installed' | 'install' | 'registry' | 'ecosystems' | 'examples' | 'validator';
 type InstallMode = 'upload' | 'url' | 'git';
+
+const PLUGIN_SUB_TABS: readonly SubTab[] = [
+  'installed',
+  'install',
+  'registry',
+  'ecosystems',
+  'examples',
+  'validator',
+];
+
+function normalizePluginSubTab(tab?: string): SubTab {
+  return tab && PLUGIN_SUB_TABS.includes(tab as SubTab) ? (tab as SubTab) : 'installed';
+}
 
 const STARTER_PHP_CODE = `<?php
 declare(strict_types=1);
@@ -159,8 +174,28 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export default function PluginsPanel({ token, activeHost, onNavigate }: PluginsPanelProps) {
-  const [subTab, setSubTab] = useState<SubTab>('installed');
+export default function PluginsPanel({
+  token,
+  activeHost,
+  onNavigate,
+  initialTab,
+  onTabChange,
+}: PluginsPanelProps) {
+  const [uncontrolledTab, setUncontrolledTab] = useState<SubTab>(() =>
+    normalizePluginSubTab(initialTab)
+  );
+  const subTab: SubTab = onTabChange ? normalizePluginSubTab(initialTab) : uncontrolledTab;
+
+  const setSubTab = useCallback(
+    (next: SubTab) => {
+      if (onTabChange) {
+        onTabChange(next);
+      } else {
+        setUncontrolledTab(next);
+      }
+    },
+    [onTabChange]
+  );
   const [notice, setNotice] = useState<{ kind: 'success' | 'error' | 'info'; message: string } | null>(null);
 
   // Remote host plugin state

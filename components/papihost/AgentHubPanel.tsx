@@ -74,6 +74,14 @@ interface MariaDbAliasOption {
 interface AgentHubPanelProps {
   token: string;
   activeHost: HostItem | null;
+  initialTab?: string;
+  onTabChange?: (tab: HubTab) => void;
+}
+
+const HUB_TABS: readonly HubTab[] = ['standards', 'features', 'storage'];
+
+function normalizeHubTab(tab?: string): HubTab {
+  return tab && HUB_TABS.includes(tab as HubTab) ? (tab as HubTab) : 'standards';
 }
 
 const TRUST_COLOR: Record<HubTrustLevel, string> = {
@@ -215,8 +223,25 @@ function renderMarkdownBlocks(markdown: string) {
   );
 }
 
-export default function AgentHubPanel({ token, activeHost }: AgentHubPanelProps) {
-  const [activeTab, setActiveTab] = useState<HubTab>('standards');
+export default function AgentHubPanel({
+  token,
+  activeHost,
+  initialTab,
+  onTabChange,
+}: AgentHubPanelProps) {
+  const [uncontrolledTab, setUncontrolledTab] = useState<HubTab>(() => normalizeHubTab(initialTab));
+  const activeTab: HubTab = onTabChange ? normalizeHubTab(initialTab) : uncontrolledTab;
+
+  const setActiveTab = useCallback(
+    (next: HubTab) => {
+      if (onTabChange) {
+        onTabChange(next);
+      } else {
+        setUncontrolledTab(next);
+      }
+    },
+    [onTabChange]
+  );
   const [targetScope, setTargetScope] = useState<'control_plane' | 'php_host'>('control_plane');
 
   const [loading, setLoading] = useState(true);

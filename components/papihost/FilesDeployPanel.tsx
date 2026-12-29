@@ -93,18 +93,44 @@ interface StagedBundleFile {
   content: string;
 }
 
+type FilesSubTab = 'explorer' | 'deploy' | 'zip-upgrade' | 'backups';
+
+const FILES_SUB_TABS: readonly FilesSubTab[] = ['explorer', 'deploy', 'zip-upgrade', 'backups'];
+
+function normalizeFilesSubTab(tab?: string): FilesSubTab {
+  return tab && FILES_SUB_TABS.includes(tab as FilesSubTab) ? (tab as FilesSubTab) : 'explorer';
+}
+
 interface FilesDeployPanelProps {
   token: string;
   activeHost: HostItem | null;
   onNavigate: (section: NavSection) => void;
+  initialTab?: string;
+  onTabChange?: (tab: FilesSubTab) => void;
 }
 
 export default function FilesDeployPanel({
   token,
   activeHost,
   onNavigate,
+  initialTab,
+  onTabChange,
 }: FilesDeployPanelProps) {
-  const [subTab, setSubTab] = useState<'explorer' | 'deploy' | 'zip-upgrade' | 'backups'>('explorer');
+  const [uncontrolledTab, setUncontrolledTab] = useState<FilesSubTab>(() =>
+    normalizeFilesSubTab(initialTab)
+  );
+  const subTab: FilesSubTab = onTabChange ? normalizeFilesSubTab(initialTab) : uncontrolledTab;
+
+  const setSubTab = useCallback(
+    (next: FilesSubTab) => {
+      if (onTabChange) {
+        onTabChange(next);
+      } else {
+        setUncontrolledTab(next);
+      }
+    },
+    [onTabChange]
+  );
   const [currentDir, setCurrentDir] = useState('');
   const [entries, setEntries] = useState<RemoteFileEntry[]>([]);
   const [loadingList, setLoadingList] = useState(false);

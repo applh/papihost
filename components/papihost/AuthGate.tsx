@@ -9,9 +9,16 @@ import type { AuthStatusResponse } from './types';
 interface AuthGateProps {
   authStatus: AuthStatusResponse;
   onAuthenticated: (token: string) => void;
+  destinationPath?: string;
+  destinationLabel?: string;
 }
 
-export default function AuthGate({ authStatus, onAuthenticated }: AuthGateProps) {
+export default function AuthGate({
+  authStatus,
+  onAuthenticated,
+  destinationPath,
+  destinationLabel,
+}: AuthGateProps) {
   const [passcode, setPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -160,6 +167,17 @@ export default function AuthGate({ authStatus, onAuthenticated }: AuthGateProps)
                   ? 'Enter the admin passcode configured in PAPIHOST_CONFIG.'
                   : 'Enter your claimed admin passcode to unlock host controls and MCP tokens.'}
             </p>
+
+            {destinationPath && destinationPath !== '/console' && destinationPath !== '/console/overview' && (
+              <div className="mb-5 px-3 py-2 bg-blue-50/70 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-center justify-between gap-2">
+                <span className="truncate">
+                  Opens <span className="font-semibold">{destinationLabel || 'panel'}</span> after unlock
+                </span>
+                <span className="font-mono text-[11px] text-blue-700 shrink-0">
+                  {destinationPath}
+                </span>
+              </div>
+            )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>

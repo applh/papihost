@@ -1,9 +1,12 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useRouter, useSearchParams, useSelectedLayoutSegment } from 'next/navigation';
 import {
   BookMarked,
   BookOpen,
+  Check,
   ClipboardList,
   Code2,
   Database,
@@ -13,6 +16,7 @@ import {
   Globe,
   Layers,
   LayoutDashboard,
+  Link2,
   LogOut,
   Mail,
   Menu,
@@ -23,6 +27,12 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import {
+  buildConsoleUrl,
+  CONSOLE_SECTION_META,
+  isValidSectionTab,
+  parseConsoleSection,
+} from '@/lib/consoleRoutes';
 import DomainFormsPanel from '@/components/forms/DomainFormsPanel';
 import PublishedMediaPlayer from '@/components/media/PublishedMediaPlayer';
 import PluginsPanel from '@/components/plugins/PluginsPanel';
@@ -89,15 +99,32 @@ const SECTION_TITLES: Record<NavSection, string> = {
 };
 
 export default function PapiHostApp() {
+  const router = useRouter();
+  const segment = useSelectedLayoutSegment();
+  const searchParams = useSearchParams();
+
+  const activeSection = parseConsoleSection(segment);
+  const urlHostParam = searchParams.get('host')?.trim() || '';
+  const urlTabParam = searchParams.get('tab')?.trim() || '';
+  const urlMemberParam = searchParams.get('member')?.trim() || '';
+  const urlDomainParam = searchParams.get('domain')?.trim() || '';
+  const activeTabParam = isValidSectionTab(activeSection, urlTabParam) ? urlTabParam : undefined;
+
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
-  const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [copiedShortcut, setCopiedShortcut] = useState(false);
 
   const [hosts, setHosts] = useState<HostItem[]>([]);
-  const [selectedHostId, setSelectedHostId] = useState<string>('');
-  const [selectedWorkspaceMemberId, setSelectedWorkspaceMemberId] = useState<string>('');
-  const [selectedFormsDomain, setSelectedFormsDomain] = useState<string>('');
+  const [selectedHostId, setSelectedHostId] = useState<string>(urlHostParam);
+  const [selectedWorkspaceMemberId, setSelectedWorkspaceMemberId] = useState<string>(urlMemberParam);
+  const [selectedFormsDomain, setSelectedFormsDomain] = useState<string>(urlDomainParam);
+  const urlHostRef = useRef<string>(urlHostParam);
+
+  useEffect(() => {
+    urlHostRef.current = urlHostParam;
+  }, [urlHostParam]);
+
   const [mcpTokenDraft, setMcpTokenDraft] = useState<{
     hostId: string;
     memberId: string;
@@ -166,6 +193,8 @@ export default function PapiHostApp() {
       setHosts(nextHosts);
       setActivity((data.activity as ActivityItem[]) || []);
       setSelectedHostId((current) => {
+        const requested = urlHostRef.current;
+        if (requested && nextHosts.some((h) => h.id === requested)) return requested;
         if (current && nextHosts.some((h) => h.id === current)) return current;
         return nextHosts[0]?.id || '';
       });
@@ -213,6 +242,8 @@ export default function PapiHostApp() {
           setHosts(nextHosts);
           setActivity((hostsData.activity as ActivityItem[]) || []);
           setSelectedHostId((current) => {
+            const requested = urlHostRef.current;
+            if (requested && nextHosts.some((h) => h.id === requested)) return requested;
             if (current && nextHosts.some((h) => h.id === current)) return current;
             return nextHosts[0]?.id || '';
           });
@@ -266,6 +297,131 @@ export default function PapiHostApp() {
     [sessionToken]
   );
 
+  const activeHost =
+    (urlHostParam ? hosts.find((h) => h.id === urlHostParam) : null) ||
+    hosts.find((h) => h.id === selectedHostId) ||
+    hosts[0] ||
+    null;
+  const effectiveWorkspaceMemberId = urlMemberParam || selectedWorkspaceMemberId;
+  const effectiveFormsDomain = urlDomainParam || selectedFormsDomain;
+
+  // Include ?host= in generated URLs only when explicitly present or when switching between multiple hosts.
+  const stickyHostParam = useMemo(() => {
+    if (!activeHost) return urlHostParam || undefined;
+    if (hosts.length > 1 && activeHost.id !== hosts[0]?.id) return activeHost.id;
+    if (urlHostParam && urlHostParam === activeHost.id) return activeHost.id;
+    return undefined;
+  }, [activeHost, hosts, urlHostParam]);
+
+  const currentUrl = useMemo(
+    () =>
+      buildConsoleUrl(activeSection, {
+        host: stickyHostParam,
+        tab: activeTabParam,
+        member:
+          activeSection === 'workspaces' || activeSection === 'media-player'
+            ? effectiveWorkspaceMemberId || undefined
+            : undefined,
+        domain: activeSection === 'forms' ? effectiveFormsDomain || undefined : undefined,
+      }),
+    [
+      activeSection,
+      stickyHostParam,
+      activeTabParam,
+      effectiveWorkspaceMemberId,
+      effectiveFormsDomain,
+    ]
+  );
+
+  const handleNavigate = useCallback(
+    (
+      section: NavSection,
+      options?: { host?: string; tab?: string; member?: string; domain?: string }
+    ) => {
+      setMobileMenuOpen(false);
+      const nextUrl = buildConsoleUrl(section, {
+        host: options?.host ?? stickyHostParam,
+        tab: options?.tab,
+        member: options?.member,
+        domain: options?.domain,
+      });
+      router.push(nextUrl);
+    },
+    [router, stickyHostParam]
+  );
+
+  const handleSelectHostAndNavigate = useCallback(
+    (hostId: string, section: NavSection) => {
+      setSelectedHostId(hostId);
+      setMobileMenuOpen(false);
+      const hostParam = hosts.length > 1 && hostId !== hosts[0]?.id ? hostId : undefined;
+      router.push(buildConsoleUrl(section, { host: hostParam }));
+    },
+    [hosts, router]
+  );
+
+  const handleChangeActiveHost = useCallback(
+    (hostId: string) => {
+      setSelectedHostId(hostId);
+      const hostParam = hosts.length > 1 && hostId !== hosts[0]?.id ? hostId : undefined;
+      const nextUrl = buildConsoleUrl(activeSection, {
+        host: hostParam,
+        tab: activeTabParam,
+        member:
+          activeSection === 'workspaces' || activeSection === 'media-player'
+            ? selectedWorkspaceMemberId || undefined
+            : undefined,
+        domain: activeSection === 'forms' ? selectedFormsDomain || undefined : undefined,
+      });
+      router.replace(nextUrl, { scroll: false });
+    },
+    [
+      hosts,
+      activeSection,
+      activeTabParam,
+      selectedWorkspaceMemberId,
+      selectedFormsDomain,
+      router,
+    ]
+  );
+
+  const handleTabChange = useCallback(
+    (nextTab: string) => {
+      const nextUrl = buildConsoleUrl(activeSection, {
+        host: stickyHostParam,
+        tab: nextTab,
+        member:
+          activeSection === 'workspaces' || activeSection === 'media-player'
+            ? selectedWorkspaceMemberId || undefined
+            : undefined,
+        domain: activeSection === 'forms' ? selectedFormsDomain || undefined : undefined,
+      });
+      if (nextUrl !== currentUrl) {
+        router.replace(nextUrl, { scroll: false });
+      }
+    },
+    [
+      activeSection,
+      stickyHostParam,
+      selectedWorkspaceMemberId,
+      selectedFormsDomain,
+      currentUrl,
+      router,
+    ]
+  );
+
+  const handleCopyShortcut = useCallback(async () => {
+    try {
+      const fullUrl =
+        typeof window !== 'undefined' ? `${window.location.origin}${currentUrl}` : currentUrl;
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedShortcut(true);
+      setTimeout(() => setCopiedShortcut(false), 1800);
+    } catch {
+      // Ignore clipboard failures in restricted frames
+    }
+  }, [currentUrl]);
+
   if (!authStatus) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
@@ -278,6 +434,8 @@ export default function PapiHostApp() {
     return (
       <AuthGate
         authStatus={authStatus}
+        destinationPath={currentUrl}
+        destinationLabel={CONSOLE_SECTION_META[activeSection].title}
         onAuthenticated={(token) => {
           setSessionToken(token);
           setAuthStatus((prev) =>
@@ -288,31 +446,18 @@ export default function PapiHostApp() {
     );
   }
 
-  const activeHost = hosts.find((h) => h.id === selectedHostId) || hosts[0] || null;
-
-  function handleSelectHostAndNavigate(hostId: string, section: NavSection) {
-    setSelectedHostId(hostId);
-    setActiveSection(section);
-    setMobileMenuOpen(false);
-  }
-
-  function handleNavigate(section: NavSection) {
-    setActiveSection(section);
-    setMobileMenuOpen(false);
-  }
-
   return (
     <div className="min-h-screen bg-slate-50 flex">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 border-r border-slate-200 bg-white">
         <div className="h-14 px-6 border-b border-slate-200 flex items-center">
-          <button
-            type="button"
-            onClick={() => handleNavigate('overview')}
+          <Link
+            href={buildConsoleUrl('overview', { host: stickyHostParam })}
+            onClick={() => setMobileMenuOpen(false)}
             className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
             PapiHost
-          </button>
+          </Link>
         </div>
 
         <nav className="flex-1 p-3 space-y-1">
@@ -320,10 +465,11 @@ export default function PapiHostApp() {
             const Icon = item.icon;
             const active = activeSection === item.id;
             return (
-              <button
+              <Link
                 key={item.id}
-                type="button"
-                onClick={() => handleNavigate(item.id)}
+                href={buildConsoleUrl(item.id, { host: stickyHostParam })}
+                onClick={() => setMobileMenuOpen(false)}
+                aria-current={active ? 'page' : undefined}
                 className={`w-full h-10 px-3 rounded-lg text-sm font-medium flex items-center gap-2.5 transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-blue-50 text-blue-700'
@@ -332,7 +478,7 @@ export default function PapiHostApp() {
               >
                 <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-blue-600' : 'text-slate-400'}`} />
                 <span className="truncate">{item.label}</span>
-              </button>
+              </Link>
             );
           })}
         </nav>
@@ -376,22 +522,23 @@ export default function PapiHostApp() {
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              <nav className="flex-1 p-3 space-y-1">
+              <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
                 {NAV_ITEMS.map((item) => {
                   const Icon = item.icon;
                   const active = activeSection === item.id;
                   return (
-                    <button
+                    <Link
                       key={item.id}
-                      type="button"
-                      onClick={() => handleNavigate(item.id)}
+                      href={buildConsoleUrl(item.id, { host: stickyHostParam })}
+                      onClick={() => setMobileMenuOpen(false)}
+                      aria-current={active ? 'page' : undefined}
                       className={`w-full h-11 px-3 rounded-lg text-sm font-medium flex items-center gap-2.5 ${
                         active ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-100'
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
                       <span>{item.label}</span>
-                    </button>
+                    </Link>
                   );
                 })}
               </nav>
@@ -421,6 +568,19 @@ export default function PapiHostApp() {
                 {SECTION_TITLES[activeSection]}
               </span>
             </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyShortcut()}
+              title={`Copy direct link (${currentUrl})`}
+              className="hidden md:inline-flex items-center gap-1.5 h-7 px-2 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-mono text-slate-600 hover:text-slate-900 transition-colors max-w-[260px] shrink-0"
+            >
+              {copiedShortcut ? (
+                <Check className="w-3 h-3 text-emerald-600 shrink-0" />
+              ) : (
+                <Link2 className="w-3 h-3 text-slate-400 shrink-0" />
+              )}
+              <span className="truncate">{copiedShortcut ? 'Link copied' : currentUrl}</span>
+            </button>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
@@ -428,7 +588,7 @@ export default function PapiHostApp() {
               <select
                 aria-label="Active PHP host"
                 value={activeHost?.id || ''}
-                onChange={(e) => setSelectedHostId(e.target.value)}
+                onChange={(e) => handleChangeActiveHost(e.target.value)}
                 className="h-9 max-w-[180px] sm:max-w-[220px] px-2.5 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-blue-600"
               >
                 {hosts.map((h) => (
@@ -489,17 +649,17 @@ export default function PapiHostApp() {
                 onNavigate={handleNavigate}
                 onOpenForms={(domainHost) => {
                   setSelectedFormsDomain(domainHost);
-                  handleNavigate('forms');
+                  handleNavigate('forms', { domain: domainHost });
                 }}
               />
             )}
 
             {activeSection === 'forms' && (
               <DomainFormsPanel
-                key={`${activeHost?.id || 'none'}:${selectedFormsDomain || 'default'}`}
+                key={`${activeHost?.id || 'none'}:${effectiveFormsDomain || 'default'}`}
                 token={sessionToken}
                 activeHost={activeHost}
-                initialDomain={selectedFormsDomain}
+                initialDomain={effectiveFormsDomain}
                 onNavigate={handleNavigate}
               />
             )}
@@ -509,6 +669,8 @@ export default function PapiHostApp() {
                 key={activeHost?.id || 'none'}
                 token={sessionToken}
                 activeHost={activeHost}
+                initialTab={activeTabParam}
+                onTabChange={handleTabChange}
                 onNavigate={handleNavigate}
               />
             )}
@@ -518,6 +680,8 @@ export default function PapiHostApp() {
                 key={activeHost?.id || 'none'}
                 token={sessionToken}
                 activeHost={activeHost}
+                initialTab={activeTabParam}
+                onTabChange={handleTabChange}
                 onNavigate={handleNavigate}
               />
             )}
@@ -527,6 +691,8 @@ export default function PapiHostApp() {
                 key={activeHost?.id || 'none'}
                 token={sessionToken}
                 activeHost={activeHost}
+                initialTab={activeTabParam}
+                onTabChange={handleTabChange}
                 onNavigate={handleNavigate}
               />
             )}
@@ -548,7 +714,7 @@ export default function PapiHostApp() {
                 onNavigate={handleNavigate}
                 onOpenWorkspace={(memberId) => {
                   setSelectedWorkspaceMemberId(memberId);
-                  handleNavigate('workspaces');
+                  handleNavigate('workspaces', { member: memberId });
                 }}
                 onIssueScopedToken={(hostId, memberId, memberName) => {
                   setMcpTokenDraft({
@@ -556,27 +722,29 @@ export default function PapiHostApp() {
                     memberId,
                     label: `${memberName} (${memberId})`,
                   });
-                  handleNavigate('mcp');
+                  handleNavigate('mcp', { host: hostId });
                 }}
               />
             )}
 
             {activeSection === 'workspaces' && (
               <WorkspacesPanel
-                key={`${activeHost?.id || 'none'}:${selectedWorkspaceMemberId || 'default'}`}
+                key={`${activeHost?.id || 'none'}:${effectiveWorkspaceMemberId || 'default'}`}
                 token={sessionToken}
                 activeHost={activeHost}
-                initialMemberId={selectedWorkspaceMemberId}
+                initialMemberId={effectiveWorkspaceMemberId}
+                initialTab={activeTabParam}
+                onTabChange={handleTabChange}
                 onNavigate={handleNavigate}
               />
             )}
 
             {activeSection === 'media-player' && (
               <PublishedMediaPlayer
-                key={`media:${activeHost?.id || 'none'}:${selectedWorkspaceMemberId || 'default'}`}
+                key={`media:${activeHost?.id || 'none'}:${effectiveWorkspaceMemberId || 'default'}`}
                 consoleToken={sessionToken}
                 consoleHost={activeHost}
-                initialMemberId={selectedWorkspaceMemberId}
+                initialMemberId={effectiveWorkspaceMemberId}
                 embedded
               />
             )}
@@ -590,7 +758,12 @@ export default function PapiHostApp() {
             )}
 
             {activeSection === 'agent-hub' && (
-              <AgentHubPanel token={sessionToken} activeHost={activeHost} />
+              <AgentHubPanel
+                token={sessionToken}
+                activeHost={activeHost}
+                initialTab={activeTabParam}
+                onTabChange={handleTabChange}
+              />
             )}
 
             {activeSection === 'mcp' && (

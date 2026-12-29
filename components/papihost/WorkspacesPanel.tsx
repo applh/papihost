@@ -54,10 +54,28 @@ import type {
 } from './types';
 import { formatBytes, formatShortTime } from './types';
 
+type WorkspaceSubTab = 'sqlite' | 'mariadb' | 'vfs' | 'kv' | 'schedules';
+
+const WORKSPACE_SUB_TABS: readonly WorkspaceSubTab[] = [
+  'sqlite',
+  'mariadb',
+  'vfs',
+  'kv',
+  'schedules',
+];
+
+function normalizeWorkspaceSubTab(tab?: string): WorkspaceSubTab {
+  return tab && WORKSPACE_SUB_TABS.includes(tab as WorkspaceSubTab)
+    ? (tab as WorkspaceSubTab)
+    : 'sqlite';
+}
+
 interface WorkspacesPanelProps {
   token: string;
   activeHost: HostItem | null;
   initialMemberId?: string;
+  initialTab?: string;
+  onTabChange?: (tab: WorkspaceSubTab) => void;
   onNavigate: (section: NavSection) => void;
 }
 
@@ -93,11 +111,29 @@ export default function WorkspacesPanel({
   token,
   activeHost,
   initialMemberId,
+  initialTab,
+  onTabChange,
   onNavigate,
 }: WorkspacesPanelProps) {
   const [members, setMembers] = useState<MemberRecord[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<string>(initialMemberId || '');
-  const [subTab, setSubTab] = useState<'sqlite' | 'mariadb' | 'vfs' | 'kv' | 'schedules'>('sqlite');
+  const [uncontrolledTab, setUncontrolledTab] = useState<WorkspaceSubTab>(() =>
+    normalizeWorkspaceSubTab(initialTab)
+  );
+  const subTab: WorkspaceSubTab = onTabChange
+    ? normalizeWorkspaceSubTab(initialTab)
+    : uncontrolledTab;
+
+  const setSubTab = useCallback(
+    (next: WorkspaceSubTab) => {
+      if (onTabChange) {
+        onTabChange(next);
+      } else {
+        setUncontrolledTab(next);
+      }
+    },
+    [onTabChange]
+  );
   const [quota, setQuota] = useState<WorkspaceQuotaMetrics | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

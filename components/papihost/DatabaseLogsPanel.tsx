@@ -23,16 +23,50 @@ interface DatabaseLogsPanelProps {
   token: string;
   activeHost: HostItem | null;
   onNavigate: (section: NavSection) => void;
+  initialTab?: string;
+  onTabChange?: (tab: DatabaseSubTab) => void;
 }
 
 type DatabaseSubTab = 'mariadb' | 'access' | 'guide' | 'explorer' | 'logs';
+
+const DATABASE_SUB_TABS: readonly DatabaseSubTab[] = [
+  'mariadb',
+  'access',
+  'guide',
+  'explorer',
+  'logs',
+];
+
+function normalizeDatabaseSubTab(tab?: string): DatabaseSubTab {
+  return tab && DATABASE_SUB_TABS.includes(tab as DatabaseSubTab)
+    ? (tab as DatabaseSubTab)
+    : 'mariadb';
+}
 
 export default function DatabaseLogsPanel({
   token,
   activeHost,
   onNavigate,
+  initialTab,
+  onTabChange,
 }: DatabaseLogsPanelProps) {
-  const [subTab, setSubTab] = useState<DatabaseSubTab>('mariadb');
+  const [uncontrolledTab, setUncontrolledTab] = useState<DatabaseSubTab>(() =>
+    normalizeDatabaseSubTab(initialTab)
+  );
+  const subTab: DatabaseSubTab = onTabChange
+    ? normalizeDatabaseSubTab(initialTab)
+    : uncontrolledTab;
+
+  const setSubTab = useCallback(
+    (next: DatabaseSubTab) => {
+      if (onTabChange) {
+        onTabChange(next);
+      } else {
+        setUncontrolledTab(next);
+      }
+    },
+    [onTabChange]
+  );
 
   // MariaDB Control Plane state (works with or without a connected PHP host)
   const [profiles, setProfiles] = useState<MariaDbPublicProfile[]>([]);
