@@ -483,7 +483,7 @@ export default function McpDocsPanel({
                         200
                       </td>
                       <td className="py-3 px-5 text-slate-600 leading-relaxed">
-                        Unauthenticated MCP v1.4 discovery manifest advertising server version, protocol
+                        Unauthenticated MCP discovery manifest advertising server version, protocol
                         version (<span className="font-mono text-slate-800">2025-03-26</span>), transport
                         endpoints, capabilities, and auth metadata.
                       </td>

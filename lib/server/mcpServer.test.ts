@@ -1250,22 +1250,22 @@ test('MariaDB MCP tools route admin and workspace actions accurately and enforce
   assert.match(deniedRes.content[0].text, /Access denied/i);
 });
 
-test('MCP v1.4.0 supports whoami, server_status, camelCase aliases, scoped policies, resource templates, and mcp://health', async () => {
+test('MCP v1.5.0 supports whoami, server_status, camelCase aliases, scoped policies, resource templates, and mcp://health', async () => {
   const initRes = await handleMcpJsonRpc(
-    { jsonrpc: '2.0', id: 'v14-init', method: 'initialize', params: {} },
+    { jsonrpc: '2.0', id: 'v15-init', method: 'initialize', params: {} },
     'test-admin',
     ADMIN_SCOPE
   );
   assert.ok(initRes && !initRes.error);
   assert.equal(
     (initRes.result as { serverInfo: { version: string } }).serverInfo.version,
-    '1.4.0'
+    '1.5.0'
   );
 
   const whoamiRes = await handleMcpJsonRpc(
     {
       jsonrpc: '2.0',
-      id: 'v14-whoami',
+      id: 'v15-whoami',
       method: 'tools/call',
       params: { name: 'papihost_whoami', arguments: {} },
     },
@@ -1279,14 +1279,14 @@ test('MCP v1.4.0 supports whoami, server_status, camelCase aliases, scoped polic
     structuredContent: { serverVersion: string; tier: string; policy: { read_only?: boolean } };
   };
   assert.equal(whoamiResult.isError, false);
-  assert.equal(whoamiResult.structuredContent.serverVersion, '1.4.0');
+  assert.equal(whoamiResult.structuredContent.serverVersion, '1.5.0');
   assert.equal(whoamiResult.structuredContent.tier, 'member');
   assert.equal(whoamiResult.structuredContent.policy.read_only, true);
 
   const statusRes = await handleMcpJsonRpc(
     {
       jsonrpc: '2.0',
-      id: 'v14-status',
+      id: 'v15-status',
       method: 'tools/call',
       params: { name: 'papihost_server_status', arguments: {} },
     },
@@ -1299,7 +1299,7 @@ test('MCP v1.4.0 supports whoami, server_status, camelCase aliases, scoped polic
     structuredContent: { ok: boolean; version: string; capabilities: { kvStore: boolean } };
   };
   assert.equal(statusResult.structuredContent.ok, true);
-  assert.equal(statusResult.structuredContent.version, '1.4.0');
+  assert.equal(statusResult.structuredContent.version, '1.5.0');
   assert.equal(statusResult.structuredContent.capabilities.kvStore, true);
 
   // camelCase + shorthand alias normalization forwarded to PHP action
@@ -1385,7 +1385,7 @@ test('MCP v1.4.0 supports whoami, server_status, camelCase aliases, scoped polic
   const healthText = (
     healthResource.result as { contents: Array<{ text: string }> }
   ).contents[0].text;
-  assert.equal((JSON.parse(healthText) as { version: string }).version, '1.4.0');
+  assert.equal((JSON.parse(healthText) as { version: string }).version, '1.5.0');
 });
 
 test('Agent Hub MCP tools, onboarding resource, and prompts enforce member/admin boundaries', async () => {

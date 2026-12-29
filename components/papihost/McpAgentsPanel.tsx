@@ -99,7 +99,7 @@ function buildPresets(defaultHostId: string): PresetItem[] {
     },
     {
       id: 'resources/templates/list',
-      label: 'resources/templates/list (v1.4)',
+      label: 'resources/templates/list',
       method: 'resources/templates/list',
       params: '{}',
       modes: ['direct-php', 'control-plane'],
@@ -1088,8 +1088,8 @@ ${JSON.stringify(
         <div className="min-w-0">
           <div className="text-xs font-medium text-slate-500">
             {endpointMode === 'direct-php'
-              ? `Direct PHP Shared Host MCP v1.4.0 Endpoint${targetHost ? ` · Active Host: ${targetHost.name}` : ''}`
-              : 'Control Plane Multi-Host MCP v1.4.0 Endpoint (Streamable HTTP)'}
+              ? `Direct PHP Shared Host MCP v1.5.0 Endpoint${targetHost ? ` · Active Host: ${targetHost.name}` : ''}`
+              : 'Control Plane Multi-Host MCP v1.5.0 Endpoint (Streamable HTTP)'}
           </div>
           <div className="mt-1 font-mono text-sm text-slate-900 truncate">{mcpUrl}</div>
           <div className="mt-1 text-xs text-slate-500">
@@ -1481,7 +1481,7 @@ ${JSON.stringify(
               >
                 <span className="inline-flex items-center gap-1.5">
                   <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600" />
-                  <span>Scoped Token Policy (v1.4)</span>
+                  <span>Scoped Token Policy</span>
                 </span>
                 {showPolicyBuilder ? (
                   <ChevronDown className="w-3.5 h-3.5 text-slate-500" />

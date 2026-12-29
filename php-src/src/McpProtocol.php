@@ -12,7 +12,7 @@ final class McpProtocol
 {
     public const PROTOCOL_VERSION = '2025-03-26';
     public const SERVER_NAME = 'papihost-php-mcp';
-    public const SERVER_VERSION = '1.4.0';
+    public const SERVER_VERSION = '1.5.0';
 
     /** @var string[] */
     private const ALLOWED_CAPABILITIES = [

@@ -1,6 +1,6 @@
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MCP_SERVER_NAME = 'papihost-mcp';
-export const MCP_SERVER_VERSION = '1.4.0';
+export const MCP_SERVER_VERSION = '1.5.0';
 
 export type McpErrorCode =
   | 'VALIDATION_ERROR'

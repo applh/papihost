@@ -1771,7 +1771,7 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     minTier: 'member',
     mutates: false,
     summary:
-      'Return MCP v1.4 server version, protocol version, PHP runtime version, loaded extensions (PDO SQLite, ZipArchive, FTS5), uptime, and active capabilities.',
+      'Return MCP server version, protocol version, PHP runtime version, loaded extensions (PDO SQLite, ZipArchive, FTS5), uptime, and active capabilities.',
     params: [],
     sampleArgs: {},
   },
@@ -2344,10 +2344,10 @@ export const PHP_MCP_RESOURCES: McpResourceDoc[] = [
   },
   {
     uri: 'mcp://health',
-    name: 'MCP v1.4 Health & Capabilities',
+    name: 'MCP Health & Capabilities',
     mimeType: 'application/json',
     minTier: 'member',
-    description: 'Server version (1.4.0), protocol version (2025-03-26), runtime extensions, and active caller capabilities.',
+    description: 'Server version (1.5.0), protocol version (2025-03-26), runtime extensions, and active caller capabilities.',
   },
   {
     uri: 'mcp://quotas',

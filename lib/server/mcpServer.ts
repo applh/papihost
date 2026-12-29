@@ -62,7 +62,7 @@ export const MCP_TOOLS = [
   {
     name: 'papihost_whoami',
     description:
-      'Inspect the authenticated MCP token identity, scope (admin or member workspace), active v1.4 scoped token policy, server version, and permitted tool count.',
+      'Inspect the authenticated MCP token identity, scope (admin or member workspace), active scoped token policy, server version, and permitted tool count.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -71,8 +71,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'papihost_server_status',
-    description:
-      'Inspect PapiHost MCP Server v1.4.0 capabilities, protocol version, registered hosts count (for admin), and optional remote PHP host health snapshot.',
+    description: `Inspect PapiHost MCP Server v${MCP_SERVER_VERSION} capabilities, protocol version, registered hosts count (for admin), and optional remote PHP host health snapshot.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -4747,7 +4746,7 @@ export async function handleMcpJsonRpc(
         {
           uri: 'mcp://health',
           name: 'MCP Server Health & Capabilities',
-          description: 'Live v1.4.0 server version, protocol version, and capability flags.',
+          description: `Live v${MCP_SERVER_VERSION} server version, protocol version, and capability flags.`,
           mimeType: 'application/json',
         },
         ...hubSharedResources,

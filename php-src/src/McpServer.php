@@ -802,7 +802,7 @@ final class McpServer
             [
                 'uri' => 'mcp://health',
                 'name' => 'MCP Server Health & Capabilities',
-                'description' => 'Live MCP v1.4 server version, capabilities, and active token tier.',
+                'description' => 'Live MCP server version, capabilities, and active token tier.',
                 'mimeType' => 'application/json',
             ],
             [
@@ -1835,7 +1835,7 @@ final class McpServer
     {
         return [
             $this->toolDef('papihost_whoami', 'Inspect your current MCP tier (root_admin, admin, or member), member ID, scoped policy, expiration timestamps, and permitted tool list.'),
-            $this->toolDef('papihost_server_status', 'Return MCP v1.4 server version, protocol capabilities, feature flags, and UTC timestamp.'),
+            $this->toolDef('papihost_server_status', 'Return MCP server version, protocol capabilities, feature flags, and UTC timestamp.'),
             $this->toolDef('papihost_host_health', 'Check PHP version, extensions, disk space, OPcache, and site_root diagnostics on this host.'),
             $this->toolDef('papihost_list_files', 'List files and directories inside site_root.', [
                 'path' => ['type' => 'string', 'description' => 'Relative path inside site_root (default root).'],
@@ -2051,7 +2051,7 @@ final class McpServer
                 'expires_at' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC expiration date.'],
                 'expires_in_hours' => ['type' => 'number', 'description' => 'Optional duration in hours.'],
                 'expires_in_days' => ['type' => 'number', 'description' => 'Optional duration in days.'],
-                'policy' => ['type' => 'object', 'description' => 'Optional v1.4 scoped policy (read_only, capabilities, allowed_dbs, allowed_vfs_prefixes, allowed_kv_prefixes, email_daily_cap, expires_at).'],
+                'policy' => ['type' => 'object', 'description' => 'Optional scoped token policy (read_only, capabilities, allowed_dbs, allowed_vfs_prefixes, allowed_kv_prefixes, email_daily_cap, expires_at).'],
             ]),
             $this->toolDef('papihost_revoke_php_token', 'Revoke a direct PHP /mcp Bearer token immediately by token_id.', [
                 'token_id' => ['type' => 'string', 'description' => 'Token ID (ptok_...).'],
