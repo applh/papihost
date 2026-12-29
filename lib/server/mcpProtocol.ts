@@ -338,7 +338,32 @@ export function enforceMcpTokenPolicy(
         pathsToCheck.push(args[key].trim().replace(/\\/g, '/').replace(/^\/+/, ''));
       }
     }
+    const batchEntries = Array.isArray(args.files)
+      ? args.files
+      : Array.isArray(args.items)
+        ? args.items
+        : null;
+    if (batchEntries !== null) {
+      for (let i = 0; i < batchEntries.length; i++) {
+        const entry = batchEntries[i] as Record<string, unknown> | null;
+        if (!entry || typeof entry !== 'object' || typeof entry.path !== 'string' || !entry.path.trim()) {
+          return {
+            ok: false,
+            code: 'FORBIDDEN',
+            message: `Access denied by token policy: batch VFS entry #${i} is missing a valid path.`,
+          };
+        }
+        pathsToCheck.push(entry.path.trim().replace(/\\/g, '/').replace(/^\/+/, ''));
+      }
+    }
     for (const candidate of pathsToCheck) {
+      if (/(^|\/)\.\.(\/|$)/.test(candidate)) {
+        return {
+          ok: false,
+          code: 'FORBIDDEN',
+          message: `Access denied by token policy: VFS path "${candidate}" contains disallowed traversal segments.`,
+        };
+      }
       const allowed = policy.allowed_vfs_prefixes.some((prefix) => candidate.startsWith(prefix));
       if (!allowed) {
         return {
@@ -393,6 +418,24 @@ export function normalizeMcpArgs(
   }
   if ('id' in rawArgs && !('schedule_id' in normalized) && _toolName?.includes('schedule')) {
     normalized.schedule_id = rawArgs.id;
+  }
+  if (_toolName === 'papihost_workspace_vfs_write_batch') {
+    if ('items' in rawArgs && !('files' in normalized)) {
+      normalized.files = rawArgs.items;
+    }
+    if (Array.isArray(normalized.files)) {
+      normalized.files = normalized.files.map((entry) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+        const copy: Record<string, unknown> = { ...(entry as Record<string, unknown>) };
+        if ('ifMatch' in copy && !('if_match' in copy)) {
+          copy.if_match = copy.ifMatch;
+        }
+        if ('ttlSeconds' in copy && !('ttl_seconds' in copy)) {
+          copy.ttl_seconds = copy.ttlSeconds;
+        }
+        return copy;
+      });
+    }
   }
   return normalized;
 }

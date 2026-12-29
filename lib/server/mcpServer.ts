@@ -887,6 +887,66 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'papihost_workspace_vfs_write_batch',
+    description:
+      'Atomically create or update up to 100 files inside a member ZIP archive virtual filesystem in a single ZipArchive flush, with dry_run preflight, quota & path-confinement validation, overwrite guards, per-file if_match ETags, and TTL expiration.',
+    inputSchema: {
+      type: 'object',
+      required: ['files'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        files: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 100,
+          description: 'Array of { path, content, encoding?, if_match?, overwrite?, ttl_seconds? } entries to write atomically.',
+          items: {
+            type: 'object',
+            required: ['path', 'content'],
+            properties: {
+              path: { type: 'string', description: 'Virtual file path inside workspace.zip.' },
+              content: { type: 'string', description: 'File contents (UTF-8 or base64).' },
+              encoding: {
+                type: 'string',
+                enum: ['utf-8', 'base64'],
+                description: 'Content encoding (default utf-8).',
+              },
+              if_match: {
+                type: 'string',
+                description: 'Optional per-file expected SHA-256 ETag (CONFLICT aborts entire batch).',
+              },
+              overwrite: {
+                type: 'boolean',
+                description: 'Optional per-file overwrite override (default inherits batch overwrite).',
+              },
+              ttl_seconds: {
+                type: 'integer',
+                minimum: 1,
+                description: 'Optional per-file expiration TTL in seconds (1-31536000).',
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+        overwrite: {
+          type: 'boolean',
+          description: 'Default overwrite behavior for all entries in the batch (default true).',
+        },
+        ttl_seconds: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Default expiration TTL in seconds for batch entries without a per-file ttl_seconds.',
+        },
+        dry_run: {
+          type: 'boolean',
+          description: 'Validate all paths, encodings, quotas, overwrite guards, and if_match ETags without mutating workspace.zip.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'papihost_workspace_vfs_delete',
     description: 'Delete a file or virtual directory prefix inside a member workspace.zip archive.',
     inputSchema: {
@@ -2596,6 +2656,7 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_workspace_vfs_list',
   'papihost_workspace_vfs_read',
   'papihost_workspace_vfs_write',
+  'papihost_workspace_vfs_write_batch',
   'papihost_workspace_vfs_delete',
   'papihost_workspace_vfs_export',
   'papihost_workspace_vfs_import',
@@ -3521,6 +3582,34 @@ async function executeTool(
             : {}),
           ...(typeof args.overwrite === 'boolean' ? { overwrite: args.overwrite } : {}),
           ...(typeof args.ttl_seconds === 'number' ? { ttl_seconds: args.ttl_seconds } : {}),
+        },
+      },
+      papihost_workspace_vfs_write_batch: {
+        action: 'workspace.vfs.write_batch',
+        payload: {
+          member_id: memberId,
+          files: Array.isArray(args.files)
+            ? args.files.map((item) => {
+                if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+                const entry = item as Record<string, unknown>;
+                return {
+                  path: typeof entry.path === 'string' ? entry.path : '',
+                  content: typeof entry.content === 'string' ? entry.content : '',
+                  encoding:
+                    typeof entry.encoding === 'string' && entry.encoding.trim()
+                      ? entry.encoding.trim().toLowerCase()
+                      : 'utf-8',
+                  ...(typeof entry.if_match === 'string' && entry.if_match.trim()
+                    ? { if_match: entry.if_match.trim() }
+                    : {}),
+                  ...(typeof entry.overwrite === 'boolean' ? { overwrite: entry.overwrite } : {}),
+                  ...(typeof entry.ttl_seconds === 'number' ? { ttl_seconds: entry.ttl_seconds } : {}),
+                };
+              })
+            : [],
+          ...(typeof args.overwrite === 'boolean' ? { overwrite: args.overwrite } : {}),
+          ...(typeof args.ttl_seconds === 'number' ? { ttl_seconds: args.ttl_seconds } : {}),
+          ...(typeof args.dry_run === 'boolean' ? { dry_run: args.dry_run } : {}),
         },
       },
       papihost_workspace_vfs_delete: {

@@ -460,6 +460,19 @@ final class Application
                 )
             ),
 
+            'workspace.vfs.write_batch' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->writeVfsFilesBatch(
+                    $memberId,
+                    is_array($body['files'] ?? null)
+                        ? $body['files']
+                        : (is_array($body['items'] ?? null) ? $body['items'] : []),
+                    $quota,
+                    $body
+                )
+            ),
+
             'workspace.vfs.move' => $this->withActiveMember(
                 $body,
                 $services,

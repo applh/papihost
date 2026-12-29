@@ -67,6 +67,43 @@ test('enforceMcpTokenPolicy blocks expired, read_only writes, disallowed DBs/VFS
   assert.equal(enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_db_info', { db_name: 'secret' }).ok, false);
   assert.equal(enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_vfs_read', { path: 'docs/a.md' }).ok, true);
   assert.equal(enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_vfs_read', { path: 'private/a.md' }).ok, false);
+  assert.equal(
+    enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_vfs_write_batch', {
+      files: [
+        { path: 'docs/a.md', content: 'ok' },
+        { path: 'docs/sub/b.md', content: 'ok' },
+      ],
+    }).ok,
+    true
+  );
+  assert.equal(
+    enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_vfs_write_batch', {
+      files: [
+        { path: 'docs/a.md', content: 'ok' },
+        { path: 'private/secret.md', content: 'blocked' },
+      ],
+    }).ok,
+    false
+  );
+  assert.equal(
+    enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_vfs_write_batch', {
+      files: [{ path: 'docs/../private/secret.md', content: 'blocked' }],
+    }).ok,
+    false
+  );
+  assert.equal(
+    enforceMcpTokenPolicy(roPolicy, 'papihost_workspace_vfs_write_batch', {
+      files: [{ path: 'docs/a.md', content: 'blocked' }],
+    }).ok,
+    false
+  );
+  assert.equal(
+    enforceMcpTokenPolicy(roPolicy, 'papihost_workspace_vfs_write_batch', {
+      files: [{ path: 'docs/a.md', content: 'preview' }],
+      dry_run: true,
+    }).ok,
+    true
+  );
   assert.equal(enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_kv_get', { key: 'cache:x' }).ok, true);
   assert.equal(enforceMcpTokenPolicy(scopedPolicy, 'papihost_workspace_kv_get', { key: 'secret:x' }).ok, false);
   assert.equal(enforceMcpTokenPolicy(scopedPolicy, 'papihost_send_email', {}).ok, false);
@@ -81,6 +118,20 @@ test('normalizeMcpArgs maps camelCase and shorthand aliases without overriding e
   assert.equal(args.dry_run, true);
   assert.equal(args.auto_create, true);
   assert.equal(args.member_id, 'ada');
+
+  const batchArgs = normalizeMcpArgs(
+    {
+      memberId: 'ada',
+      dryRun: true,
+      items: [{ path: 'templates/a.html', content: '<h1>Hi</h1>', ifMatch: 'abc', ttlSeconds: 300 }],
+    },
+    'papihost_workspace_vfs_write_batch'
+  );
+  assert.equal(batchArgs.member_id, 'ada');
+  assert.equal(batchArgs.dry_run, true);
+  assert.ok(Array.isArray(batchArgs.files) && batchArgs.files.length === 1);
+  assert.equal((batchArgs.files as Array<Record<string, unknown>>)[0].if_match, 'abc');
+  assert.equal((batchArgs.files as Array<Record<string, unknown>>)[0].ttl_seconds, 300);
 });
 
 test('toolSuccess, toolError, classifyError, inferToolAnnotations, and buildWellKnownManifest return expected shapes', () => {
@@ -98,6 +149,11 @@ test('toolSuccess, toolError, classifyError, inferToolAnnotations, and buildWell
   const delHints = inferToolAnnotations('papihost_delete_file');
   assert.equal(delHints.readOnlyHint, false);
   assert.equal(delHints.destructiveHint, true);
+
+  const batchHints = inferToolAnnotations('papihost_workspace_vfs_write_batch');
+  assert.equal(batchHints.readOnlyHint, false);
+  assert.equal(batchHints.destructiveHint, false);
+  assert.equal(batchHints.idempotentHint, true);
 
   const manifest = buildWellKnownManifest('https://console.example.com/');
   assert.equal(manifest.version, MCP_SERVER_VERSION);

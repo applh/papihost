@@ -18,6 +18,7 @@ final class WorkspaceManager
 {
     private const DEFAULT_MAX_DBS = 10;
     private const DEFAULT_MAX_VFS_ENTRIES = 500;
+    private const DEFAULT_MAX_BATCH_FILES = 100;
     private const DEFAULT_MAX_FILE_BYTES = 26214400; // 25 MB
     private const DEFAULT_MAX_IMPORT_ZIP_BYTES = 52428800; // 50 MB
 
@@ -1023,6 +1024,349 @@ final class WorkspaceManager
     }
 
     /**
+     * Atomically creates or updates multiple files inside the member's workspace.zip archive
+     * using a single flock acquisition, preflight validation of all items, one ZipArchive flush,
+     * and a single SQLite sidecar metadata transaction.
+     *
+     * @param array<int, mixed> $files
+     * @param array<string, mixed> $options
+     * @return array<string, mixed>
+     */
+    public function writeVfsFilesBatch(
+        string $memberId,
+        array $files,
+        int $quotaBytes,
+        array $options = []
+    ): array {
+        $dryRun = (bool) ($options['dry_run'] ?? false);
+        if (!$dryRun) {
+            $this->assertWritable();
+        }
+        $this->assertZipAvailable();
+        $this->provisionWorkspace($memberId);
+
+        if (count($files) === 0) {
+            throw new McpException(
+                McpException::VALIDATION_ERROR,
+                'files array must contain at least 1 file entry.'
+            );
+        }
+
+        $maxBatch = $this->maxBatchFiles();
+        if (count($files) > $maxBatch) {
+            throw new McpException(
+                McpException::VALIDATION_ERROR,
+                sprintf('Maximum %d files allowed per atomic VFS write batch.', $maxBatch),
+                ['max_batch_files' => $maxBatch, 'provided' => count($files)]
+            );
+        }
+
+        $defaultOverwrite = array_key_exists('overwrite', $options) ? (bool) $options['overwrite'] : true;
+        $defaultTtlSeconds = isset($options['ttl_seconds']) && is_numeric($options['ttl_seconds'])
+            ? (int) $options['ttl_seconds']
+            : null;
+        if ($defaultTtlSeconds !== null && ($defaultTtlSeconds < 1 || $defaultTtlSeconds > 31536000)) {
+            throw new McpException(
+                McpException::VALIDATION_ERROR,
+                'ttl_seconds must be between 1 and 31536000.'
+            );
+        }
+
+        $maxSingleFile = $this->maxSingleFileBytes();
+        $maxBatchTotalBytes = $this->maxImportZipBytes();
+        $now = time();
+        $seenPaths = [];
+        $prepared = [];
+        $totalIncomingBytes = 0;
+
+        foreach (array_values($files) as $idx => $rawItem) {
+            if (!is_array($rawItem)) {
+                throw new McpException(
+                    McpException::VALIDATION_ERROR,
+                    sprintf('Batch file entry #%d must be an object with { path, content, encoding? }.', $idx),
+                    ['index' => $idx]
+                );
+            }
+
+            if (!isset($rawItem['path']) || !is_string($rawItem['path'])) {
+                throw new McpException(
+                    McpException::VALIDATION_ERROR,
+                    sprintf('Batch file entry #%d requires a string "path".', $idx),
+                    ['index' => $idx]
+                );
+            }
+
+            if (!array_key_exists('content', $rawItem) || !is_string($rawItem['content'])) {
+                throw new McpException(
+                    McpException::VALIDATION_ERROR,
+                    sprintf('Batch file entry #%d requires a string "content".', $idx),
+                    ['index' => $idx]
+                );
+            }
+
+            try {
+                $cleanPath = $this->normalizeVirtualPath($rawItem['path'], false);
+            } catch (\InvalidArgumentException $e) {
+                throw new McpException(
+                    McpException::VALIDATION_ERROR,
+                    sprintf('Batch file entry #%d has invalid path: %s', $idx, $e->getMessage()),
+                    ['index' => $idx, 'path' => $rawItem['path']]
+                );
+            }
+
+            if (isset($seenPaths[$cleanPath])) {
+                throw new McpException(
+                    McpException::VALIDATION_ERROR,
+                    sprintf('Duplicate path "%s" in batch at index %d (first seen at index %d).', $cleanPath, $idx, $seenPaths[$cleanPath]),
+                    ['index' => $idx, 'duplicate_of_index' => $seenPaths[$cleanPath], 'path' => $cleanPath]
+                );
+            }
+            $seenPaths[$cleanPath] = $idx;
+
+            $encodingRaw = isset($rawItem['encoding']) && is_string($rawItem['encoding'])
+                ? strtolower(trim($rawItem['encoding']))
+                : 'utf-8';
+            if ($encodingRaw === '') {
+                $encodingRaw = 'utf-8';
+            }
+            if (!in_array($encodingRaw, ['utf-8', 'base64'], true)) {
+                throw new McpException(
+                    McpException::VALIDATION_ERROR,
+                    sprintf('Batch file entry #%d ("%s") has unsupported encoding "%s". Expected "utf-8" or "base64".', $idx, $cleanPath, $encodingRaw),
+                    ['index' => $idx, 'path' => $cleanPath]
+                );
+            }
+
+            $bytes = $encodingRaw === 'base64'
+                ? base64_decode($rawItem['content'], true)
+                : $rawItem['content'];
+            if (!is_string($bytes)) {
+                throw new McpException(
+                    McpException::VALIDATION_ERROR,
+                    sprintf('Batch file entry #%d ("%s") contains invalid base64 content.', $idx, $cleanPath),
+                    ['index' => $idx, 'path' => $cleanPath]
+                );
+            }
+
+            $byteLen = strlen($bytes);
+            if ($byteLen > $maxSingleFile) {
+                throw new McpException(
+                    McpException::QUOTA_EXCEEDED,
+                    sprintf('Batch file "%s" exceeds maximum single-file limit (%d bytes).', $cleanPath, $maxSingleFile),
+                    ['index' => $idx, 'path' => $cleanPath, 'size' => $byteLen, 'max_single_file_bytes' => $maxSingleFile]
+                );
+            }
+
+            $totalIncomingBytes += $byteLen;
+            if ($totalIncomingBytes > $maxBatchTotalBytes) {
+                throw new McpException(
+                    McpException::QUOTA_EXCEEDED,
+                    sprintf('Batch total payload exceeds maximum batch size limit (%d bytes).', $maxBatchTotalBytes),
+                    ['total_bytes' => $totalIncomingBytes, 'max_batch_bytes' => $maxBatchTotalBytes]
+                );
+            }
+
+            $rawIfMatch = $rawItem['if_match'] ?? $rawItem['ifMatch'] ?? '';
+            $itemIfMatch = is_string($rawIfMatch) ? strtolower(trim($rawIfMatch)) : '';
+            $itemOverwrite = array_key_exists('overwrite', $rawItem)
+                ? (bool) $rawItem['overwrite']
+                : $defaultOverwrite;
+            $rawItemTtl = $rawItem['ttl_seconds'] ?? $rawItem['ttlSeconds'] ?? null;
+            $itemTtl = is_numeric($rawItemTtl) ? (int) $rawItemTtl : $defaultTtlSeconds;
+            if ($itemTtl !== null && ($itemTtl < 1 || $itemTtl > 31536000)) {
+                throw new McpException(
+                    McpException::VALIDATION_ERROR,
+                    sprintf('Batch file "%s" ttl_seconds must be between 1 and 31536000.', $cleanPath),
+                    ['index' => $idx, 'path' => $cleanPath]
+                );
+            }
+
+            $prepared[] = [
+                'index' => $idx,
+                'path' => $cleanPath,
+                'bytes' => $bytes,
+                'size' => $byteLen,
+                'sha256' => hash('sha256', $bytes),
+                'mime_type' => $this->guessMimeType($cleanPath),
+                'if_match' => $itemIfMatch,
+                'overwrite' => $itemOverwrite,
+                'expires_at' => $itemTtl !== null ? $now + $itemTtl : null,
+            ];
+        }
+
+        $dirs = $this->resolveMemberDirs($memberId);
+
+        return $this->withVfsLock($dirs['lock'], function () use ($dirs, $memberId, $prepared, $quotaBytes, $dryRun): array {
+            $this->pruneExpiredVfsEntries($dirs);
+            $usageBefore = $this->getUsageMetrics($memberId, $quotaBytes);
+
+            $zip = new ZipArchive();
+            if ($zip->open($dirs['zip'], ZipArchive::CREATE) !== true) {
+                throw new McpException(McpException::INTERNAL_ERROR, 'Unable to open member workspace ZIP archive for batch writing.');
+            }
+
+            $newEntryCount = 0;
+            $replacedBytes = 0;
+            $incomingBytes = 0;
+            $fileSummaries = [];
+            $metaRows = [];
+            $zipClosed = false;
+
+            try {
+                // Pass 1: Preflight every entry before mutating workspace.zip so conflicts or quota errors abort atomically.
+                foreach ($prepared as $item) {
+                    $cleanPath = $item['path'];
+                    $existingStat = $zip->statName($cleanPath);
+                    $existingSize = is_array($existingStat) ? (int) ($existingStat['size'] ?? 0) : 0;
+                    $isNewEntry = !is_array($existingStat);
+
+                    if (!$isNewEntry && !$item['overwrite']) {
+                        throw new McpException(
+                            McpException::CONFLICT,
+                            "File '{$cleanPath}' already exists and overwrite=false.",
+                            ['path' => $cleanPath, 'index' => $item['index'], 'rolled_back' => true],
+                            409
+                        );
+                    }
+
+                    if ($item['if_match'] !== '') {
+                        if ($isNewEntry) {
+                            throw new McpException(
+                                McpException::CONFLICT,
+                                "if_match precondition failed: file '{$cleanPath}' does not exist.",
+                                ['path' => $cleanPath, 'index' => $item['index'], 'expected_sha256' => $item['if_match'], 'rolled_back' => true],
+                                409
+                            );
+                        }
+                        $existingBytes = $this->readZipEntryStreamBounded(
+                            $zip,
+                            $cleanPath,
+                            isset($existingStat['index']) ? (int) $existingStat['index'] : null,
+                            $this->maxSingleFileBytes()
+                        );
+                        $currentSha = hash('sha256', $existingBytes);
+                        if (!hash_equals($currentSha, $item['if_match'])) {
+                            throw new McpException(
+                                McpException::CONFLICT,
+                                "if_match ETag mismatch for '{$cleanPath}'.",
+                                [
+                                    'path' => $cleanPath,
+                                    'index' => $item['index'],
+                                    'expected_sha256' => $item['if_match'],
+                                    'actual_sha256' => $currentSha,
+                                    'rolled_back' => true,
+                                ],
+                                409
+                            );
+                        }
+                    }
+
+                    if ($isNewEntry) {
+                        $newEntryCount++;
+                    }
+                    $replacedBytes += $existingSize;
+                    $incomingBytes += $item['size'];
+
+                    $fileSummaries[] = [
+                        'path' => $cleanPath,
+                        'size' => $item['size'],
+                        'sha256' => $item['sha256'],
+                        'mime_type' => $item['mime_type'],
+                        'created' => $isNewEntry,
+                        'expires_at' => $item['expires_at'] !== null ? gmdate('c', $item['expires_at']) : null,
+                    ];
+                    $metaRows[] = [
+                        'path' => $cleanPath,
+                        'size_bytes' => $item['size'],
+                        'sha256' => $item['sha256'],
+                        'mime_type' => $item['mime_type'],
+                        'expires_at' => $item['expires_at'],
+                    ];
+                }
+
+                if (($zip->numFiles + $newEntryCount) > $this->maxVfsEntries()) {
+                    throw new McpException(
+                        McpException::QUOTA_EXCEEDED,
+                        sprintf(
+                            'Batch write rejected: resulting workspace entries (%d) would exceed limit (%d).',
+                            $zip->numFiles + $newEntryCount,
+                            $this->maxVfsEntries()
+                        ),
+                        ['current_entries' => $zip->numFiles, 'new_entries' => $newEntryCount, 'max_vfs_entries' => $this->maxVfsEntries()]
+                    );
+                }
+
+                $projectedUncompressed = (int) $usageBefore['vfs_uncompressed_bytes'] - $replacedBytes + $incomingBytes;
+                if ((int) $usageBefore['db_bytes'] + $projectedUncompressed > $quotaBytes) {
+                    throw new McpException(
+                        McpException::QUOTA_EXCEEDED,
+                        'Batch write rejected: workspace storage quota would be exceeded.',
+                        ['projected_total_bytes' => (int) $usageBefore['db_bytes'] + $projectedUncompressed, 'quota_bytes' => $quotaBytes]
+                    );
+                }
+
+                if ($dryRun) {
+                    $zip->close();
+                    $zipClosed = true;
+                    return [
+                        'dry_run' => true,
+                        'member_id' => $memberId,
+                        'committed' => false,
+                        'count' => count($fileSummaries),
+                        'created_count' => $newEntryCount,
+                        'updated_count' => count($fileSummaries) - $newEntryCount,
+                        'total_bytes' => $incomingBytes,
+                        'files' => $fileSummaries,
+                        'quota_before' => $usageBefore,
+                    ];
+                }
+
+                // Pass 2: Stage all files onto the single open ZipArchive and flush once atomically.
+                foreach ($prepared as $item) {
+                    if (!$zip->addFromString($item['path'], $item['bytes'])) {
+                        throw new McpException(
+                            McpException::INTERNAL_ERROR,
+                            sprintf('Failed to stage entry "%s" into workspace ZIP archive.', $item['path']),
+                            ['path' => $item['path'], 'rolled_back' => true]
+                        );
+                    }
+                }
+
+                $flushed = $zip->close();
+                $zipClosed = true;
+                if (!$flushed) {
+                    throw new McpException(
+                        McpException::INTERNAL_ERROR,
+                        'Failed to atomically flush workspace ZIP archive.',
+                        ['rolled_back' => true]
+                    );
+                }
+            } catch (\Throwable $e) {
+                if (!$zipClosed) {
+                    @$zip->unchangeAll();
+                    @$zip->close();
+                }
+                throw $e;
+            }
+
+            $this->upsertVfsMetaBatch($dirs, $metaRows);
+            $this->invalidateWorkspaceCache($memberId);
+
+            return [
+                'member_id' => $memberId,
+                'committed' => true,
+                'written' => true,
+                'count' => count($fileSummaries),
+                'created_count' => $newEntryCount,
+                'updated_count' => count($fileSummaries) - $newEntryCount,
+                'total_bytes' => $incomingBytes,
+                'files' => $fileSummaries,
+                'quota' => $this->getUsageMetrics($memberId, $quotaBytes),
+            ];
+        });
+    }
+
+    /**
      * Returns O(1) metadata for a single file inside workspace.zip (MCP v1.4).
      *
      * @return array<string, mixed>
@@ -1765,6 +2109,12 @@ final class WorkspaceManager
         return max(10, min(5000, (int) ($ws['max_vfs_entries'] ?? self::DEFAULT_MAX_VFS_ENTRIES)));
     }
 
+    private function maxBatchFiles(): int
+    {
+        $ws = is_array($this->config['workspaces'] ?? null) ? $this->config['workspaces'] : [];
+        return max(1, min(500, (int) ($ws['max_batch_files'] ?? self::DEFAULT_MAX_BATCH_FILES)));
+    }
+
     private function maxSingleFileBytes(): int
     {
         $ws = is_array($this->config['workspaces'] ?? null) ? $this->config['workspaces'] : [];
@@ -1922,6 +2272,7 @@ final class WorkspaceManager
             PDO::ATTR_TIMEOUT => 5,
         ]);
         $pdo->exec('PRAGMA busy_timeout = 5000');
+        $pdo->exec('PRAGMA journal_mode = DELETE');
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS vfs_meta (
                 path TEXT PRIMARY KEY,
@@ -1988,6 +2339,57 @@ final class WorkspaceManager
             $stmt->execute([$path, $sizeBytes, $sha256, $mimeType, $nowIso, $nowIso, $expiresAt]);
         } catch (\Throwable) {
             // Best-effort sidecar update
+        }
+    }
+
+    /**
+     * Atomically upserts multiple VFS metadata rows in a single SQLite BEGIN IMMEDIATE transaction.
+     *
+     * @param array{root: string, db: string, vfs: string, zip: string, lock: string} $dirs
+     * @param array<int, array{path: string, size_bytes: int, sha256: string, mime_type: string, expires_at: ?int}> $entries
+     */
+    private function upsertVfsMetaBatch(array $dirs, array $entries): void
+    {
+        if (count($entries) === 0) {
+            return;
+        }
+        try {
+            $pdo = $this->openVfsMetaDb($dirs);
+            if ($pdo === null) {
+                return;
+            }
+            $nowIso = gmdate('c');
+            $stmt = $pdo->prepare(
+                'INSERT INTO vfs_meta (path, size_bytes, sha256, mime_type, created_at, updated_at, expires_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(path) DO UPDATE SET
+                   size_bytes = excluded.size_bytes,
+                   sha256 = excluded.sha256,
+                   mime_type = excluded.mime_type,
+                   updated_at = excluded.updated_at,
+                   expires_at = excluded.expires_at'
+            );
+            $pdo->exec('BEGIN IMMEDIATE');
+            try {
+                foreach ($entries as $entry) {
+                    $stmt->execute([
+                        $entry['path'],
+                        $entry['size_bytes'],
+                        $entry['sha256'],
+                        $entry['mime_type'],
+                        $nowIso,
+                        $nowIso,
+                        $entry['expires_at'],
+                    ]);
+                }
+                $pdo->exec('COMMIT');
+            } catch (\Throwable) {
+                if ($pdo->inTransaction()) {
+                    $pdo->exec('ROLLBACK');
+                }
+            }
+        } catch (\Throwable) {
+            // Best-effort batched sidecar update
         }
     }
 

@@ -795,6 +795,34 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     sampleArgs: { member_id: 'ada-dev', path: 'notes/welcome.md', content: '# Workspace Ready', encoding: 'utf-8' },
   },
   {
+    name: 'papihost_workspace_vfs_write_batch',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Atomically write or update up to 100 files inside a member ZIP virtual filesystem in a single ZipArchive flush with dry_run, overwrite, if_match ETag, and ttl_seconds support.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Member ID (auto-scoped for member tokens).' },
+      {
+        name: 'files',
+        type: 'Array<{ path, content, encoding?, if_match?, overwrite?, ttl_seconds? }>',
+        required: true,
+        description: 'Array of 1-100 file entries to commit atomically.',
+      },
+      { name: 'overwrite', type: 'boolean', description: 'Default overwrite flag for all entries (default true).' },
+      { name: 'ttl_seconds', type: 'integer', description: 'Default expiration TTL in seconds (1-31536000).' },
+      { name: 'dry_run', type: 'boolean', description: 'Validate all entries, quotas, and ETags without modifying workspace.zip.' },
+    ],
+    sampleArgs: {
+      member_id: 'ada-dev',
+      dry_run: true,
+      files: [
+        { path: 'templates/index.html', content: '<h1>Hello</h1>', encoding: 'utf-8' },
+        { path: 'templates/styles.css', content: 'body { margin: 0; }', encoding: 'utf-8' },
+      ],
+    },
+  },
+  {
     name: 'papihost_workspace_vfs_delete',
     category: 'workspaces',
     minTier: 'member',

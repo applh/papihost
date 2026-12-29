@@ -4,7 +4,7 @@ import { buildPhpApiActionUrl, deriveDirectMcpUrl } from '../papihostUrls';
 export const PHP_MCP_PROTOCOL_VERSION = '2025-03-26';
 
 /**
- * 1-to-1 mapping from the 123 regular PapiHost actions to native PHP `/mcp` tools.
+ * 1-to-1 mapping from the 124 regular PapiHost actions to native PHP `/mcp` tools.
  * Note: `agent.upgrade` is intentionally excluded — self-upgrading runtime PHP
  * files always executes strictly over the HMAC-SHA256 `/api/agent.upgrade` route.
  */
@@ -70,6 +70,7 @@ export const ACTION_TO_PHP_MCP_TOOL: Readonly<Record<string, string>> = Object.f
   'workspace.vfs.list': 'papihost_workspace_vfs_list',
   'workspace.vfs.read': 'papihost_workspace_vfs_read',
   'workspace.vfs.write': 'papihost_workspace_vfs_write',
+  'workspace.vfs.write_batch': 'papihost_workspace_vfs_write_batch',
   'workspace.vfs.delete': 'papihost_workspace_vfs_delete',
   'workspace.vfs.export': 'papihost_workspace_vfs_export',
   'workspace.vfs.import': 'papihost_workspace_vfs_import',

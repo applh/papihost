@@ -247,11 +247,42 @@ final class McpProtocol
             count($policy['allowed_vfs_prefixes']) > 0 &&
             str_contains($toolName, '_vfs_')
         ) {
+            $vfsCandidates = [];
             foreach (['path', 'from_path', 'to_path', 'prefix'] as $key) {
-                if (!isset($args[$key]) || !is_string($args[$key]) || trim($args[$key]) === '') {
-                    continue;
+                if (isset($args[$key]) && is_string($args[$key]) && trim($args[$key]) !== '') {
+                    $vfsCandidates[] = ltrim(str_replace('\\', '/', trim($args[$key])), '/');
                 }
-                $candidate = ltrim(str_replace('\\', '/', trim($args[$key])), '/');
+            }
+
+            $batchEntries = null;
+            if (isset($args['files']) && is_array($args['files'])) {
+                $batchEntries = $args['files'];
+            } elseif (isset($args['items']) && is_array($args['items'])) {
+                $batchEntries = $args['items'];
+            }
+            if ($batchEntries !== null) {
+                foreach (array_values($batchEntries) as $idx => $entry) {
+                    if (!is_array($entry) || !isset($entry['path']) || !is_string($entry['path']) || trim($entry['path']) === '') {
+                        throw new McpException(
+                            McpException::FORBIDDEN,
+                            sprintf('Access denied by token policy: batch VFS entry #%d is missing a valid path.', $idx),
+                            ['index' => $idx],
+                            403
+                        );
+                    }
+                    $vfsCandidates[] = ltrim(str_replace('\\', '/', trim($entry['path'])), '/');
+                }
+            }
+
+            foreach ($vfsCandidates as $candidate) {
+                if (preg_match('#(^|/)\.\.(/|$)#', $candidate) === 1) {
+                    throw new McpException(
+                        McpException::FORBIDDEN,
+                        sprintf('Access denied by token policy: VFS path "%s" contains disallowed traversal segments.', $candidate),
+                        ['path' => $candidate],
+                        403
+                    );
+                }
                 $allowed = false;
                 foreach ($policy['allowed_vfs_prefixes'] as $prefix) {
                     if (is_string($prefix) && str_starts_with($candidate, $prefix)) {
@@ -322,6 +353,26 @@ final class McpProtocol
         }
         if (array_key_exists('id', $rawArgs) && !array_key_exists('schedule_id', $normalized) && str_contains($toolName, 'schedule')) {
             $normalized['schedule_id'] = $rawArgs['id'];
+        }
+        if ($toolName === 'papihost_workspace_vfs_write_batch') {
+            if (array_key_exists('items', $rawArgs) && !array_key_exists('files', $normalized)) {
+                $normalized['files'] = $rawArgs['items'];
+            }
+            if (isset($normalized['files']) && is_array($normalized['files'])) {
+                $normalizedFiles = [];
+                foreach ($normalized['files'] as $entry) {
+                    if (is_array($entry)) {
+                        if (array_key_exists('ifMatch', $entry) && !array_key_exists('if_match', $entry)) {
+                            $entry['if_match'] = $entry['ifMatch'];
+                        }
+                        if (array_key_exists('ttlSeconds', $entry) && !array_key_exists('ttl_seconds', $entry)) {
+                            $entry['ttl_seconds'] = $entry['ttlSeconds'];
+                        }
+                    }
+                    $normalizedFiles[] = $entry;
+                }
+                $normalized['files'] = $normalizedFiles;
+            }
         }
         return $normalized;
     }

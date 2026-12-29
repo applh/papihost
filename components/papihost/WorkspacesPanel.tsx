@@ -630,42 +630,113 @@ export default function WorkspacesPanel({
     const failures: string[] = [];
 
     try {
+      const stagedBatch: Array<{
+        fileName: string;
+        path: string;
+        content: string;
+        encoding: 'base64';
+      }> = [];
+      const seenBatchPaths = new Set<string>();
+      let cumulativeBytes = 0;
+
       for (let i = 0; i < fileArray.length; i++) {
         const file = fileArray[i];
-        setUploadProgressLabel(`Uploading ${i + 1} of ${fileArray.length}: ${file.name}`);
+        setUploadProgressLabel(`Preparing ${i + 1} of ${fileArray.length}: ${file.name}`);
 
-        const validation = validateUploadFile(file, maxFileBytes, remainingQuota);
+        const effectiveRemaining =
+          remainingQuota !== undefined ? Math.max(0, remainingQuota - cumulativeBytes) : undefined;
+        const validation = validateUploadFile(file, maxFileBytes, effectiveRemaining);
         if (!validation.ok) {
           failures.push(validation.error);
           continue;
         }
 
         const targetPath = buildUploadVirtualPath(uploadFolder, file.name);
-        const buf = await file.arrayBuffer();
-        const contentBase64 = arrayBufferToBase64(buf);
-
-        const res = await proxyCall('workspace.vfs.write', {
-          member_id: selectedMemberId,
-          path: targetPath,
-          content: contentBase64,
-          encoding: 'base64',
-        });
-
-        if (!res.ok) {
-          failures.push(`${file.name}: ${res.error || 'Upload failed'}`);
+        if (seenBatchPaths.has(targetPath)) {
+          failures.push(`${file.name}: duplicate target path "${targetPath}" in selection`);
           continue;
         }
+        seenBatchPaths.add(targetPath);
 
-        uploadedCount++;
-        lastUploadedPath = String(res.data?.path || targetPath);
-        if (res.data?.quota) {
-          setQuota(res.data.quota as WorkspaceQuotaMetrics);
+        const buf = await file.arrayBuffer();
+        cumulativeBytes += buf.byteLength;
+        stagedBatch.push({
+          fileName: file.name,
+          path: targetPath,
+          content: arrayBufferToBase64(buf),
+          encoding: 'base64',
+        });
+      }
+
+      let usedAtomicBatch = false;
+      if (stagedBatch.length > 1 && stagedBatch.length <= 100) {
+        setUploadProgressLabel(
+          `Committing ${stagedBatch.length} files atomically into workspace.zip...`
+        );
+        const batchRes = await proxyCall('workspace.vfs.write_batch', {
+          member_id: selectedMemberId,
+          files: stagedBatch.map(({ path, content, encoding }) => ({
+            path,
+            content,
+            encoding,
+          })),
+        });
+
+        if (batchRes.ok) {
+          usedAtomicBatch = true;
+          const writtenFiles = Array.isArray(batchRes.data?.files)
+            ? (batchRes.data.files as Array<{ path?: string }>)
+            : [];
+          uploadedCount = Number(batchRes.data?.count ?? writtenFiles.length ?? stagedBatch.length);
+          lastUploadedPath =
+            String(
+              writtenFiles[writtenFiles.length - 1]?.path ||
+                stagedBatch[stagedBatch.length - 1]?.path ||
+                ''
+            );
+          if (batchRes.data?.quota) {
+            setQuota(batchRes.data.quota as WorkspaceQuotaMetrics);
+          }
+        } else {
+          const errMsg = String(batchRes.error || '');
+          const isUnsupportedAction =
+            /unknown\s+(action|mcp\s+tool)|unsupported\s+php\s+agent\s+action/i.test(errMsg);
+          if (!isUnsupportedAction) {
+            failures.push(`Atomic batch upload failed: ${errMsg || 'Upload failed'}`);
+            usedAtomicBatch = true;
+          }
+        }
+      }
+
+      if (!usedAtomicBatch) {
+        for (let i = 0; i < stagedBatch.length; i++) {
+          const entry = stagedBatch[i];
+          setUploadProgressLabel(`Uploading ${i + 1} of ${stagedBatch.length}: ${entry.fileName}`);
+          const res = await proxyCall('workspace.vfs.write', {
+            member_id: selectedMemberId,
+            path: entry.path,
+            content: entry.content,
+            encoding: entry.encoding,
+          });
+
+          if (!res.ok) {
+            failures.push(`${entry.fileName}: ${res.error || 'Upload failed'}`);
+            continue;
+          }
+
+          uploadedCount++;
+          lastUploadedPath = String(res.data?.path || entry.path);
+          if (res.data?.quota) {
+            setQuota(res.data.quota as WorkspaceQuotaMetrics);
+          }
         }
       }
 
       if (uploadedCount > 0) {
         setNotice(
-          `Uploaded ${uploadedCount} file${uploadedCount === 1 ? '' : 's'} into workspace.zip.`
+          usedAtomicBatch && uploadedCount > 1
+            ? `Atomically uploaded ${uploadedCount} files into workspace.zip in a single batch flush.`
+            : `Uploaded ${uploadedCount} file${uploadedCount === 1 ? '' : 's'} into workspace.zip.`
         );
         await loadVfsEntries(selectedMemberId, debouncedVfsSearch);
         if (lastUploadedPath) {

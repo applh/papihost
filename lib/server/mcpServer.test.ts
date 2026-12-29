@@ -101,8 +101,8 @@ const MARIADB_WORKSPACE_TOOLS = [
   'papihost_workspace_mariadb_batch',
 ] as const;
 
-test('admin scope lists all 133 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, and 14 Agent Hub tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
-  assert.equal(MCP_TOOLS.length, 133);
+test('admin scope lists all 134 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 14 Agent Hub, and atomic batch VFS write tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
+  assert.equal(MCP_TOOLS.length, 134);
   assert.equal(MCP_PROMPTS.length, 10);
 
   const toolsRes = await handleMcpJsonRpc(
@@ -118,7 +118,7 @@ test('admin scope lists all 133 MCP tools (including 25 domain/form, 21 plugin, 
       outputSchema?: { type: string };
     }>;
   }).tools;
-  assert.equal(tools.length, 133);
+  assert.equal(tools.length, 134);
   assert.ok(tools.every((t) => Boolean(t.annotations) && t.outputSchema?.type === 'object'));
 
   const toolNames = new Set(tools.map((t) => t.name));
@@ -151,6 +151,7 @@ test('admin scope lists all 133 MCP tools (including 25 domain/form, 21 plugin, 
     'papihost_workspace_vfs_list',
     'papihost_workspace_vfs_read',
     'papihost_workspace_vfs_write',
+    'papihost_workspace_vfs_write_batch',
     'papihost_workspace_vfs_delete',
     'papihost_workspace_vfs_export',
     'papihost_workspace_vfs_import',
@@ -251,7 +252,7 @@ test('admin scope lists all 133 MCP tools (including 25 domain/form, 21 plugin, 
 
 test('member scope restricts tools, resources, and prompts strictly to member workspace & shared Agent Hub (blocks admin domain/form/plugin/MariaDB/hub-admin tools)', async () => {
   const noEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_NO_EMAIL).map((t) => t.name);
-  assert.equal(noEmailTools.length, 46);
+  assert.equal(noEmailTools.length, 47);
   assert.ok(
     noEmailTools.every(
       (name) =>
@@ -263,6 +264,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
         name.startsWith('papihost_features_')
     )
   );
+  assert.ok(noEmailTools.includes('papihost_workspace_vfs_write_batch'));
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_list'));
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_query'));
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_batch'));
@@ -280,7 +282,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.equal(noEmailTools.includes('papihost_create_member'), false);
 
   const withEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_WITH_EMAIL).map((t) => t.name);
-  assert.equal(withEmailTools.length, 48);
+  assert.equal(withEmailTools.length, 49);
   assert.ok(withEmailTools.includes('papihost_send_email'));
   assert.ok(withEmailTools.includes('papihost_email_status'));
 
@@ -1435,6 +1437,73 @@ test('Agent Hub MCP tools, onboarding resource, and prompts enforce member/admin
     promptRes.result as { messages: Array<{ content: { text: string } }> }
   ).messages[0].content.text;
   assert.ok(msg.includes('papihost://standards/onboarding'));
+});
+
+test('papihost_workspace_vfs_write_batch is exposed to member tokens and enforces allowed_vfs_prefixes and read_only policies', async () => {
+  const memberToolsRes = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 'batch-list', method: 'tools/list' },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  assert.ok(memberToolsRes && !memberToolsRes.error);
+  const memberToolNames = new Set(
+    (memberToolsRes.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name)
+  );
+  assert.ok(
+    memberToolNames.has('papihost_workspace_vfs_write_batch'),
+    'Member scope should include papihost_workspace_vfs_write_batch'
+  );
+
+  // Prefix-restricted token must reject batch if ANY file falls outside allowed_vfs_prefixes
+  const deniedPrefixRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'batch-prefix-deny',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_vfs_write_batch',
+        arguments: {
+          files: [
+            { path: 'templates/a.html', content: '<h1>A</h1>' },
+            { path: 'private/secret.txt', content: 'denied' },
+          ],
+        },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { policy: { capabilities: ['vfs'], allowed_vfs_prefixes: ['templates/'] } }
+  );
+  const deniedPrefixResult = deniedPrefixRes?.result as {
+    isError: boolean;
+    structuredContent?: { code?: string };
+  };
+  assert.equal(deniedPrefixResult.isError, true);
+  assert.equal(deniedPrefixResult.structuredContent?.code, 'FORBIDDEN');
+
+  // Read-only token blocks non-dry-run batch writes
+  const deniedRoRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'batch-ro-deny',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_vfs_write_batch',
+        arguments: {
+          files: [{ path: 'templates/a.html', content: '<h1>A</h1>' }],
+        },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { policy: { read_only: true } }
+  );
+  const deniedRoResult = deniedRoRes?.result as {
+    isError: boolean;
+    structuredContent?: { code?: string };
+  };
+  assert.equal(deniedRoResult.isError, true);
+  assert.equal(deniedRoResult.structuredContent?.code, 'FORBIDDEN');
 });
 
 

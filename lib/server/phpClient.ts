@@ -76,6 +76,7 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'workspace.vfs.list',
   'workspace.vfs.read',
   'workspace.vfs.write',
+  'workspace.vfs.write_batch',
   'workspace.vfs.delete',
   'workspace.vfs.export',
   'workspace.vfs.import',
@@ -171,6 +172,7 @@ const WRITE_ACTIONS = new Set([
   'db.mariadb.grants.revoke',
   'workspace.mariadb.batch',
   'workspace.vfs.write',
+  'workspace.vfs.write_batch',
   'workspace.vfs.delete',
   'workspace.vfs.import',
   'workspace.vfs.move',
@@ -250,6 +252,7 @@ export async function callPhpAgentByCredentials(
     action === 'agent.upgrade' ||
     action === 'backups.rollback' ||
     action === 'workspace.vfs.write' ||
+    action === 'workspace.vfs.write_batch' ||
     action === 'workspace.vfs.read' ||
     action === 'workspace.vfs.import' ||
     action === 'workspace.vfs.export' ||

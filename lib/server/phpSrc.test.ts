@@ -420,7 +420,7 @@ test('generateConfigPhpContent and buildPhpSrcZip emit custom forms.email_aliase
   assert.ok(cfg.includes("'url' => 'https://hooks.slack.example/services/a/b/c',"));
 });
 
-test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 139-tool parity with php-src/src/McpServer.php', () => {
+test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 140-tool parity with php-src/src/McpServer.php', () => {
   const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
   assert.ok(mcpServerPhp);
 
@@ -430,8 +430,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 139-tool parity with php-sr
   );
   const docToolNames = PHP_MCP_TOOLS.map((t) => t.name);
 
-  assert.equal(phpToolNames.length, 139, `Expected 139 tools in McpServer.php, found ${phpToolNames.length}`);
-  assert.equal(docToolNames.length, 139, `Expected 139 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
+  assert.equal(phpToolNames.length, 140, `Expected 140 tools in McpServer.php, found ${phpToolNames.length}`);
+  assert.equal(docToolNames.length, 140, `Expected 140 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
 
   const docSet = new Set(docToolNames);
   const phpSet = new Set(phpToolNames);
@@ -440,6 +440,7 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 139-tool parity with php-sr
 
   assert.deepEqual(missingInDocs, [], `Tools missing in mcpDocsData.ts: ${missingInDocs.join(', ')}`);
   assert.deepEqual(extraInDocs, [], `Extra tools in mcpDocsData.ts: ${extraInDocs.join(', ')}`);
+  assert.ok(phpSet.has('papihost_workspace_vfs_write_batch'), 'Expected papihost_workspace_vfs_write_batch in PHP McpServer.php');
   assert.equal(
     PHP_MCP_TOOLS.filter((t) => t.category === 'domains').length,
     16,
@@ -455,6 +456,12 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 139-tool parity with php-sr
     14,
     'Expected 14 documented Shared Agent Hub tools'
   );
+
+  const wsPhp = readPhpSrcFile('src/WorkspaceManager.php');
+  const appPhp = readPhpSrcFile('src/Application.php');
+  assert.ok(wsPhp && wsPhp.content.includes('function writeVfsFilesBatch('), 'WorkspaceManager.php must implement writeVfsFilesBatch');
+  assert.ok(wsPhp.content.includes('function upsertVfsMetaBatch('), 'WorkspaceManager.php must batch sidecar metadata updates');
+  assert.ok(appPhp && appPhp.content.includes("'workspace.vfs.write_batch'"), 'Application.php must route workspace.vfs.write_batch');
 
   const hubPhp = readPhpSrcFile('src/AgentHubManager.php');
   assert.ok(hubPhp, 'src/AgentHubManager.php must exist');
