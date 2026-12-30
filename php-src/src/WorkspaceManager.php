@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace PapiHost;
 
 use PapiHost\Cache\CacheStore;
+use PapiHost\Core\SqlGuard;
 use PDO;
 use ZipArchive;
 
@@ -308,37 +309,23 @@ final class WorkspaceManager
         }
 
         // Execute parameterized SQL query
-        $sql = ltrim((string) ($opts['sql'] ?? ''));
-        if ($sql === '') {
-            throw new \InvalidArgumentException('SQL query cannot be empty.');
+        $analysis = SqlGuard::inspect((string) ($opts['sql'] ?? ''), 'sqlite');
+        if ($analysis['blocked_reason'] !== null) {
+            throw new \InvalidArgumentException($analysis['blocked_reason']);
         }
 
-        $withoutTrailing = rtrim($sql, " \t\n\r;");
-        if (str_contains($withoutTrailing, ';')) {
-            throw new \InvalidArgumentException('Multiple SQL statements in a single request are not permitted.');
+        $withoutTrailing = $analysis['sql'];
+        $isReadQuery = $analysis['is_read_only'];
+
+        if ($analysis['is_pragma'] && !$analysis['pragma_allowed']) {
+            throw new \InvalidArgumentException('Only read-only inspection PRAGMA statements are permitted.');
         }
 
-        // Block SQLite directives that could escape the single member DB file
-        if (preg_match('/\b(ATTACH|DETACH|LOAD_EXTENSION|VACUUM\s+INTO)\b/i', $withoutTrailing) === 1) {
-            throw new \InvalidArgumentException('ATTACH, DETACH, LOAD_EXTENSION, and VACUUM INTO are blocked inside member workspaces.');
-        }
-
-        $isReadQuery = (bool) preg_match('/^(SELECT|EXPLAIN|PRAGMA|WITH)\b/i', $withoutTrailing);
-        if (preg_match('/^WITH\b/i', $withoutTrailing) === 1 && preg_match('/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)\b/i', $withoutTrailing) === 1) {
-            $isReadQuery = false;
-        }
         if (!$isReadQuery) {
             $this->assertWorkspaceDbWritable();
             $usage = $this->getUsageMetrics($memberId, $quotaBytes);
             if ((int) $usage['total_bytes'] >= $quotaBytes) {
                 throw new \RuntimeException('Workspace storage quota exceeded. Cannot execute write SQL.');
-            }
-        } elseif (preg_match('/^PRAGMA\b/i', $withoutTrailing) === 1) {
-            if (
-                preg_match('/^PRAGMA\s+[a-z0-9_]+\s*=/i', $withoutTrailing) === 1 ||
-                !preg_match('/^PRAGMA\s+(table_info|table_xinfo|table_list|index_list|index_info|foreign_key_list|integrity_check|quick_check|page_count|page_size|freelist_count|user_version|schema_version)\b/i', $withoutTrailing)
-            ) {
-                throw new \InvalidArgumentException('Only read-only inspection PRAGMA statements are permitted.');
             }
         }
 
@@ -493,26 +480,30 @@ final class WorkspaceManager
             if (!is_array($item)) {
                 throw new McpException(McpException::VALIDATION_ERROR, "Batch statement #{$idx} must be an object with { sql, params? }.");
             }
-            $sql = ltrim((string) ($item['sql'] ?? ''));
-            $withoutTrailing = rtrim($sql, " \t\n\r;");
-            if ($withoutTrailing === '') {
-                throw new McpException(McpException::VALIDATION_ERROR, "Batch statement #{$idx} SQL cannot be empty.");
+            $analysis = SqlGuard::inspect((string) ($item['sql'] ?? ''), 'sqlite');
+            if ($analysis['blocked_reason'] !== null) {
+                $isEscape = str_contains($analysis['blocked_reason'], 'ATTACH');
+                throw new McpException(
+                    $isEscape ? McpException::FORBIDDEN : McpException::VALIDATION_ERROR,
+                    "Batch statement #{$idx}: " . $analysis['blocked_reason'],
+                    [],
+                    $isEscape ? 403 : 400
+                );
             }
-            if (str_contains($withoutTrailing, ';')) {
-                throw new McpException(McpException::VALIDATION_ERROR, "Batch statement #{$idx} must be a single SQL statement.");
+            if ($analysis['is_pragma'] && !$analysis['pragma_allowed']) {
+                throw new McpException(
+                    McpException::FORBIDDEN,
+                    "Batch statement #{$idx}: only read-only inspection PRAGMA statements are permitted.",
+                    [],
+                    403
+                );
             }
-            if (preg_match('/\b(ATTACH|DETACH|LOAD_EXTENSION|VACUUM\s+INTO)\b/i', $withoutTrailing) === 1) {
-                throw new McpException(McpException::FORBIDDEN, "Statement #{$idx} contains a blocked SQLite directive.", [], 403);
-            }
-            $isRead = (bool) preg_match('/^(SELECT|EXPLAIN|PRAGMA|WITH)\b/i', $withoutTrailing);
-            if (preg_match('/^WITH\b/i', $withoutTrailing) === 1 && preg_match('/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)\b/i', $withoutTrailing) === 1) {
-                $isRead = false;
-            }
+            $isRead = $analysis['is_read_only'];
             if (!$isRead) {
                 $hasWrites = true;
             }
             $normalized[] = [
-                'sql' => $withoutTrailing,
+                'sql' => $analysis['sql'],
                 'params' => is_array($item['params'] ?? null) ? $item['params'] : [],
                 'is_read' => $isRead,
             ];

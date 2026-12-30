@@ -12,6 +12,7 @@ import {
   getHubActivity,
   getHubDigest,
   getHubOnboardingBundle,
+  getHubProjectAdoptionStatus,
   getHubStandard,
   getHubStandardsBatch,
   getHubStorageStatus,
@@ -593,6 +594,127 @@ test('AgentHubStore exportHubStandardsBundle produces deterministic verified han
 
     assert.throws(() => exportHubStandardsBundle({ format: 'yaml' }), /format must be/);
     assert.throws(() => exportHubStandardsBundle({ trust_level: 'archived' }), /trust_level for export/);
+  });
+});
+
+test('AgentHubStore getHubProjectAdoptionStatus tracks compliance, stale revisions, deprecations, and visibility', () => {
+  withTempDataDir(() => {
+    const mustStd = publishHubStandard(
+      {
+        title: 'Strict Adoption Test Must Rule',
+        category: 'security',
+        tags: ['adopt-check'],
+        severity: 'must',
+        trust_level: 'verified',
+        summary: 'Verified MUST rule used to test project adoption status.',
+        content_markdown: 'Always enforce this verified MUST rule across all services.',
+      },
+      { tier: 'admin', actor: 'php-mcp-admin:agent' }
+    );
+    assert.ok('standard' in mustStd && mustStd.standard);
+
+    const depStd = publishHubStandard(
+      {
+        title: 'Legacy Pattern To Deprecate',
+        category: 'security',
+        tags: ['adopt-check'],
+        severity: 'should',
+        trust_level: 'verified',
+        summary: 'Standard that gets adopted and later deprecated.',
+        content_markdown: 'Older pattern superseded by strict-adoption-test-must-rule.',
+      },
+      { tier: 'admin', actor: 'php-mcp-admin:agent' }
+    );
+    assert.ok('standard' in depStd && depStd.standard);
+
+    const tipStd = publishHubStandard(
+      {
+        title: 'Optional Tip Standard For Adoption Check',
+        category: 'security',
+        tags: ['adopt-check'],
+        severity: 'tip',
+        trust_level: 'verified',
+        summary: 'Optional tip standard excluded unless include_tip is true.',
+        content_markdown: 'Optional tip guidance for adopt-check tag.',
+      },
+      { tier: 'admin', actor: 'php-mcp-admin:agent' }
+    );
+    assert.ok('standard' in tipStd && tipStd.standard);
+
+    const privVerified = publishHubStandard(
+      {
+        title: 'Ada Private Verified Standard',
+        category: 'security',
+        tags: ['adopt-check'],
+        severity: 'must',
+        visibility: 'member_only',
+        trust_level: 'verified',
+        summary: 'Member-private verified rule visible only to ada and admins.',
+        content_markdown: 'Internal rule scoped to member ada only.',
+      },
+      { tier: 'admin', actor: 'php-mcp-admin:agent' }
+    );
+    assert.ok('standard' in privVerified && privVerified.standard);
+
+    // Adopt both mustStd and depStd for project "billing-app"
+    endorseHubStandard(
+      { slug: mustStd.standard.slug, kind: 'adopted', project_name: 'billing-app', note: 'Enforced in v1' },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+    endorseHubStandard(
+      { slug: depStd.standard.slug, kind: 'adopted', project_name: 'billing-app', note: 'Legacy usage' },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+
+    // Deprecate depStd after adoption
+    reviewHubStandard(
+      {
+        slug: depStd.standard.slug,
+        trust_level: 'deprecated',
+        supersedes_slug: mustStd.standard.slug,
+        moderation_notes: 'Replaced by new must rule.',
+      },
+      { tier: 'admin', actor: 'php-mcp-admin:agent' }
+    );
+
+    const statusGrace = getHubProjectAdoptionStatus(
+      { project_name: 'BILLING-APP', tag: 'adopt-check' },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+    assert.equal(statusGrace.summary.total_applicable, 1);
+    assert.equal(statusGrace.summary.adopted_current_count, 1);
+    assert.equal(statusGrace.summary.needs_review_count, 1);
+    assert.equal(statusGrace.summary.pending_must_count, 0);
+    assert.equal(statusGrace.summary.compliance_pct, 100);
+    assert.equal(statusGrace.adopted_current[0].slug, mustStd.standard.slug);
+    assert.equal(statusGrace.needs_review[0].slug, depStd.standard.slug);
+    assert.equal(statusGrace.needs_review[0].reason, 'deprecated');
+    assert.equal(statusGrace.needs_review[0].supersedes_slug, mustStd.standard.slug);
+    assert.equal(statusGrace.pending_tip.length, 0);
+
+    // Including tips adds tipStd to pending_tip and drops compliance_pct to 50%
+    const withTip = getHubProjectAdoptionStatus(
+      { project_name: 'billing-app', tag: 'adopt-check', include_tip: true },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+    assert.equal(withTip.summary.total_applicable, 2);
+    assert.equal(withTip.summary.pending_tip_count, 1);
+    assert.equal(withTip.summary.compliance_pct, 50);
+
+    // Admin sees privVerified too as pending_must
+    const statusAdmin = getHubProjectAdoptionStatus(
+      { project_name: 'billing-app', tag: 'adopt-check' },
+      { tier: 'admin', actor: 'php-mcp-admin:agent' }
+    );
+    assert.equal(statusAdmin.summary.total_applicable, 2);
+    assert.equal(statusAdmin.summary.pending_must_count, 1);
+    assert.equal(statusAdmin.pending_must[0].slug, privVerified.standard.slug);
+
+    assert.throws(() => getHubProjectAdoptionStatus({ project_name: '' }), /project_name is required/);
+    assert.throws(
+      () => getHubProjectAdoptionStatus({ project_name: 'billing-app', category: 'bogus' }),
+      /Invalid category filter/
+    );
   });
 });
 

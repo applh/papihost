@@ -364,4 +364,21 @@ try {
 }
 assertTrue($badExportFormatRejected, 'Invalid export format must be rejected');
 
-echo "PASS: agent_hub_test.php (14/14 assertions passed)\n";
+// 15. Project-level standards adoption & drift status
+$adoptStatus = $hub->getProjectAdoptionStatus(
+    ['project_name' => 'demo-app'],
+    ['tier' => 'member', 'actor' => 'member:grace', 'member_id' => 'grace']
+);
+assertTrue($adoptStatus['project_name'] === 'demo-app', 'Adoption status echoes project_name');
+assertTrue(isset($adoptStatus['summary']['compliance_pct']) && $adoptStatus['summary']['total_applicable'] >= 1, 'Adoption status computes applicability and compliance_pct');
+assertTrue(is_array($adoptStatus['adopted_current']) && is_array($adoptStatus['needs_review']) && is_array($adoptStatus['pending_must']), 'Adoption status returns structured compliance buckets');
+
+$badProjectRejected = false;
+try {
+    $hub->getProjectAdoptionStatus(['project_name' => '']);
+} catch (\InvalidArgumentException $e) {
+    $badProjectRejected = str_contains($e->getMessage(), 'project_name is required');
+}
+assertTrue($badProjectRejected, 'Empty project_name must be rejected');
+
+echo "PASS: agent_hub_test.php (15/15 assertions passed)\n";

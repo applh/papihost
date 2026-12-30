@@ -15,6 +15,7 @@ final class ContactMailer
 {
     public const DEFAULT_EMAIL = 'contact@applh.com';
     public const PUBLISHED_DOMAIN = 'applh.com';
+    private const MAX_RATE_LIMIT_BUCKETS = 2000;
 
     /** @var array<string, string> */
     public const TOPICS = [
@@ -276,8 +277,11 @@ final class ContactMailer
         if ($configured !== '' && !str_starts_with($configured, 'REPLACE_WITH_')) {
             return $configured;
         }
-        $host = (string) ($_SERVER['HTTP_HOST'] ?? self::PUBLISHED_DOMAIN);
-        return hash('sha256', __FILE__ . '|' . $host);
+        $apiKey = (string) ($this->config['api_key'] ?? '');
+        if ($apiKey !== '' && !str_starts_with($apiKey, 'REPLACE_WITH_')) {
+            return hash('sha256', 'applh-contact-csrf|' . $apiKey);
+        }
+        return hash('sha256', __FILE__ . '|' . self::PUBLISHED_DOMAIN);
     }
 
     private function checkRateLimit(string $ip): bool
@@ -292,47 +296,60 @@ final class ContactMailer
         if ($fp === false) {
             return true;
         }
+        @chmod($file, 0640);
 
         flock($fp, LOCK_EX);
-        $raw = stream_get_contents($fp);
-        $state = is_string($raw) && $raw !== '' ? json_decode($raw, true) : [];
-        if (!is_array($state)) {
-            $state = [];
-        }
-
-        $now = time();
-        $windowSec = 600;
-        $maxPerWindow = 5;
-        $bucketKey = hash('sha256', $ip);
-
-        foreach ($state as $k => $timestamps) {
-            if (!is_array($timestamps)) {
-                unset($state[$k]);
-                continue;
+        try {
+            $raw = stream_get_contents($fp);
+            $state = is_string($raw) && $raw !== '' ? json_decode($raw, true) : [];
+            if (!is_array($state)) {
+                $state = [];
             }
-            $filtered = array_values(array_filter($timestamps, static fn($ts): bool => ((int) $ts) > ($now - $windowSec)));
-            if (count($filtered) === 0) {
-                unset($state[$k]);
-            } else {
-                $state[$k] = $filtered;
-            }
-        }
 
-        $current = is_array($state[$bucketKey] ?? null) ? $state[$bucketKey] : [];
-        if (count($current) >= $maxPerWindow) {
+            $now = time();
+            $windowSec = 600;
+            $maxPerWindow = 5;
+            $bucketKey = hash('sha256', $ip);
+
+            foreach ($state as $k => $timestamps) {
+                if (!is_array($timestamps)) {
+                    unset($state[$k]);
+                    continue;
+                }
+                $filtered = array_values(array_filter($timestamps, static fn($ts): bool => ((int) $ts) > ($now - $windowSec)));
+                if (count($filtered) === 0) {
+                    unset($state[$k]);
+                } else {
+                    $state[$k] = $filtered;
+                }
+            }
+
+            $current = is_array($state[$bucketKey] ?? null) ? $state[$bucketKey] : [];
+            if (count($current) >= $maxPerWindow) {
+                return false;
+            }
+
+            $current[] = $now;
+            $state[$bucketKey] = $current;
+
+            if (count($state) > self::MAX_RATE_LIMIT_BUCKETS) {
+                uasort($state, static function (array $a, array $b): int {
+                    $la = count($a) > 0 ? (int) $a[count($a) - 1] : 0;
+                    $lb = count($b) > 0 ? (int) $b[count($b) - 1] : 0;
+                    return $lb <=> $la;
+                });
+                $state = array_slice($state, 0, self::MAX_RATE_LIMIT_BUCKETS, true);
+            }
+
+            ftruncate($fp, 0);
+            rewind($fp);
+            fwrite($fp, (string) json_encode($state));
+            fflush($fp);
+            return true;
+        } finally {
             flock($fp, LOCK_UN);
             fclose($fp);
-            return false;
         }
-
-        $current[] = $now;
-        $state[$bucketKey] = $current;
-        ftruncate($fp, 0);
-        rewind($fp);
-        fwrite($fp, (string) json_encode($state));
-        flock($fp, LOCK_UN);
-        fclose($fp);
-        return true;
     }
 
     private function recordSubmissionLog(string $referenceId, string $topic, string $from, string $to, bool $sent): void
@@ -351,7 +368,9 @@ final class ContactMailer
             'sent' => $sent,
         ], JSON_UNESCAPED_SLASHES);
         if (is_string($line)) {
-            @file_put_contents($logFile, $line . "\n", FILE_APPEND | LOCK_EX);
+            if (@file_put_contents($logFile, $line . "\n", FILE_APPEND | LOCK_EX) !== false) {
+                @chmod($logFile, 0640);
+            }
         }
     }
 }

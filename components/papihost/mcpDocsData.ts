@@ -2355,6 +2355,83 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     ],
     sampleArgs: { driver: 'mariadb', mariadb_alias: 'central_hub_db', table_prefix: 'hub_', migrate_from_sqlite: true, dry_run: true },
   },
+  {
+    name: 'papihost_kb_batch_get',
+    category: 'hub',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Fetch up to 25 engineering standards in a single call by slug or ID (preserving input order, deduplicating IDs, and returning a not_found array).',
+    params: [
+      { name: 'slugs', type: 'string[]', required: true, description: '1-25 standard slugs or IDs to hydrate in one round-trip.' },
+      { name: 'include_revisions', type: 'boolean', description: 'Include version history arrays per standard (default false).' },
+    ],
+    sampleArgs: {
+      slugs: ['ionos-nfs-safe-sqlite-delete-mode', 'sql-read-only-and-ddl-guard-against-comment-cte-and-pragma-bypasses'],
+      include_revisions: false,
+    },
+  },
+  {
+    name: 'papihost_kb_export_bundle',
+    category: 'hub',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Export a deterministic, self-contained engineering standards bundle (Markdown playbook or JSON) with a SHA-256 bundle_hash for agent prompts or CI docs.',
+    params: [
+      { name: 'format', type: 'string', description: 'markdown (default) or json.' },
+      { name: 'trust_level', type: 'string', description: 'verified (default), community, or all.' },
+      { name: 'category', type: 'string', description: 'Optional category filter.' },
+      { name: 'severity', type: 'string', description: 'Optional severity filter (must, should, tip).' },
+      { name: 'tag', type: 'string', description: 'Optional normalized tag filter.' },
+      { name: 'include_examples', type: 'boolean', description: 'Include code examples and anti-patterns (default true).' },
+      { name: 'max_items', type: 'integer', description: 'Maximum standards to export (1-100, default 50).' },
+    ],
+    sampleArgs: { format: 'markdown', trust_level: 'verified', include_examples: true },
+  },
+  {
+    name: 'papihost_kb_adoption_status',
+    category: 'hub',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Compare verified engineering standards against a project’s adopted endorsements to surface current, stale (updated since adoption), and missing standards with a compliance score.',
+    params: [
+      { name: 'project_name', type: 'string', required: true, description: 'Target project name to evaluate compliance for.' },
+      { name: 'category', type: 'string', description: 'Optional category filter.' },
+      { name: 'tag', type: 'string', description: 'Optional normalized tag filter.' },
+      { name: 'include_tip', type: 'boolean', description: 'Include tip-severity standards in addition to must/should (default false).' },
+    ],
+    sampleArgs: { project_name: 'papihost-core', include_tip: false },
+  },
+  {
+    name: 'papihost_hub_digest',
+    category: 'hub',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Return a single-call hub orientation digest with verified/community KB counts, open/shipped feature counts, top categories, recent activity, and sync_cursor.',
+    params: [
+      { name: 'updated_since', type: 'string', description: 'Optional ISO-8601 timestamp to return only incremental changes since the last sync_cursor.' },
+      { name: 'limit', type: 'integer', description: 'Maximum recent items per section (1-50, default 10).' },
+    ],
+    sampleArgs: { limit: 10 },
+  },
+  {
+    name: 'papihost_hub_activity',
+    category: 'hub',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Return a chronological activity feed of recent KB publications, revisions, reviews, feature requests, comments, and triage updates across the Shared Agent Hub.',
+    params: [
+      { name: 'updated_since', type: 'string', description: 'Optional ISO-8601 lower bound for incremental polling.' },
+      { name: 'scope', type: 'string', description: 'all (default), kb, or features.' },
+      { name: 'actor', type: 'string', description: 'Optional case-insensitive actor substring filter.' },
+      { name: 'limit', type: 'integer', description: 'Maximum activity events to return (1-100, default 25).' },
+    ],
+    sampleArgs: { scope: 'all', limit: 25 },
+  },
 ];
 
 export const PHP_MCP_RESOURCES: McpResourceDoc[] = [

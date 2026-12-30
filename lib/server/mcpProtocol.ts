@@ -174,6 +174,7 @@ const CAMEL_AND_SHORTHAND_ALIASES: Record<string, string> = {
   onboardingOnly: 'onboarding_only',
   includeExamples: 'include_examples',
   includeAntiPatterns: 'include_anti_patterns',
+  includeTip: 'include_tip',
 };
 
 function normalizeStringList(

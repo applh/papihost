@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace PapiHost;
 
+use PapiHost\Core\SqlGuard;
 use PDO;
 
 final class DatabaseManager
@@ -41,6 +42,12 @@ final class DatabaseManager
                 PDO::ATTR_EMULATE_PREPARES => false,
             ]
         );
+
+        if ((string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
+            $this->pdo->exec('PRAGMA busy_timeout = 5000');
+            $this->pdo->exec('PRAGMA journal_mode = DELETE');
+            $this->pdo->exec('PRAGMA foreign_keys = ON');
+        }
 
         return $this->pdo;
     }
@@ -110,26 +117,27 @@ final class DatabaseManager
      */
     public function executeQuery(string $sql, array $params = [], int $maxRows = 100): array
     {
-        $trimmed = ltrim($sql);
-        if ($trimmed === '') {
-            throw new \RuntimeException('SQL query cannot be empty.');
-        }
+        $pdo = $this->connect();
+        $driver = (string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+        $dialect = $driver === 'sqlite' ? 'sqlite' : 'mysql';
 
-        // Disallow stacked queries separated by semicolons
-        $withoutTrailing = rtrim($trimmed, " \t\n\r;");
-        if (str_contains($withoutTrailing, ';')) {
-            throw new \RuntimeException('Multiple SQL statements in a single request are not permitted.');
+        $analysis = SqlGuard::inspect($sql, $dialect);
+        if ($analysis['blocked_reason'] !== null) {
+            throw new \RuntimeException($analysis['blocked_reason']);
         }
 
         $allowWrites = (bool) ($this->config['allow_db_writes'] ?? false);
-        $isReadQuery = (bool) preg_match('/^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|PRAGMA|WITH)\b/i', $trimmed);
+        $isReadQuery = $analysis['is_read_only'];
 
         if (!$isReadQuery && !$allowWrites) {
             throw new \RuntimeException('Database write operations are disabled in config/config.php (allow_db_writes = false).');
         }
 
-        $pdo = $this->connect();
-        $stmt = $pdo->prepare($withoutTrailing);
+        if ($driver === 'sqlite') {
+            $pdo->exec($allowWrites ? 'PRAGMA query_only = OFF' : 'PRAGMA query_only = ON');
+        }
+
+        $stmt = $pdo->prepare($analysis['sql']);
         $stmt->execute($params);
 
         $maxRows = max(1, min(500, $maxRows));

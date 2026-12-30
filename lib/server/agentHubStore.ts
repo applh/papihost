@@ -974,6 +974,214 @@ export function exportHubStandardsBundle(
   };
 }
 
+export function getHubProjectAdoptionStatus(
+  filters: {
+    project_name: string;
+    category?: string;
+    tag?: string;
+    include_tip?: boolean;
+  },
+  actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
+) {
+  const projectName = (filters.project_name ?? '').trim();
+  if (!projectName || projectName.length > 100) {
+    throw new Error('project_name is required (1-100 characters).');
+  }
+
+  const rawCategory = (filters.category ?? '').trim().toLowerCase();
+  const category = rawCategory === 'all' ? '' : rawCategory;
+  if (category && !HUB_STANDARD_CATEGORIES.includes(category as HubStandardCategory)) {
+    throw new Error('Invalid category filter.');
+  }
+
+  const tag = (filters.tag ?? '').trim().toLowerCase();
+  const includeTip = Boolean(filters.include_tip);
+
+  const state = loadState();
+  const targetProjectLower = projectName.toLowerCase();
+
+  // 1. Latest 'adopted' endorsement per standard_id for this project
+  const adoptionsByStdId = new Map<string, { adopted_at: string; note: string }>();
+  const sortedEndorsements = [...state.endorsements]
+    .filter(
+      (e) =>
+        e.kind === 'adopted' &&
+        e.project_name.trim().toLowerCase() === targetProjectLower
+    )
+    .sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0));
+  for (const e of sortedEndorsements) {
+    adoptionsByStdId.set(e.standard_id, {
+      adopted_at: e.created_at,
+      note: e.note,
+    });
+  }
+
+  // 2. Visible verified + deprecated standards matching optional filters, canonically sorted
+  const sevRank: Record<string, number> = { must: 0, should: 1, tip: 2 };
+  const candidates = state.standards
+    .filter((std) => {
+      if (std.trust_level !== 'verified' && std.trust_level !== 'deprecated') return false;
+      if (
+        actorCtx.tier === 'member' &&
+        std.visibility === 'member_only' &&
+        std.author_member_id !== (actorCtx.memberId ?? null)
+      ) {
+        return false;
+      }
+      if (category && std.category !== category) return false;
+      if (tag && !std.tags.includes(tag)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const ra = sevRank[a.severity] ?? 9;
+      const rb = sevRank[b.severity] ?? 9;
+      if (ra !== rb) return ra - rb;
+      if (a.category !== b.category) return a.category < b.category ? -1 : 1;
+      if (a.slug !== b.slug) return a.slug < b.slug ? -1 : 1;
+      return 0;
+    });
+
+  const adoptedCurrent: Array<{
+    slug: string;
+    title: string;
+    category: string;
+    severity: string;
+    version: number;
+    adopted_at: string;
+    updated_at: string;
+    note: string;
+  }> = [];
+  const needsReview: Array<{
+    slug: string;
+    title: string;
+    category: string;
+    severity: string;
+    trust_level: string;
+    version: number;
+    adopted_at: string;
+    updated_at: string;
+    reason: 'updated_since_adoption' | 'deprecated';
+    supersedes_slug: string | null;
+  }> = [];
+  const pendingMust: Array<{
+    slug: string;
+    title: string;
+    category: string;
+    version: number;
+    updated_at: string;
+    summary: string;
+  }> = [];
+  const pendingShould: typeof pendingMust = [];
+  const pendingTip: typeof pendingMust = [];
+  let totalApplicable = 0;
+
+  for (const std of candidates) {
+    const adoption = adoptionsByStdId.get(std.id) ?? null;
+
+    if (std.trust_level === 'deprecated') {
+      if (adoption) {
+        needsReview.push({
+          slug: std.slug,
+          title: std.title,
+          category: std.category,
+          severity: std.severity,
+          trust_level: 'deprecated',
+          version: std.version,
+          adopted_at: adoption.adopted_at,
+          updated_at: std.updated_at,
+          reason: 'deprecated',
+          supersedes_slug: std.supersedes_slug ?? null,
+        });
+      }
+      continue;
+    }
+
+    if (std.severity === 'tip' && !includeTip) {
+      continue;
+    }
+
+    totalApplicable++;
+
+    if (adoption) {
+      const adoptedMs = Date.parse(adoption.adopted_at);
+      const updatedMs = Date.parse(std.updated_at);
+      const isStale =
+        Number.isFinite(adoptedMs) && Number.isFinite(updatedMs)
+          ? updatedMs > adoptedMs
+          : std.updated_at > adoption.adopted_at;
+
+      if (isStale) {
+        needsReview.push({
+          slug: std.slug,
+          title: std.title,
+          category: std.category,
+          severity: std.severity,
+          trust_level: 'verified',
+          version: std.version,
+          adopted_at: adoption.adopted_at,
+          updated_at: std.updated_at,
+          reason: 'updated_since_adoption',
+          supersedes_slug: std.supersedes_slug ?? null,
+        });
+      } else {
+        adoptedCurrent.push({
+          slug: std.slug,
+          title: std.title,
+          category: std.category,
+          severity: std.severity,
+          version: std.version,
+          adopted_at: adoption.adopted_at,
+          updated_at: std.updated_at,
+          note: adoption.note,
+        });
+      }
+    } else {
+      const pendingEntry = {
+        slug: std.slug,
+        title: std.title,
+        category: std.category,
+        version: std.version,
+        updated_at: std.updated_at,
+        summary: std.summary,
+      };
+      if (std.severity === 'must') pendingMust.push(pendingEntry);
+      else if (std.severity === 'should') pendingShould.push(pendingEntry);
+      else pendingTip.push(pendingEntry);
+    }
+  }
+
+  const adoptedCurrentCount = adoptedCurrent.length;
+  const compliancePct =
+    totalApplicable > 0
+      ? Math.round((adoptedCurrentCount / totalApplicable) * 1000) / 10
+      : 100;
+
+  return {
+    generated_at: new Date().toISOString(),
+    driver: state.storage.driver,
+    project_name: projectName,
+    filters: {
+      category: category || null,
+      tag: tag || null,
+      include_tip: includeTip,
+    },
+    summary: {
+      total_applicable: totalApplicable,
+      adopted_current_count: adoptedCurrentCount,
+      needs_review_count: needsReview.length,
+      pending_must_count: pendingMust.length,
+      pending_should_count: pendingShould.length,
+      pending_tip_count: pendingTip.length,
+      compliance_pct: compliancePct,
+    },
+    adopted_current: adoptedCurrent,
+    needs_review: needsReview,
+    pending_must: pendingMust,
+    pending_should: pendingShould,
+    pending_tip: pendingTip,
+  };
+}
+
 export function publishHubStandard(
   input: {
     slug?: string;

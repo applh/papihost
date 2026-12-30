@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace PapiHost;
 
+use PapiHost\Core\SqlGuard;
 use PapiHost\Core\SqliteConnectionFactory;
 use PDO;
 
@@ -650,17 +651,13 @@ final class MariaDbManager
             if (!is_array($item)) {
                 throw new McpException(McpException::VALIDATION_ERROR, "Batch statement #{$idx} must be an object with { sql, params? }.");
             }
-            $sql = ltrim((string) ($item['sql'] ?? ''));
-            $withoutTrailing = rtrim($sql, " \t\n\r;");
-            if ($withoutTrailing === '') {
-                throw new McpException(McpException::VALIDATION_ERROR, "Batch statement #{$idx} SQL cannot be empty.");
-            }
-            if (str_contains($withoutTrailing, ';')) {
-                throw new McpException(McpException::VALIDATION_ERROR, "Batch statement #{$idx} must be a single SQL statement.");
+            $analysis = SqlGuard::inspect((string) ($item['sql'] ?? ''), 'mysql');
+            if ($analysis['blocked_reason'] !== null) {
+                throw new McpException(McpException::VALIDATION_ERROR, "Batch statement #{$idx}: " . $analysis['blocked_reason']);
             }
 
-            $isRead = (bool) preg_match('/^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|WITH)\b/i', $withoutTrailing);
-            $isDdl = (bool) preg_match('/^(CREATE|ALTER|DROP|TRUNCATE|RENAME)\b/i', $withoutTrailing);
+            $isRead = $analysis['is_read_only'];
+            $isDdl = $analysis['is_ddl'];
 
             if (!$isRead && !$effectiveWrite) {
                 throw new McpException(
@@ -680,7 +677,7 @@ final class MariaDbManager
             }
 
             $params = is_array($item['params'] ?? null) ? $item['params'] : [];
-            $normalized[] = ['sql' => $withoutTrailing, 'params' => $params, 'is_read' => $isRead];
+            $normalized[] = ['sql' => $analysis['sql'], 'params' => $params, 'is_read' => $isRead];
         }
 
         if ($dryRun) {
@@ -814,18 +811,16 @@ final class MariaDbManager
             throw new \RuntimeException(sprintf("MariaDB database '%s' is not registered.", $alias));
         }
 
-        $trimmed = ltrim($sql);
-        if ($trimmed === '') {
-            throw new \InvalidArgumentException('SQL query cannot be empty.');
+        $analysis = SqlGuard::inspect($sql, 'mysql');
+        if ($analysis['blocked_reason'] !== null) {
+            if ($analysis['sql'] === '') {
+                throw new \InvalidArgumentException($analysis['blocked_reason']);
+            }
+            throw new \RuntimeException($analysis['blocked_reason']);
         }
 
-        $withoutTrailing = rtrim($trimmed, " \t\n\r;");
-        if (str_contains($withoutTrailing, ';')) {
-            throw new \RuntimeException('Multiple SQL statements in a single request are not permitted.');
-        }
-
-        $isRead = (bool) preg_match('/^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|WITH)\b/i', $withoutTrailing);
-        $isDdl = (bool) preg_match('/^(CREATE|ALTER|DROP|TRUNCATE|RENAME)\b/i', $withoutTrailing);
+        $isRead = $analysis['is_read_only'];
+        $isDdl = $analysis['is_ddl'];
 
         $profileAllowsWrite = !empty($found['record']['allow_writes']);
         $effectiveWrite = $profileAllowsWrite && ($grantAllowsWrite ?? true) && !$this->security->isReadOnly();
@@ -839,7 +834,7 @@ final class MariaDbManager
         }
 
         $pdo = $this->openPdoByAlias($alias);
-        $stmt = $pdo->prepare($withoutTrailing);
+        $stmt = $pdo->prepare($analysis['sql']);
         $stmt->execute($params);
 
         $boundedMax = max(1, min(self::MAX_QUERY_ROWS_LIMIT, $maxRows));

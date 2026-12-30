@@ -101,6 +101,7 @@ final class McpProtocol
         'onboardingOnly' => 'onboarding_only',
         'includeExamples' => 'include_examples',
         'includeAntiPatterns' => 'include_anti_patterns',
+        'includeTip' => 'include_tip',
     ];
 
     /**

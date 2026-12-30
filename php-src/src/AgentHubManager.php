@@ -1065,6 +1065,215 @@ final class AgentHubManager
     }
 
     /**
+     * Evaluates project-level standards compliance and drift: compares verified
+     * applicable standards against a project's `adopted` endorsements to identify
+     * up-to-date adoptions, stale/deprecated adoptions needing review, and pending rules.
+     *
+     * @param array<string, mixed> $filters
+     * @param array<string, mixed> $actorCtx
+     * @return array<string, mixed>
+     */
+    public function getProjectAdoptionStatus(array $filters = [], array $actorCtx = []): array
+    {
+        $this->assertEnabled();
+
+        $projectName = trim((string) ($filters['project_name'] ?? ''));
+        if ($projectName === '' || strlen($projectName) > 100) {
+            throw new \InvalidArgumentException('project_name is required (1-100 characters).');
+        }
+
+        $category = strtolower(trim((string) ($filters['category'] ?? '')));
+        if ($category === 'all') {
+            $category = '';
+        }
+        if ($category !== '' && !in_array($category, self::CATEGORIES, true)) {
+            throw new \InvalidArgumentException('Invalid category filter.');
+        }
+
+        $tag = strtolower(trim((string) ($filters['tag'] ?? '')));
+        $includeTip = (bool) ($filters['include_tip'] ?? false);
+
+        $pdo = $this->connect();
+        $tStandards = $this->tbl('standards');
+        $tEnd = $this->tbl('standard_endorsements');
+
+        $tier = (string) ($actorCtx['tier'] ?? 'root_admin');
+        $memberId = $this->extractMemberId($actorCtx);
+
+        // 1. Load project's latest 'adopted' endorsement per standard_id
+        $endStmt = $pdo->prepare(
+            "SELECT standard_id, note, created_at FROM {$tEnd} "
+            . "WHERE kind = 'adopted' AND LOWER(project_name) = ? ORDER BY created_at ASC"
+        );
+        $endStmt->execute([strtolower($projectName)]);
+        $adoptionsByStdId = [];
+        foreach ($endStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $sid = (string) ($row['standard_id'] ?? '');
+            if ($sid === '') {
+                continue;
+            }
+            $adoptionsByStdId[$sid] = [
+                'adopted_at' => (string) ($row['created_at'] ?? ''),
+                'note' => (string) ($row['note'] ?? ''),
+            ];
+        }
+
+        // 2. Query visible verified + deprecated standards matching optional category/tag
+        $clauses = ["trust_level IN ('verified', 'deprecated')"];
+        $params = [];
+        if ($tier === 'member') {
+            if ($memberId !== null) {
+                $clauses[] = "(visibility = 'global' OR author_member_id = ?)";
+                $params[] = $memberId;
+            } else {
+                $clauses[] = "visibility = 'global'";
+            }
+        }
+        if ($category !== '') {
+            $clauses[] = 'category = ?';
+            $params[] = $category;
+        }
+        if ($tag !== '') {
+            $clauses[] = 'LOWER(tags_json) LIKE ?';
+            $params[] = '%"' . str_replace(['%', '_'], ['\\%', '\\_'], $tag) . '"%';
+        }
+
+        $whereSql = 'WHERE ' . implode(' AND ', $clauses);
+        $sql = "SELECT id, slug, title, category, severity, summary, version, supersedes_slug, trust_level, updated_at "
+            . "FROM {$tStandards} {$whereSql} "
+            . "ORDER BY CASE severity WHEN 'must' THEN 0 WHEN 'should' THEN 1 ELSE 2 END ASC, category ASC, slug ASC";
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $adoptedCurrent = [];
+        $needsReview = [];
+        $pendingMust = [];
+        $pendingShould = [];
+        $pendingTip = [];
+        $totalApplicable = 0;
+
+        foreach ($rows as $row) {
+            $id = (string) ($row['id'] ?? '');
+            $slug = (string) ($row['slug'] ?? '');
+            $title = (string) ($row['title'] ?? '');
+            $cat = (string) ($row['category'] ?? 'architecture');
+            $sev = (string) ($row['severity'] ?? 'should');
+            $trust = (string) ($row['trust_level'] ?? 'verified');
+            $version = (int) ($row['version'] ?? 1);
+            $updatedAt = (string) ($row['updated_at'] ?? '');
+            $supersedes = $row['supersedes_slug'] !== null ? (string) $row['supersedes_slug'] : null;
+            $summary = (string) ($row['summary'] ?? '');
+
+            $adoption = $adoptionsByStdId[$id] ?? null;
+
+            if ($trust === 'deprecated') {
+                if ($adoption !== null) {
+                    $needsReview[] = [
+                        'slug' => $slug,
+                        'title' => $title,
+                        'category' => $cat,
+                        'severity' => $sev,
+                        'trust_level' => 'deprecated',
+                        'version' => $version,
+                        'adopted_at' => $adoption['adopted_at'],
+                        'updated_at' => $updatedAt,
+                        'reason' => 'deprecated',
+                        'supersedes_slug' => $supersedes,
+                    ];
+                }
+                continue;
+            }
+
+            if ($sev === 'tip' && !$includeTip) {
+                continue;
+            }
+
+            $totalApplicable++;
+
+            if ($adoption !== null) {
+                $adoptedTs = strtotime($adoption['adopted_at']);
+                $updatedTs = strtotime($updatedAt);
+                $isStale = ($adoptedTs !== false && $updatedTs !== false)
+                    ? ($updatedTs > $adoptedTs)
+                    : (strcmp($updatedAt, $adoption['adopted_at']) > 0);
+
+                if ($isStale) {
+                    $needsReview[] = [
+                        'slug' => $slug,
+                        'title' => $title,
+                        'category' => $cat,
+                        'severity' => $sev,
+                        'trust_level' => 'verified',
+                        'version' => $version,
+                        'adopted_at' => $adoption['adopted_at'],
+                        'updated_at' => $updatedAt,
+                        'reason' => 'updated_since_adoption',
+                        'supersedes_slug' => $supersedes,
+                    ];
+                } else {
+                    $adoptedCurrent[] = [
+                        'slug' => $slug,
+                        'title' => $title,
+                        'category' => $cat,
+                        'severity' => $sev,
+                        'version' => $version,
+                        'adopted_at' => $adoption['adopted_at'],
+                        'updated_at' => $updatedAt,
+                        'note' => $adoption['note'],
+                    ];
+                }
+            } else {
+                $pendingEntry = [
+                    'slug' => $slug,
+                    'title' => $title,
+                    'category' => $cat,
+                    'version' => $version,
+                    'updated_at' => $updatedAt,
+                    'summary' => $summary,
+                ];
+                if ($sev === 'must') {
+                    $pendingMust[] = $pendingEntry;
+                } elseif ($sev === 'should') {
+                    $pendingShould[] = $pendingEntry;
+                } else {
+                    $pendingTip[] = $pendingEntry;
+                }
+            }
+        }
+
+        $adoptedCurrentCount = count($adoptedCurrent);
+        $compliancePct = $totalApplicable > 0
+            ? round(($adoptedCurrentCount / $totalApplicable) * 100, 1)
+            : 100.0;
+
+        return [
+            'generated_at' => gmdate('c'),
+            'driver' => $this->activeDriver,
+            'project_name' => $projectName,
+            'filters' => [
+                'category' => $category !== '' ? $category : null,
+                'tag' => $tag !== '' ? $tag : null,
+                'include_tip' => $includeTip,
+            ],
+            'summary' => [
+                'total_applicable' => $totalApplicable,
+                'adopted_current_count' => $adoptedCurrentCount,
+                'needs_review_count' => count($needsReview),
+                'pending_must_count' => count($pendingMust),
+                'pending_should_count' => count($pendingShould),
+                'pending_tip_count' => count($pendingTip),
+                'compliance_pct' => $compliancePct,
+            ],
+            'adopted_current' => $adoptedCurrent,
+            'needs_review' => $needsReview,
+            'pending_must' => $pendingMust,
+            'pending_should' => $pendingShould,
+            'pending_tip' => $pendingTip,
+        ];
+    }
+
+    /**
      * Creates a new Best Practice / Standard or publishes a new version with optimistic locking.
      *
      * @param array<string, mixed> $input

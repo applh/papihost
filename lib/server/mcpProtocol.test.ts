@@ -47,6 +47,7 @@ test('enforceMcpTokenPolicy blocks expired, read_only writes, disallowed DBs/VFS
   assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_hub_digest', {}).ok, true);
   assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_hub_activity', {}).ok, true);
   assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_kb_export_bundle', {}).ok, true);
+  assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_kb_adoption_status', { project_name: 'demo' }).ok, true);
   assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_workspace_kv_set', { key: 'a', value: 1 }).ok, false);
   assert.equal(
     enforceMcpTokenPolicy(roPolicy, 'papihost_workspace_kv_set', { key: 'a', value: 1, dry_run: true }).ok,
@@ -145,6 +146,7 @@ test('normalizeMcpArgs maps camelCase and shorthand aliases without overriding e
       onboardingOnly: true,
       includeExamples: false,
       includeAntiPatterns: false,
+      includeTip: true,
     },
     'papihost_kb_export_bundle'
   );
@@ -155,6 +157,7 @@ test('normalizeMcpArgs maps camelCase and shorthand aliases without overriding e
   assert.equal(hubArgs.onboarding_only, true);
   assert.equal(hubArgs.include_examples, false);
   assert.equal(hubArgs.include_anti_patterns, false);
+  assert.equal(hubArgs.include_tip, true);
 });
 
 test('toolSuccess, toolError, classifyError, inferToolAnnotations, and buildWellKnownManifest return expected shapes', () => {
@@ -178,7 +181,12 @@ test('toolSuccess, toolError, classifyError, inferToolAnnotations, and buildWell
   assert.equal(batchHints.destructiveHint, false);
   assert.equal(batchHints.idempotentHint, true);
 
-  for (const roHubTool of ['papihost_hub_digest', 'papihost_hub_activity', 'papihost_kb_export_bundle']) {
+  for (const roHubTool of [
+    'papihost_hub_digest',
+    'papihost_hub_activity',
+    'papihost_kb_export_bundle',
+    'papihost_kb_adoption_status',
+  ]) {
     const hints = inferToolAnnotations(roHubTool);
     assert.equal(hints.readOnlyHint, true, `${roHubTool} should advertise readOnlyHint=true`);
     assert.equal(hints.destructiveHint, false);

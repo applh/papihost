@@ -208,6 +208,7 @@ final class McpServer
         'papihost_kb_get',
         'papihost_kb_batch_get',
         'papihost_kb_export_bundle',
+        'papihost_kb_adoption_status',
         'papihost_kb_publish',
         'papihost_kb_endorse',
         'papihost_kb_tags',
@@ -1685,6 +1686,7 @@ final class McpServer
             'papihost_kb_get' => ['action' => 'hub.kb.get', 'payload' => $args],
             'papihost_kb_batch_get' => ['action' => 'hub.kb.batch_get', 'payload' => $args],
             'papihost_kb_export_bundle' => ['action' => 'hub.kb.export_bundle', 'payload' => $args],
+            'papihost_kb_adoption_status' => ['action' => 'hub.kb.adoption_status', 'payload' => $args],
             'papihost_kb_publish' => ['action' => 'hub.kb.publish', 'payload' => $args],
             'papihost_kb_endorse' => ['action' => 'hub.kb.endorse', 'payload' => $args],
             'papihost_kb_tags' => ['action' => 'hub.kb.tags', 'payload' => []],
@@ -2615,6 +2617,12 @@ final class McpServer
                 'include_anti_patterns' => ['type' => 'boolean', 'description' => 'Include Anti-Patterns sections (default true).'],
                 'limit' => ['type' => 'integer', 'description' => 'Max standards to export (1-50, default 25).'],
             ]),
+            $this->toolDef('papihost_kb_adoption_status', 'Report project-level standards compliance and drift: lists up-to-date adopted standards, adopted standards that were updated or deprecated since adoption (needs_review), and pending verified MUST/SHOULD standards for a project.', [
+                'project_name' => ['type' => 'string', 'description' => 'Project name to evaluate (matches papihost_kb_endorse project_name, case-insensitive).'],
+                'category' => ['type' => 'string', 'enum' => ['security', 'php', 'database', 'deployment', 'mcp', 'frontend', 'testing', 'architecture', 'operations', 'all']],
+                'tag' => ['type' => 'string', 'description' => 'Optional normalized stack tag filter (e.g. php8, security, sqlite).'],
+                'include_tip' => ['type' => 'boolean', 'description' => 'Also include verified tip-severity standards in applicability & compliance scoring (default false).'],
+            ], ['project_name']),
             $this->toolDef('papihost_kb_publish', 'Publish a new Best Practice / Standard or submit a new version with optimistic locking (expected_version) and automatic secret scanning.', [
                 'slug' => ['type' => 'string', 'description' => 'Optional canonical slug (auto-generated from title if omitted).'],
                 'title' => ['type' => 'string', 'description' => 'Concise standard title (4-140 chars).'],

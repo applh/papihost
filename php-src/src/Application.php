@@ -916,6 +916,11 @@ final class Application
                 is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
             ),
 
+            'hub.kb.adoption_status' => $services->hub()->getProjectAdoptionStatus(
+                $body,
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
             'hub.kb.publish' => $services->hub()->publishStandard(
                 $body,
                 is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']

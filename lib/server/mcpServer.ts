@@ -9,6 +9,7 @@ import {
   getHubDigest,
   getHubFeature,
   getHubOnboardingBundle,
+  getHubProjectAdoptionStatus,
   getHubStandard,
   getHubStandardsBatch,
   getHubStorageStatus,
@@ -2597,6 +2598,34 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'papihost_kb_adoption_status',
+    description:
+      'Report project-level standards compliance and drift: lists up-to-date adopted standards, adopted standards updated or deprecated since adoption (needs_review), and pending verified MUST/SHOULD standards for a project.',
+    inputSchema: {
+      type: 'object',
+      required: ['project_name'],
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        project_name: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 100,
+          description: 'Project name to evaluate (matches papihost_kb_endorse project_name, case-insensitive).',
+        },
+        category: {
+          type: 'string',
+          enum: ['all', 'security', 'php', 'database', 'deployment', 'mcp', 'frontend', 'testing', 'architecture', 'operations'],
+        },
+        tag: { type: 'string', description: 'Optional normalized stack tag filter.' },
+        include_tip: {
+          type: 'boolean',
+          description: 'Include verified tip-severity standards in compliance scoring (default false).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'papihost_kb_publish',
     description:
       'Publish a new best practice / engineering standard or update an existing one with optimistic version locking and automatic server-side secret scanning.',
@@ -2883,6 +2912,7 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_kb_get',
   'papihost_kb_batch_get',
   'papihost_kb_export_bundle',
+  'papihost_kb_adoption_status',
   'papihost_kb_publish',
   'papihost_kb_endorse',
   'papihost_kb_tags',
@@ -3233,6 +3263,7 @@ async function executeTool(
         papihost_kb_get: 'hub.kb.get',
         papihost_kb_batch_get: 'hub.kb.batch_get',
         papihost_kb_export_bundle: 'hub.kb.export_bundle',
+        papihost_kb_adoption_status: 'hub.kb.adoption_status',
         papihost_kb_publish: 'hub.kb.publish',
         papihost_kb_endorse: 'hub.kb.endorse',
         papihost_kb_tags: 'hub.kb.tags',
@@ -3332,6 +3363,17 @@ async function executeTool(
                   ? args.include_anti_patterns
                   : undefined,
               limit: typeof args.limit === 'number' ? args.limit : undefined,
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_kb_adoption_status':
+          data = getHubProjectAdoptionStatus(
+            {
+              project_name: typeof args.project_name === 'string' ? args.project_name : '',
+              category: typeof args.category === 'string' ? args.category : undefined,
+              tag: typeof args.tag === 'string' ? args.tag : undefined,
+              include_tip: typeof args.include_tip === 'boolean' ? args.include_tip : undefined,
             },
             hubActor
           );

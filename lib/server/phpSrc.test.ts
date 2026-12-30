@@ -420,7 +420,7 @@ test('generateConfigPhpContent and buildPhpSrcZip emit custom forms.email_aliase
   assert.ok(cfg.includes("'url' => 'https://hooks.slack.example/services/a/b/c',"));
 });
 
-test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 140-tool parity with php-src/src/McpServer.php', () => {
+test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 148-tool parity with php-src/src/McpServer.php', () => {
   const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
   assert.ok(mcpServerPhp);
 
@@ -430,8 +430,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 140-tool parity with php-sr
   );
   const docToolNames = PHP_MCP_TOOLS.map((t) => t.name);
 
-  assert.equal(phpToolNames.length, 140, `Expected 140 tools in McpServer.php, found ${phpToolNames.length}`);
-  assert.equal(docToolNames.length, 140, `Expected 140 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
+  assert.equal(phpToolNames.length, 148, `Expected 148 tools in McpServer.php, found ${phpToolNames.length}`);
+  assert.equal(docToolNames.length, 148, `Expected 148 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
 
   const docSet = new Set(docToolNames);
   const phpSet = new Set(phpToolNames);
@@ -453,8 +453,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 140-tool parity with php-sr
   );
   assert.equal(
     PHP_MCP_TOOLS.filter((t) => t.category === 'hub').length,
-    14,
-    'Expected 14 documented Shared Agent Hub tools'
+    19,
+    'Expected 19 documented Shared Agent Hub tools'
   );
 
   const wsPhp = readPhpSrcFile('src/WorkspaceManager.php');
@@ -477,6 +477,7 @@ test('PHP Core framework primitives and front-site strategies are strict-typed, 
     'src/Core/HardenedHttpClient.php',
     'src/Core/HttpHeaders.php',
     'src/Core/ServiceContainer.php',
+    'src/Core/SqlGuard.php',
     'src/Core/SqliteConnectionFactory.php',
   ];
 
@@ -490,6 +491,11 @@ test('PHP Core framework primitives and front-site strategies are strict-typed, 
     assert.equal(file.content.includes('readonly class'), false, `${rel} must stay PHP 8.1 compatible (no PHP 8.2 readonly class)`);
     assert.equal(isAllowedAgentRuntimePath(rel), true, `${rel} must be allowed in agent runtime path filter`);
     assert.ok(upgradePaths.has(rel), `${rel} must be included in agent upgrade payload`);
+  }
+
+  for (const sqlConsumer of ['src/DatabaseManager.php', 'src/MariaDbManager.php', 'src/WorkspaceManager.php']) {
+    const src = readPhpSrcFile(sqlConsumer);
+    assert.ok(src && src.content.includes('SqlGuard::inspect('), `${sqlConsumer} must classify SQL via SqlGuard::inspect()`);
   }
 
   const handlerInterface = readPhpSrcFile('src/Domains/FrontSiteHandlerInterface.php');
