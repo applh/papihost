@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace PapiHost;
 
+use PapiHost\Core\SqliteConnectionFactory;
+
 /**
  * Outbound email service for PapiHost MCP & Console operations.
  *
@@ -562,11 +564,9 @@ final class MailService
         if (!is_dir($dataDir)) {
             @mkdir($dataDir, 0750, true);
         }
-        $pdo = new \PDO('sqlite:' . $dataDir . DIRECTORY_SEPARATOR . 'email_ledger.sqlite', null, null, [
-            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-            \PDO::ATTR_TIMEOUT => 5,
-        ]);
-        $pdo->exec('PRAGMA busy_timeout = 5000');
+        $dbPath = $dataDir . DIRECTORY_SEPARATOR . 'email_ledger.sqlite';
+        $journalMode = (string) ($this->config['cache']['sqlite_journal_mode'] ?? 'DELETE');
+        $pdo = SqliteConnectionFactory::open($dbPath, $journalMode, 5000, 'NORMAL', 0640);
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS email_ledger (
                 id TEXT PRIMARY KEY,
@@ -599,7 +599,7 @@ final class MailService
             return null;
         }
         $stmt = $pdo->prepare(
-            'SELECT response_json, expires_at FROM email_ledger WHERE scope_key = ? AND idempotency_key = ? ORDER BY created_at DESC LIMIT 1'
+            "SELECT response_json, expires_at FROM email_ledger WHERE scope_key = ? AND idempotency_key = ? AND status IN ('sent', 'sandbox') ORDER BY created_at DESC LIMIT 1"
         );
         $stmt->execute([$scopeKey, $idempotencyKey]);
         $row = $stmt->fetch(\PDO::FETCH_ASSOC);

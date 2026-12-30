@@ -4,6 +4,7 @@ import {
   configureHubStorage,
   createHubFeature,
   endorseHubStandard,
+  getHubActivity,
   getHubDigest,
   getHubFeature,
   getHubOnboardingBundle,
@@ -2452,6 +2453,32 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'papihost_hub_activity',
+    description:
+      'Chronological Agent Hub changelog across KB revisions, project endorsements, feature proposals/triage updates, and discussion comments (supports incremental since polling and member_only isolation).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to query remotely instead of the Control Plane hub.' },
+        since: {
+          type: 'string',
+          description: 'Optional ISO-8601 UTC timestamp for incremental polling (returns events with ts >= since).',
+        },
+        event_type: {
+          type: 'string',
+          enum: ['all', 'revisions', 'endorsements', 'features', 'comments'],
+          description: 'Filter by activity category (default all).',
+        },
+        project: {
+          type: 'string',
+          description: 'Optional case-insensitive project or actor name filter.',
+        },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Max events to return (default 25).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'papihost_kb_search',
     description:
       'Search the central multi-agent best practices & engineering standards knowledge base. Filter by query, category, tag, severity, trust_level, or onboarding_only.',
@@ -2808,6 +2835,7 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_workspace_schedule_run_now',
   'papihost_workspace_webhook_send',
   'papihost_hub_digest',
+  'papihost_hub_activity',
   'papihost_kb_search',
   'papihost_kb_get',
   'papihost_kb_batch_get',
@@ -3173,6 +3201,7 @@ async function executeTool(
         papihost_hub_storage_status: 'hub.storage.status',
         papihost_hub_storage_configure: 'hub.storage.configure',
         papihost_hub_digest: 'hub.digest',
+        papihost_hub_activity: 'hub.activity',
       };
       const remoteAction = remoteActionMap[name];
       if (!remoteAction) {
@@ -3191,6 +3220,17 @@ async function executeTool(
             {
               updated_since: typeof args.updated_since === 'string' ? args.updated_since : undefined,
               tag: typeof args.tag === 'string' ? args.tag : undefined,
+              limit: typeof args.limit === 'number' ? args.limit : undefined,
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_hub_activity':
+          data = getHubActivity(
+            {
+              since: typeof args.since === 'string' ? args.since : undefined,
+              event_type: typeof args.event_type === 'string' ? args.event_type : undefined,
+              project: typeof args.project === 'string' ? args.project : undefined,
               limit: typeof args.limit === 'number' ? args.limit : undefined,
             },
             hubActor

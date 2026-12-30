@@ -203,6 +203,7 @@ final class McpServer
         'papihost_plugins_schema',
         'papihost_plugins_validate',
         'papihost_hub_digest',
+        'papihost_hub_activity',
         'papihost_kb_search',
         'papihost_kb_get',
         'papihost_kb_batch_get',
@@ -1678,6 +1679,7 @@ final class McpServer
             'papihost_hub_storage_status' => ['action' => 'hub.storage.status', 'payload' => []],
             'papihost_hub_storage_configure' => ['action' => 'hub.storage.configure', 'payload' => $args],
             'papihost_hub_digest' => ['action' => 'hub.digest', 'payload' => $args],
+            'papihost_hub_activity' => ['action' => 'hub.activity', 'payload' => $args],
             'papihost_kb_search' => ['action' => 'hub.kb.search', 'payload' => $args],
             'papihost_kb_get' => ['action' => 'hub.kb.get', 'payload' => $args],
             'papihost_kb_batch_get' => ['action' => 'hub.kb.batch_get', 'payload' => $args],
@@ -2572,6 +2574,12 @@ final class McpServer
                 'updated_since' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC timestamp for incremental delta check-in (returns items with updated_at >= updated_since).'],
                 'tag' => ['type' => 'string', 'description' => 'Optional stack tag filter for onboarding and recent standards (e.g. php8, security, mcp).'],
                 'limit' => ['type' => 'integer', 'description' => 'Max items per section (1-50, default 15).'],
+            ]),
+            $this->toolDef('papihost_hub_activity', 'Chronological Agent Hub changelog across KB revisions, project endorsements, feature proposals/triage updates, and discussion comments (supports incremental since polling).', [
+                'since' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC timestamp for incremental polling (returns events with ts >= since).'],
+                'event_type' => ['type' => 'string', 'enum' => ['all', 'revisions', 'endorsements', 'features', 'comments'], 'description' => 'Filter by activity event category (default all).'],
+                'project' => ['type' => 'string', 'description' => 'Optional case-insensitive project or actor name filter (e.g. papihost-core, SERVANT).'],
+                'limit' => ['type' => 'integer', 'description' => 'Max events to return (1-100, default 25).'],
             ]),
             $this->toolDef('papihost_kb_search', 'Search shared best practices and engineering standards across projects (compact metadata results with trust_level and adoption counts).', [
                 'query' => ['type' => 'string', 'description' => 'Keyword search across title, summary, tags, and content.'],

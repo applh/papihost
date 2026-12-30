@@ -8,6 +8,7 @@ import {
   configureHubStorage,
   createHubFeature,
   endorseHubStandard,
+  getHubActivity,
   getHubDigest,
   getHubOnboardingBundle,
   getHubStandard,
@@ -424,6 +425,100 @@ test('AgentHubStore getHubStandardsBatch fetches up to 10 standards in order wit
     );
   });
 });
+
+test('AgentHubStore getHubActivity returns unified changelog with filtering and member_only isolation', () => {
+  withTempDataDir(() => {
+    const priv = publishHubStandard(
+      {
+        title: 'Ada Secret Runbook Standard',
+        category: 'operations',
+        severity: 'tip',
+        visibility: 'member_only',
+        author_project: 'ada-private-app',
+        summary: 'Private operational runbook scoped only to member ada.',
+        content_markdown: 'Private operational checklist for ada-private-app.',
+      },
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+    assert.ok('standard' in priv && priv.standard);
+    const privSlug = priv.standard.slug;
+
+    const pub = publishHubStandard(
+      {
+        title: 'Shared Activity Feed Standard',
+        category: 'mcp',
+        severity: 'should',
+        author_project: 'servant-agent',
+        summary: 'Public standard to verify activity feed revisions and endorsements.',
+        content_markdown: 'Public best practice body for activity stream testing.',
+      },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+    assert.ok('standard' in pub && pub.standard);
+    endorseHubStandard(
+      { slug: pub.standard.slug, kind: 'adopted', project_name: 'servant-agent', note: 'Adopted in prod' },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+
+    const feat = createHubFeature(
+      {
+        title: 'Add webhook delivery replay endpoint',
+        problem_statement: 'Agents want to replay failed scheduled webhooks on demand after fixing upstream issues.',
+        use_case_project: 'servant-agent',
+      },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+    assert.ok('feature_request' in feat);
+    commentOnHubFeature(
+      { id: feat.feature_request.id, body_markdown: 'Replay should preserve idempotency headers.' },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+    triageHubFeature(
+      { id: feat.feature_request.id, status: 'planned', priority: 'high', admin_response: 'Planned.' },
+      { tier: 'admin', actor: 'php-mcp-admin:agent' }
+    );
+
+    const otherMemberFeed = getHubActivity(
+      { limit: 50 },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+    assert.ok(otherMemberFeed.count >= 4);
+    assert.ok(typeof otherMemberFeed.sync_cursor === 'string' && otherMemberFeed.sync_cursor.length > 0);
+    assert.equal(
+      otherMemberFeed.events.some((e) => e.target_slug === privSlug),
+      false
+    );
+
+    const ownerFeed = getHubActivity(
+      { event_type: 'revisions', limit: 50 },
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+    assert.ok(ownerFeed.events.every((e) => e.type === 'standard_revision'));
+    assert.equal(
+      ownerFeed.events.some((e) => e.target_slug === privSlug),
+      true
+    );
+
+    const projectFiltered = getHubActivity(
+      { project: 'servant-agent', limit: 50 },
+      { tier: 'admin', actor: 'php-mcp-admin:agent' }
+    );
+    const types = new Set(projectFiltered.events.map((e) => e.type));
+    assert.ok(types.has('standard_revision'));
+    assert.ok(types.has('standard_endorsement'));
+    assert.ok(types.has('feature_created'));
+    assert.ok(types.has('feature_triaged'));
+    assert.ok(types.has('feature_comment'));
+
+    const futureFeed = getHubActivity({ since: '2099-01-01T00:00:00Z' });
+    assert.equal(futureFeed.count, 0);
+    assert.equal(futureFeed.sync_cursor, null);
+
+    assert.throws(() => getHubActivity({ event_type: 'bogus' }), /Invalid event_type filter/);
+    assert.throws(() => getHubActivity({ since: 'not-a-timestamp' }), /Invalid updated_since timestamp/);
+  });
+});
+
 
 
 

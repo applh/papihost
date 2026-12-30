@@ -293,7 +293,42 @@ try {
 }
 assertTrue($overLimitRejected, 'Batch retrieval rejects more than 10 unique slugs');
 
-echo "PASS: agent_hub_test.php (12/12 assertions passed)\n";
+// 13. Chronological Hub Activity feed with visibility isolation and filtering
+$graceActivity = $hub->getHubActivity(['limit' => 50], ['tier' => 'member', 'actor' => 'member:grace', 'member_id' => 'grace']);
+assertTrue($graceActivity['count'] >= 3, 'Activity feed merges revisions, endorsements, features, and comments');
+assertTrue(is_string($graceActivity['sync_cursor']) && $graceActivity['sync_cursor'] !== '', 'Activity feed returns sync_cursor');
+$leakedPrivate = false;
+foreach ($graceActivity['events'] as $ev) {
+    if (($ev['target_slug'] ?? '') === $privSlug) {
+        $leakedPrivate = true;
+    }
+}
+assertTrue(!$leakedPrivate, 'Activity feed never leaks member_only standard events to other members');
+
+$revOnly = $hub->getHubActivity(['event_type' => 'revisions', 'limit' => 50], ['tier' => 'member', 'actor' => 'member:ada', 'member_id' => 'ada']);
+assertTrue($revOnly['count'] >= 1, 'Owner sees revision events');
+$sawOwnPrivate = false;
+foreach ($revOnly['events'] as $ev) {
+    assertTrue($ev['type'] === 'standard_revision', 'event_type=revisions returns only standard_revision events');
+    if (($ev['target_slug'] ?? '') === $privSlug) {
+        $sawOwnPrivate = true;
+    }
+}
+assertTrue($sawOwnPrivate, 'Owner sees own member_only revision event');
+
+$futureActivity = $hub->getHubActivity(['since' => '2099-01-01T00:00:00Z'], ['tier' => 'admin', 'actor' => 'root_admin']);
+assertTrue($futureActivity['count'] === 0 && $futureActivity['sync_cursor'] === null, 'Future since returns empty activity feed and null sync_cursor');
+
+$badEventTypeRejected = false;
+try {
+    $hub->getHubActivity(['event_type' => 'invalid_type']);
+} catch (\InvalidArgumentException $e) {
+    $badEventTypeRejected = str_contains($e->getMessage(), 'Invalid event_type');
+}
+assertTrue($badEventTypeRejected, 'Invalid event_type filter must be rejected');
+
+echo "PASS: agent_hub_test.php (13/13 assertions passed)\n";
+
 
 
 

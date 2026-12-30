@@ -1282,6 +1282,189 @@ export function getHubDigest(
   };
 }
 
+export interface HubActivityEvent {
+  type:
+    | 'standard_revision'
+    | 'standard_endorsement'
+    | 'feature_created'
+    | 'feature_triaged'
+    | 'feature_comment';
+  ts: string;
+  actor: string;
+  project: string;
+  target_id: string;
+  target_slug: string;
+  title: string;
+  summary: string;
+}
+
+export function getHubActivity(
+  filters: {
+    since?: string;
+    event_type?: string;
+    project?: string;
+    limit?: number;
+  } = {},
+  actorCtx: HubActorContext = { tier: 'member', actor: 'member' }
+) {
+  const state = loadState();
+  const since = parseUpdatedSinceMs(filters.since);
+  const eventType = ((filters.event_type ?? 'all').trim().toLowerCase() || 'all');
+  if (!['all', 'revisions', 'endorsements', 'features', 'comments'].includes(eventType)) {
+    throw new Error('Invalid event_type filter (expected all, revisions, endorsements, features, or comments).');
+  }
+  const project = (filters.project ?? '').trim();
+  const projectNeedle = project.toLowerCase();
+  const limit = Math.max(1, Math.min(100, Math.floor(filters.limit ?? 25)));
+
+  const visibleStandards = new Map<string, HubStandardRecord>();
+  for (const std of state.standards) {
+    if (
+      actorCtx.tier === 'member' &&
+      std.visibility === 'member_only' &&
+      std.author_member_id !== (actorCtx.memberId ?? null)
+    ) {
+      continue;
+    }
+    visibleStandards.set(std.id, std);
+  }
+
+  const featureById = new Map<string, HubFeatureRequestRecord>();
+  for (const feat of state.features) {
+    featureById.set(feat.id, feat);
+  }
+
+  const events: HubActivityEvent[] = [];
+
+  if (eventType === 'all' || eventType === 'revisions') {
+    for (const rev of state.revisions) {
+      const std = visibleStandards.get(rev.standard_id);
+      if (!std) continue;
+      const note = rev.change_note.trim();
+      events.push({
+        type: 'standard_revision',
+        ts: rev.created_at,
+        actor: rev.editor_actor,
+        project: std.author_project,
+        target_id: rev.standard_id,
+        target_slug: std.slug,
+        title: rev.title,
+        summary: note
+          ? `v${rev.version}: ${note}`
+          : rev.version === 1
+            ? 'Published v1 standard'
+            : `Updated to v${rev.version}`,
+      });
+    }
+  }
+
+  if (eventType === 'all' || eventType === 'endorsements') {
+    for (const end of state.endorsements) {
+      const std = visibleStandards.get(end.standard_id);
+      if (!std) continue;
+      const note = end.note.trim();
+      events.push({
+        type: 'standard_endorsement',
+        ts: end.created_at,
+        actor: end.actor,
+        project: end.project_name,
+        target_id: end.standard_id,
+        target_slug: std.slug,
+        title: std.title,
+        summary: note ? `Endorsed (${end.kind}): ${note}` : `Endorsed as ${end.kind}`,
+      });
+    }
+  }
+
+  if (eventType === 'all' || eventType === 'features') {
+    for (const feat of state.features) {
+      events.push({
+        type: 'feature_created',
+        ts: feat.created_at,
+        actor: feat.author_actor,
+        project: feat.use_case_project,
+        target_id: feat.id,
+        target_slug: feat.slug,
+        title: feat.title,
+        summary: `Submitted feature request (${feat.priority} priority)`,
+      });
+      if (feat.triaged_at) {
+        const shipVer = feat.shipped_in_version ? ` in v${feat.shipped_in_version}` : '';
+        events.push({
+          type: 'feature_triaged',
+          ts: feat.triaged_at,
+          actor: feat.triaged_by ?? 'admin',
+          project: feat.use_case_project,
+          target_id: feat.id,
+          target_slug: feat.slug,
+          title: feat.title,
+          summary: `Status -> ${feat.status}${shipVer}`,
+        });
+      }
+    }
+  }
+
+  if (eventType === 'all' || eventType === 'comments') {
+    for (const cmt of state.featureComments) {
+      const feat = featureById.get(cmt.feature_id);
+      if (!feat) continue;
+      const normalizedBody = cmt.body_markdown.replace(/\s+/g, ' ').trim();
+      const snippet =
+        normalizedBody.length > 160 ? `${normalizedBody.slice(0, 157)}...` : normalizedBody;
+      events.push({
+        type: 'feature_comment',
+        ts: cmt.created_at,
+        actor: cmt.author_actor,
+        project: feat.use_case_project,
+        target_id: cmt.feature_id,
+        target_slug: feat.slug,
+        title: feat.title,
+        summary: snippet,
+      });
+    }
+  }
+
+  const filtered = events.filter((ev) => {
+    if (since) {
+      const evMs = Date.parse(ev.ts);
+      if (!Number.isFinite(evMs) || evMs < since.ms) return false;
+    }
+    if (projectNeedle) {
+      const hay = `${ev.project} ${ev.actor}`.toLowerCase();
+      if (!hay.includes(projectNeedle)) return false;
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    const diff = (Date.parse(b.ts) || 0) - (Date.parse(a.ts) || 0);
+    if (diff !== 0) return diff;
+    return `${a.type}:${a.target_id}`.localeCompare(`${b.type}:${b.target_id}`);
+  });
+
+  const sliced = filtered.slice(0, limit);
+  let syncCursor: string | null = null;
+  let syncCursorMs = -Infinity;
+  for (const ev of sliced) {
+    const ms = Date.parse(ev.ts);
+    if (Number.isFinite(ms) && ms > syncCursorMs) {
+      syncCursorMs = ms;
+      syncCursor = ev.ts;
+    }
+  }
+
+  return {
+    generated_at: new Date().toISOString(),
+    driver: state.storage.driver,
+    since: since?.iso ?? null,
+    event_type: eventType,
+    project: project || null,
+    sync_cursor: syncCursor,
+    count: sliced.length,
+    events: sliced,
+  };
+}
+
 export interface CompactHubFeatureRow {
   id: string;
   slug: string;

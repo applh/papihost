@@ -46,7 +46,7 @@ final class MemberManager
             'DELETE',
             5000,
             'NORMAL',
-            null,
+            0640,
             'PHP extension pdo_sqlite is required for member management.'
         );
         $pdo->exec(

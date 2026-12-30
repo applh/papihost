@@ -885,6 +885,11 @@ final class Application
                 is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
             ),
 
+            'hub.activity' => $services->hub()->getHubActivity(
+                $body,
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
             'hub.kb.onboarding' => $services->hub()->getOnboardingBundle(
                 is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
             ),

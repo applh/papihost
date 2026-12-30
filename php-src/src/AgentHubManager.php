@@ -366,6 +366,210 @@ final class AgentHubManager
     }
 
     /**
+     * Returns a unified reverse-chronological activity feed across KB revisions,
+     * project endorsements, feature proposals/triage updates, and feature comments.
+     *
+     * @param array<string, mixed> $filters
+     * @param array<string, mixed> $actorCtx
+     * @return array<string, mixed>
+     */
+    public function getHubActivity(array $filters = [], array $actorCtx = []): array
+    {
+        $this->assertEnabled();
+        $pdo = $this->connect();
+
+        $since = $this->normalizeUpdatedSince($filters['since'] ?? null);
+        $sinceTs = $since !== null ? strtotime($since) : false;
+
+        $eventType = strtolower(trim((string) ($filters['event_type'] ?? 'all')));
+        if ($eventType === '') {
+            $eventType = 'all';
+        }
+        $allowedTypes = ['all', 'revisions', 'endorsements', 'features', 'comments'];
+        if (!in_array($eventType, $allowedTypes, true)) {
+            throw new \InvalidArgumentException('Invalid event_type filter (expected all, revisions, endorsements, features, or comments).');
+        }
+
+        $project = trim((string) ($filters['project'] ?? ''));
+        $projectNeedle = strtolower($project);
+        $limit = max(1, min(100, (int) ($filters['limit'] ?? 25)));
+        $perSourceLimit = min(200, $limit * 2);
+
+        $tier = (string) ($actorCtx['tier'] ?? 'member');
+        $memberId = $this->extractMemberId($actorCtx);
+
+        $tStd = $this->tbl('standards');
+        $tRev = $this->tbl('standard_revisions');
+        $tEnd = $this->tbl('standard_endorsements');
+        $tFeat = $this->tbl('feature_requests');
+        $tCmt = $this->tbl('feature_comments');
+
+        $stdVisSql = '';
+        $stdVisParams = [];
+        if ($tier === 'member') {
+            if ($memberId !== null) {
+                $stdVisSql = " AND (s.visibility = 'global' OR s.author_member_id = ?)";
+                $stdVisParams[] = $memberId;
+            } else {
+                $stdVisSql = " AND s.visibility = 'global'";
+            }
+        }
+
+        $events = [];
+
+        if ($eventType === 'all' || $eventType === 'revisions') {
+            $sql = "SELECT r.id, r.standard_id, r.version, r.title, r.change_note, r.editor_actor, r.created_at, s.slug, s.author_project "
+                . "FROM {$tRev} r INNER JOIN {$tStd} s ON s.id = r.standard_id WHERE 1=1{$stdVisSql} "
+                . "ORDER BY r.created_at DESC LIMIT " . $perSourceLimit;
+            $stmt = $pdo->prepare($sql);
+            $stmt->execute($stdVisParams);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $note = trim((string) ($row['change_note'] ?? ''));
+                $ver = (int) ($row['version'] ?? 1);
+                $events[] = [
+                    'type' => 'standard_revision',
+                    'ts' => (string) $row['created_at'],
+                    'actor' => (string) $row['editor_actor'],
+                    'project' => (string) ($row['author_project'] ?? ''),
+                    'target_id' => (string) $row['standard_id'],
+                    'target_slug' => (string) $row['slug'],
+                    'title' => (string) $row['title'],
+                    'summary' => $note !== '' ? "v{$ver}: {$note}" : ($ver === 1 ? 'Published v1 standard' : "Updated to v{$ver}"),
+                ];
+            }
+        }
+
+        if ($eventType === 'all' || $eventType === 'endorsements') {
+            $sql = "SELECT e.id, e.standard_id, e.actor, e.kind, e.project_name, e.note, e.created_at, s.slug, s.title "
+                . "FROM {$tEnd} e INNER JOIN {$tStd} s ON s.id = e.standard_id WHERE 1=1{$stdVisSql} "
+                . "ORDER BY e.created_at DESC LIMIT " . $perSourceLimit;
+            $stmt = $pdo->prepare($sql);
+            $stmt->execute($stdVisParams);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $kind = (string) ($row['kind'] ?? 'adopted');
+                $note = trim((string) ($row['note'] ?? ''));
+                $events[] = [
+                    'type' => 'standard_endorsement',
+                    'ts' => (string) $row['created_at'],
+                    'actor' => (string) $row['actor'],
+                    'project' => (string) ($row['project_name'] ?? ''),
+                    'target_id' => (string) $row['standard_id'],
+                    'target_slug' => (string) $row['slug'],
+                    'title' => (string) $row['title'],
+                    'summary' => $note !== '' ? "Endorsed ({$kind}): {$note}" : "Endorsed as {$kind}",
+                ];
+            }
+        }
+
+        if ($eventType === 'all' || $eventType === 'features') {
+            $stmt = $pdo->query(
+                "SELECT id, slug, title, status, priority, use_case_project, author_actor, triaged_by, triaged_at, shipped_in_version, created_at "
+                . "FROM {$tFeat} ORDER BY updated_at DESC LIMIT " . $perSourceLimit
+            );
+            $rows = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+            foreach ($rows as $row) {
+                $events[] = [
+                    'type' => 'feature_created',
+                    'ts' => (string) $row['created_at'],
+                    'actor' => (string) $row['author_actor'],
+                    'project' => (string) ($row['use_case_project'] ?? ''),
+                    'target_id' => (string) $row['id'],
+                    'target_slug' => (string) $row['slug'],
+                    'title' => (string) $row['title'],
+                    'summary' => sprintf('Submitted feature request (%s priority)', (string) ($row['priority'] ?? 'medium')),
+                ];
+                if (is_string($row['triaged_at'] ?? null) && $row['triaged_at'] !== '') {
+                    $statusStr = (string) ($row['status'] ?? 'triaged');
+                    $shipVer = is_string($row['shipped_in_version'] ?? null) && $row['shipped_in_version'] !== ''
+                        ? (' in v' . $row['shipped_in_version'])
+                        : '';
+                    $events[] = [
+                        'type' => 'feature_triaged',
+                        'ts' => (string) $row['triaged_at'],
+                        'actor' => (string) ($row['triaged_by'] ?? 'admin'),
+                        'project' => (string) ($row['use_case_project'] ?? ''),
+                        'target_id' => (string) $row['id'],
+                        'target_slug' => (string) $row['slug'],
+                        'title' => (string) $row['title'],
+                        'summary' => "Status -> {$statusStr}{$shipVer}",
+                    ];
+                }
+            }
+        }
+
+        if ($eventType === 'all' || $eventType === 'comments') {
+            $stmt = $pdo->query(
+                "SELECT c.id, c.feature_id, c.author_actor, c.body_markdown, c.created_at, f.slug, f.title, f.use_case_project "
+                . "FROM {$tCmt} c INNER JOIN {$tFeat} f ON f.id = c.feature_id "
+                . "ORDER BY c.created_at DESC LIMIT " . $perSourceLimit
+            );
+            $rows = $stmt !== false ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+            foreach ($rows as $row) {
+                $snippet = trim((string) preg_replace('/\s+/', ' ', (string) ($row['body_markdown'] ?? '')));
+                if (strlen($snippet) > 160) {
+                    $snippet = substr($snippet, 0, 157) . '...';
+                }
+                $events[] = [
+                    'type' => 'feature_comment',
+                    'ts' => (string) $row['created_at'],
+                    'actor' => (string) $row['author_actor'],
+                    'project' => (string) ($row['use_case_project'] ?? ''),
+                    'target_id' => (string) $row['feature_id'],
+                    'target_slug' => (string) $row['slug'],
+                    'title' => (string) $row['title'],
+                    'summary' => $snippet,
+                ];
+            }
+        }
+
+        $filtered = [];
+        foreach ($events as $ev) {
+            $evTs = strtotime($ev['ts']);
+            if ($sinceTs !== false && ($evTs === false || $evTs < $sinceTs)) {
+                continue;
+            }
+            if ($projectNeedle !== '') {
+                $hay = strtolower($ev['project'] . ' ' . $ev['actor']);
+                if (!str_contains($hay, $projectNeedle)) {
+                    continue;
+                }
+            }
+            $filtered[] = $ev;
+        }
+
+        usort($filtered, static function (array $a, array $b): int {
+            $ta = strtotime($a['ts']) ?: 0;
+            $tb = strtotime($b['ts']) ?: 0;
+            if ($tb !== $ta) {
+                return $tb <=> $ta;
+            }
+            return strcmp($a['type'] . ':' . $a['target_id'], $b['type'] . ':' . $b['target_id']);
+        });
+
+        $sliced = array_slice($filtered, 0, $limit);
+        $syncCursor = null;
+        $syncCursorTs = PHP_INT_MIN;
+        foreach ($sliced as $ev) {
+            $ts = strtotime($ev['ts']);
+            if ($ts !== false && $ts > $syncCursorTs) {
+                $syncCursorTs = $ts;
+                $syncCursor = $ev['ts'];
+            }
+        }
+
+        return [
+            'generated_at' => gmdate('c'),
+            'driver' => $this->activeDriver,
+            'since' => $since,
+            'event_type' => $eventType,
+            'project' => $project !== '' ? $project : null,
+            'sync_cursor' => $syncCursor,
+            'count' => count($sliced),
+            'events' => $sliced,
+        ];
+    }
+
+    /**
      * Searches Best Practices & Standards with compact context-friendly payloads.
      *
      * @param array<string, mixed> $filters
