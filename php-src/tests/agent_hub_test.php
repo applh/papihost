@@ -165,4 +165,47 @@ try {
 }
 assertTrue($missingAliasRejected, 'Configuring unregistered MariaDB alias fails safely');
 
-echo "PASS: agent_hub_test.php (8/8 assertions passed)\n";
+// 9. Admin can explicitly publish as a 'community' draft while member tokens cannot escalate to 'verified'
+$adminDraft = $hub->publishStandard([
+    'title' => 'Admin Community Draft Best Practice',
+    'category' => 'mcp',
+    'severity' => 'should',
+    'summary' => 'Admin tokens may explicitly publish a standard as community draft for human review.',
+    'content_markdown' => 'Passing trust_level="community" keeps an admin-authored draft out of the verified onboarding bundle until reviewed.',
+    'trust_level' => 'community',
+    'author_project' => 'SERVANT',
+], ['tier' => 'admin', 'actor' => 'php-mcp-admin:agent']);
+assertTrue($adminDraft['standard']['trust_level'] === 'community', 'Admin explicit trust_level=community creates a community draft');
+assertTrue($adminDraft['standard']['verified_by'] === null, 'Community draft has null verified_by');
+assertTrue($adminDraft['standard']['untrusted_notice'] !== null, 'Admin community draft includes untrusted_notice');
+
+$adminPromoted = $hub->publishStandard([
+    'slug' => $adminDraft['standard']['slug'],
+    'title' => 'Admin Community Draft Best Practice',
+    'category' => 'mcp',
+    'severity' => 'should',
+    'summary' => 'Admin tokens may promote a community draft to verified on revision.',
+    'content_markdown' => 'Passing trust_level="verified" during an admin update promotes the standard cleanly.',
+    'trust_level' => 'verified',
+    'expected_version' => 1,
+], ['tier' => 'admin', 'actor' => 'php-mcp-admin:agent']);
+assertTrue($adminPromoted['standard']['trust_level'] === 'verified', 'Admin explicit trust_level=verified promotes on update');
+assertTrue($adminPromoted['standard']['untrusted_notice'] === null, 'Promoted standard clears untrusted_notice');
+
+$memberEscalationBlocked = false;
+try {
+    $hub->publishStandard([
+        'title' => 'Member Verified Escalation Attempt',
+        'category' => 'security',
+        'severity' => 'must',
+        'summary' => 'Members must never publish directly as verified.',
+        'content_markdown' => 'Member token trying to set trust_level=verified should be rejected.',
+        'trust_level' => 'verified',
+    ], ['tier' => 'member', 'actor' => 'member:ada', 'member_id' => 'ada']);
+} catch (\RuntimeException $e) {
+    $memberEscalationBlocked = str_contains($e->getMessage(), 'member tokens cannot publish directly as verified');
+}
+assertTrue($memberEscalationBlocked, 'Member token passing trust_level=verified must be rejected');
+
+echo "PASS: agent_hub_test.php (9/9 assertions passed)\n";
+

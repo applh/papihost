@@ -29,6 +29,7 @@ const PublishStandardSchema = z.object({
   min_server_version: z.string().max(32).nullable().optional(),
   max_server_version: z.string().max(32).nullable().optional(),
   visibility: z.enum(['global', 'member_only']).optional(),
+  trust_level: z.enum(['community', 'verified']).optional(),
   expected_version: z.coerce.number().int().min(1).optional(),
   change_note: z.string().max(300).optional(),
   dry_run: z.boolean().optional(),

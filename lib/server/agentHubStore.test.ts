@@ -197,3 +197,78 @@ test('AgentHubStore supports feature requests, voting, commenting, triage, and s
     assert.ok(stdSearch.count >= 1);
   });
 });
+
+test('AgentHubStore allows admin explicit trust_level=community drafts and blocks member verified escalation', () => {
+  withTempDataDir(() => {
+    const adminDraft = publishHubStandard(
+      {
+        title: 'Admin Community Draft Standard',
+        category: 'mcp',
+        severity: 'should',
+        summary: 'Admins can publish drafts as community for human review before verification.',
+        content_markdown: 'Explicitly setting trust_level="community" keeps newly published admin drafts out of verified onboarding.',
+        trust_level: 'community',
+        author_project: 'SERVANT',
+      },
+      { tier: 'admin', actor: 'php-mcp-admin:agent' }
+    );
+    assert.equal(adminDraft.mode, 'created');
+    assert.ok('standard' in adminDraft && adminDraft.standard);
+    assert.equal(adminDraft.standard.trust_level, 'community');
+    assert.equal(adminDraft.standard.verified_by, null);
+    assert.equal(adminDraft.standard.verified_at, null);
+    assert.ok(adminDraft.standard.untrusted_notice);
+
+    const promoted = publishHubStandard(
+      {
+        slug: adminDraft.standard.slug,
+        title: 'Admin Community Draft Standard',
+        category: 'mcp',
+        severity: 'should',
+        summary: 'Admins can promote a draft directly during a versioned update.',
+        content_markdown: 'Explicitly setting trust_level="verified" during an admin revision marks it verified.',
+        trust_level: 'verified',
+        expected_version: 1,
+      },
+      { tier: 'admin', actor: 'php-mcp-admin:agent' }
+    );
+    assert.equal(promoted.mode, 'updated');
+    assert.ok('standard' in promoted && promoted.standard);
+    assert.equal(promoted.standard.trust_level, 'verified');
+    assert.equal(promoted.standard.verified_by, 'php-mcp-admin:agent');
+    assert.equal(promoted.standard.untrusted_notice, null);
+
+    assert.throws(
+      () =>
+        publishHubStandard(
+          {
+            title: 'Member Verified Attempt',
+            category: 'security',
+            severity: 'must',
+            summary: 'Member tokens must never bypass review by passing verified.',
+            content_markdown: 'Attempting to pass trust_level="verified" as a member token must throw.',
+            trust_level: 'verified',
+          },
+          { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+        ),
+      /Forbidden: member tokens cannot publish directly as verified/
+    );
+
+    assert.throws(
+      () =>
+        publishHubStandard(
+          {
+            title: 'Invalid Trust Level On Publish',
+            category: 'security',
+            severity: 'tip',
+            summary: 'Non-publish trust levels like archived must be rejected.',
+            content_markdown: 'Attempting to pass trust_level="archived" on publish must throw.',
+            trust_level: 'archived',
+          },
+          { tier: 'root_admin', actor: 'root_admin' }
+        ),
+      /trust_level on publish must be community or verified/
+    );
+  });
+});
+

@@ -526,6 +526,18 @@ final class AgentHubManager
         $actor = (string) ($actorCtx['actor'] ?? $tier);
         $memberId = $this->extractMemberId($actorCtx);
 
+        $requestedTrust = null;
+        if (isset($input['trust_level']) && is_string($input['trust_level']) && trim($input['trust_level']) !== '') {
+            $candidateTrust = strtolower(trim($input['trust_level']));
+            if (!in_array($candidateTrust, ['community', 'verified'], true)) {
+                throw new \InvalidArgumentException('trust_level on publish must be community or verified.');
+            }
+            if ($tier === 'member' && $candidateTrust === 'verified') {
+                throw new \RuntimeException('Forbidden: member tokens cannot publish directly as verified.');
+            }
+            $requestedTrust = $candidateTrust;
+        }
+
         $pdo = $this->connect();
         $tStandards = $this->tbl('standards');
         $tRev = $this->tbl('standard_revisions');
@@ -554,8 +566,14 @@ final class AgentHubManager
 
             $nextVersion = $currentVersion + 1;
             $nextTrust = ($tier === 'admin' || $tier === 'root_admin')
-                ? ((string) ($existing['trust_level'] ?? 'verified'))
+                ? ($requestedTrust ?? (string) ($existing['trust_level'] ?? 'verified'))
                 : 'community';
+            $nextVerifiedBy = $nextTrust === 'verified'
+                ? ((string) ($existing['verified_by'] ?? '') !== '' ? (string) $existing['verified_by'] : $actor)
+                : null;
+            $nextVerifiedAt = $nextTrust === 'verified'
+                ? ((string) ($existing['verified_at'] ?? '') !== '' ? (string) $existing['verified_at'] : $now)
+                : null;
 
             if ($dryRun) {
                 return [
@@ -574,7 +592,7 @@ final class AgentHubManager
                     "UPDATE {$tStandards} SET title = ?, category = ?, tags_json = ?, severity = ?, summary = ?, "
                     . "content_markdown = ?, examples_markdown = ?, anti_patterns_markdown = ?, version = ?, "
                     . "supersedes_slug = ?, min_server_version = ?, max_server_version = ?, trust_level = ?, "
-                    . "visibility = ?, author_project = ?, updated_at = ? WHERE id = ?"
+                    . "visibility = ?, author_project = ?, verified_by = ?, verified_at = ?, updated_at = ? WHERE id = ?"
                 );
                 $upd->execute([
                     $title,
@@ -592,6 +610,8 @@ final class AgentHubManager
                     $nextTrust,
                     $visibility,
                     $authorProject !== '' ? $authorProject : (string) ($existing['author_project'] ?? ''),
+                    $nextVerifiedBy,
+                    $nextVerifiedAt,
                     $now,
                     (string) $existing['id'],
                 ]);
@@ -627,7 +647,7 @@ final class AgentHubManager
 
         // Creating a new standard
         $initialTrust = ($tier === 'admin' || $tier === 'root_admin')
-            ? 'verified'
+            ? ($requestedTrust ?? 'verified')
             : ($hubCfg['require_approval'] ? 'archived' : 'community');
         $verifiedBy = $initialTrust === 'verified' ? $actor : null;
         $verifiedAt = $initialTrust === 'verified' ? $now : null;

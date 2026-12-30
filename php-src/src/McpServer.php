@@ -2594,6 +2594,7 @@ final class McpServer
                 'min_server_version' => ['type' => 'string', 'description' => 'Optional minimum PapiHost semver (e.g. 1.4.0).'],
                 'max_server_version' => ['type' => 'string', 'description' => 'Optional maximum PapiHost semver.'],
                 'visibility' => ['type' => 'string', 'enum' => ['global', 'member_only']],
+                'trust_level' => ['type' => 'string', 'enum' => ['community', 'verified'], 'description' => 'Optional trust level for admin/root_admin callers (set "community" to publish a draft for review; member tokens are locked to "community").'],
                 'expected_version' => ['type' => 'integer', 'description' => 'Optimistic lock version when updating an existing slug.'],
                 'change_note' => ['type' => 'string', 'description' => 'Short revision summary.'],
                 'dry_run' => ['type' => 'boolean', 'description' => 'Validate schema and secret scanner without persisting.'],

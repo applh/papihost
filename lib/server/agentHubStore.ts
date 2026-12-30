@@ -640,6 +640,7 @@ export function publishHubStandard(
     min_server_version?: string | null;
     max_server_version?: string | null;
     visibility?: string;
+    trust_level?: string;
     expected_version?: number;
     change_note?: string;
     dry_run?: boolean;
@@ -669,6 +670,18 @@ export function publishHubStandard(
   const visibility = ((input.visibility ?? 'global').trim().toLowerCase() || 'global') as HubVisibility;
   if (!['global', 'member_only'].includes(visibility)) {
     throw new Error('visibility must be global or member_only.');
+  }
+
+  let requestedTrust: 'community' | 'verified' | null = null;
+  if (typeof input.trust_level === 'string' && input.trust_level.trim() !== '') {
+    const candidate = input.trust_level.trim().toLowerCase();
+    if (candidate !== 'community' && candidate !== 'verified') {
+      throw new Error('trust_level on publish must be community or verified.');
+    }
+    if (actorCtx.tier === 'member' && candidate === 'verified') {
+      throw new Error('Forbidden: member tokens cannot publish directly as verified.');
+    }
+    requestedTrust = candidate;
   }
 
   const summary = (input.summary ?? '').trim();
@@ -741,8 +754,12 @@ export function publishHubStandard(
     const nextVersion = existing.version + 1;
     const nextTrust: HubTrustLevel =
       actorCtx.tier === 'admin' || actorCtx.tier === 'root_admin'
-        ? existing.trust_level
+        ? (requestedTrust ?? existing.trust_level)
         : 'community';
+    const nextVerifiedBy =
+      nextTrust === 'verified' ? existing.verified_by || actorCtx.actor : null;
+    const nextVerifiedAt =
+      nextTrust === 'verified' ? existing.verified_at || now : null;
 
     if (input.dry_run) {
       return {
@@ -772,6 +789,8 @@ export function publishHubStandard(
       trust_level: nextTrust,
       visibility,
       author_project: authorProject || existing.author_project,
+      verified_by: nextVerifiedBy,
+      verified_at: nextVerifiedAt,
       updated_at: now,
       untrusted_notice: buildUntrustedNotice(nextTrust),
     };
@@ -798,7 +817,7 @@ export function publishHubStandard(
 
   const initialTrust: HubTrustLevel =
     actorCtx.tier === 'admin' || actorCtx.tier === 'root_admin'
-      ? 'verified'
+      ? (requestedTrust ?? 'verified')
       : state.storage.require_approval
         ? 'archived'
         : 'community';

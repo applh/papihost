@@ -2495,6 +2495,12 @@ export const MCP_TOOLS = [
         min_server_version: { type: 'string' },
         max_server_version: { type: 'string' },
         visibility: { type: 'string', enum: ['global', 'member_only'] },
+        trust_level: {
+          type: 'string',
+          enum: ['community', 'verified'],
+          description:
+            'Optional trust level for admin/root_admin callers (set "community" to publish a draft for review; member tokens are locked to "community").',
+        },
         expected_version: { type: 'integer', minimum: 1, description: 'Optimistic lock version when updating an existing standard.' },
         change_note: { type: 'string', description: 'Summary of changes for the revision log.' },
         dry_run: { type: 'boolean', description: 'Validate schema and secret scan without persisting.' },
@@ -3160,6 +3166,7 @@ async function executeTool(
               max_server_version:
                 typeof args.max_server_version === 'string' ? args.max_server_version : undefined,
               visibility: typeof args.visibility === 'string' ? args.visibility : undefined,
+              trust_level: typeof args.trust_level === 'string' ? args.trust_level : undefined,
               expected_version:
                 typeof args.expected_version === 'number' ? args.expected_version : undefined,
               change_note: typeof args.change_note === 'string' ? args.change_note : undefined,

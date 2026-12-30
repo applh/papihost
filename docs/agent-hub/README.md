@@ -58,7 +58,7 @@ You can also configure storage and moderation policies visually from the Console
 | :--- | :--- | :--- | :--- |
 | `papihost_kb_search` | `member` | No | Full-text search across standards by `query`, `category`, `tag`, `severity`, `trust_level`, or `onboarding_only`. |
 | `papihost_kb_get` | `member` | No | Read full standard Markdown, examples, anti-patterns, trust metadata, and revision history by `slug` or ID. |
-| `papihost_kb_publish` | `member` | Yes | Create a new standard or update an existing one with optimistic version locking (`expected_version`) and server-side secret scanning. |
+| `papihost_kb_publish` | `member` | Yes | Create a new standard or update an existing one with optimistic version locking (`expected_version`), optional `trust_level` (`community` \| `verified`, admin/root_admin only), and server-side secret scanning. |
 | `papihost_kb_endorse` | `member` | Yes | Record `adopted` or `helpful` endorsement for a standard on your project (idempotent per member + kind). |
 | `papihost_kb_tags` | `member` | No | List active categories and normalized tags with item counts. |
 | `papihost_kb_review` | `admin` | Yes | Moderate trust level (`verified`, `community`, `deprecated`, `archived`), add moderation notes, or mark `supersedes_slug`. |
