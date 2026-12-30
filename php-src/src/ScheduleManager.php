@@ -48,7 +48,11 @@ final class ScheduleManager
             \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
             \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
         ]);
-        $pdo->exec('PRAGMA journal_mode = WAL;');
+        $journalMode = strtoupper(trim((string) ($this->config['cache']['sqlite_journal_mode'] ?? 'DELETE')));
+        if ($journalMode !== 'WAL' && $journalMode !== 'DELETE') {
+            $journalMode = 'DELETE';
+        }
+        $pdo->exec('PRAGMA journal_mode = ' . $journalMode . ';');
         $pdo->exec('PRAGMA busy_timeout = 5000;');
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS workspace_schedules (
@@ -323,34 +327,86 @@ final class ScheduleManager
      */
     public function tickDueSchedules(int $limit = 20): array
     {
-        $pdo = $this->connect();
-        $safeLimit = max(1, min(100, $limit));
-        $now = time();
-        $stmt = $pdo->prepare(
-            'SELECT * FROM workspace_schedules WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT ?'
-        );
-        $stmt->bindValue(1, $now, \PDO::PARAM_INT);
-        $stmt->bindValue(2, $safeLimit, \PDO::PARAM_INT);
-        $stmt->execute();
-        $due = $stmt->fetchAll();
-
-        $results = [];
-        foreach ($due as $row) {
-            $results[] = $this->executeRow($pdo, $row);
+        if ($this->security->isReadOnly()) {
+            return [
+                'ok' => true,
+                'skipped' => true,
+                'reason' => 'host_read_only',
+                'processed' => 0,
+                'results' => [],
+            ];
         }
 
-        return [
-            'ok' => true,
-            'processed' => count($results),
-            'results' => $results,
-        ];
+        $dataDir = AgentConfig::dataDir($this->config);
+        $this->security->ensureDirectory($dataDir);
+        $lockPath = rtrim($dataDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'schedules_tick.lock';
+        $lockHandle = @fopen($lockPath, 'c+');
+        if ($lockHandle === false) {
+            return [
+                'ok' => false,
+                'skipped' => true,
+                'reason' => 'lock_open_failed',
+                'processed' => 0,
+                'results' => [],
+            ];
+        }
+        @chmod($lockPath, 0640);
+
+        if (!@flock($lockHandle, LOCK_EX | LOCK_NB)) {
+            @fclose($lockHandle);
+            return [
+                'ok' => true,
+                'skipped' => true,
+                'reason' => 'tick_locked',
+                'processed' => 0,
+                'results' => [],
+            ];
+        }
+
+        try {
+            $pdo = $this->connect();
+            $safeLimit = max(1, min(100, $limit));
+            $now = time();
+            $stmt = $pdo->prepare(
+                'SELECT * FROM workspace_schedules WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT ?'
+            );
+            $stmt->bindValue(1, $now, \PDO::PARAM_INT);
+            $stmt->bindValue(2, $safeLimit, \PDO::PARAM_INT);
+            $stmt->execute();
+            $due = $stmt->fetchAll();
+
+            $claimStmt = $pdo->prepare(
+                'UPDATE workspace_schedules SET next_run_at = ? WHERE id = ? AND enabled = 1 AND next_run_at <= ?'
+            );
+
+            $results = [];
+            foreach ($due as $row) {
+                $interval = max(self::MIN_INTERVAL_SECONDS, (int) $row['interval_seconds']);
+                $claimedNextRun = time() + $interval;
+                $claimStmt->execute([$claimedNextRun, (string) $row['id'], $now]);
+                if ($claimStmt->rowCount() !== 1) {
+                    continue;
+                }
+                $results[] = $this->executeRow($pdo, $row, $claimedNextRun);
+            }
+
+            return [
+                'ok' => true,
+                'skipped' => false,
+                'processed' => count($results),
+                'results' => $results,
+            ];
+        } finally {
+            @flock($lockHandle, LOCK_UN);
+            @fclose($lockHandle);
+        }
     }
 
     /**
      * @param array<string, mixed> $row
      * @return array<string, mixed>
      */
-    private function executeRow(\PDO $pdo, array $row): array
+    private function executeRow(\PDO $pdo, array $row, ?int $claimedNextRun = null): array
     {
         $headers = json_decode((string) ($row['headers_json'] ?? '{}'), true);
         $res = $this->dispatchHttp(
@@ -363,7 +419,7 @@ final class ScheduleManager
 
         $now = time();
         $nowIso = gmdate('c', $now);
-        $nextRun = $now + max(self::MIN_INTERVAL_SECONDS, (int) $row['interval_seconds']);
+        $nextRun = $claimedNextRun ?? ($now + max(self::MIN_INTERVAL_SECONDS, (int) $row['interval_seconds']));
 
         $upd = $pdo->prepare(
             'UPDATE workspace_schedules SET last_run_at = ?, last_status = ?, run_count = run_count + 1, next_run_at = ? WHERE id = ?'

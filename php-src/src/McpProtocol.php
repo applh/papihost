@@ -580,7 +580,7 @@ final class McpProtocol
         if (str_contains($toolName, '_backup') || str_contains($toolName, '_rollback')) {
             return 'backups';
         }
-        if (str_contains($toolName, '_cron')) {
+        if (str_contains($toolName, '_cron') || str_contains($toolName, '_heartbeat')) {
             return 'cron';
         }
         if (str_contains($toolName, '_kb_') || str_contains($toolName, '_features_') || str_contains($toolName, '_hub_')) {

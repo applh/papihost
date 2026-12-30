@@ -219,6 +219,10 @@ final class Application
 
             'cron.run' => $services->system()->runCronJob((string) ($body['job_id'] ?? '')),
 
+            'heartbeat.stats' => $services->heartbeat()->getStats(
+                (int) ($body['limit'] ?? $_GET['limit'] ?? 50)
+            ),
+
             // --- Outbound Email ---
             'email.policy' => $services->mail()->getPolicy(),
 
@@ -237,7 +241,6 @@ final class Application
 
             // --- Scheduled Webhooks HTTP Tick ---
             'schedules.tick' => $services->schedules()->tickDueSchedules(
-                'http_tick',
                 (int) ($body['limit'] ?? 20)
             ),
 

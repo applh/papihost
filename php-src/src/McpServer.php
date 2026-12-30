@@ -1461,6 +1461,10 @@ final class McpServer
                 'action' => 'cron.run',
                 'payload' => ['job_id' => (string) ($args['job_id'] ?? '')],
             ],
+            'papihost_heartbeat_stats' => [
+                'action' => 'heartbeat.stats',
+                'payload' => ['limit' => (int) ($args['limit'] ?? 50)],
+            ],
             'papihost_email_policy' => ['action' => 'email.policy', 'payload' => []],
             'papihost_list_email_logs' => [
                 'action' => 'email.logs',
@@ -1985,6 +1989,9 @@ final class McpServer
             $this->toolDef('papihost_run_cron', 'Execute an allowlisted cron job by job_id.', [
                 'job_id' => ['type' => 'string', 'description' => 'Allowlisted cron job identifier.'],
             ], ['job_id']),
+            $this->toolDef('papihost_heartbeat_stats', 'Inspect public /_heartbeat execution timestamps, success rate, cooldown state, and inter-run periodicity statistics.', [
+                'limit' => ['type' => 'integer', 'description' => 'Maximum recent heartbeat runs to return (1-200, default 50).'],
+            ]),
             $this->toolDef('papihost_email_policy', 'Inspect outbound email transport configuration, rate limits, and allowed domains.'),
             $this->toolDef('papihost_list_email_logs', 'List recent outbound email delivery audit logs.', [
                 'limit' => ['type' => 'integer', 'description' => 'Maximum log entries to return (default 50).'],

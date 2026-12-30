@@ -108,6 +108,19 @@ return [
         'plugin_cron' => $baseDir . '/bin/plugin_cron.php',
     ],
 
+    // Hardened public wake-up endpoint (GET /_heartbeat) for shared PHP hosts without native crontab.
+    // Protected by a file-mtime cooldown stamp + non-blocking flock(); always returns constant 200 {"ok":true}
+    // while recording private timestamps & success-rate stats inspectable via `papihost_heartbeat_stats`.
+    'heartbeat' => [
+        'enabled' => true,
+        'cooldown_sec' => 60,     // Minimum seconds between task executions (10..86400)
+        'schedules_limit' => 10,  // Max due workspace webhooks processed per heartbeat tick (1..50)
+        'run_schedules' => true,
+        'run_plugin_cron' => true,
+        'run_cache_gc' => true,
+        'max_history' => 200,     // Rolling window of recent executed runs retained in heartbeat_stats.json
+    ],
+
     // Contact form routing for applh.com (reads server env vars or defaults to contact@applh.com)
     'contact' => [
         'from' => getenv('CONTACT_FROM_EMAIL') ?: (getenv('MAIL_FROM') ?: 'contact@applh.com'),

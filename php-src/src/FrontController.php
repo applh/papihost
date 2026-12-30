@@ -89,6 +89,10 @@ final class FrontController
             $this->sendWellKnownMcpManifest($srv);
         }
 
+        if ($isManagement && $route['type'] === 'heartbeat') {
+            $this->handleHeartbeat($config, $srv);
+        }
+
         if ($isManagement && $route['type'] === 'mcp') {
             (new McpServer())->handleHttpRequest();
         }
@@ -234,6 +238,10 @@ final class FrontController
 
         if ($explicitRoute === 'well-known-mcp' || $path === '/.well-known/mcp.json') {
             return ['type' => 'well_known_mcp'];
+        }
+
+        if ($explicitRoute === 'heartbeat' || $path === '/_heartbeat') {
+            return ['type' => 'heartbeat'];
         }
 
         if ($explicitRoute === 'mcp' || $path === '/mcp') {
@@ -441,6 +449,93 @@ final class FrontController
         header('Content-Type: application/json; charset=utf-8');
         header('Cache-Control: public, max-age=300');
         echo json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+        exit;
+    }
+
+    /**
+     * Hardened public GET/HEAD /_heartbeat wake-up endpoint for shared PHP hosting.
+     *
+     * Always emits a constant `200 OK {"ok":true}` with `Cache-Control: no-store`
+     * (leaking zero internal state or task errors), flushes the response before
+     * executing work when FastCGI/LiteSpeed allows it, and relies on HeartbeatManager's
+     * file-mtime cooldown + non-blocking flock() to neutralize floods and double-runs.
+     *
+     * @param array<string, mixed>|null $config
+     * @param array<string, mixed> $srv
+     */
+    private function handleHeartbeat(?array $config, array $srv): never
+    {
+        header('X-Content-Type-Options: nosniff');
+        header('X-Frame-Options: DENY');
+        header('Referrer-Policy: no-referrer');
+        header('X-Robots-Tag: noindex, nofollow');
+        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+
+        $method = strtoupper(trim((string) ($srv['REQUEST_METHOD'] ?? 'GET')));
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            header('Allow: GET, HEAD');
+            http_response_code(405);
+            header('Content-Type: application/json; charset=utf-8');
+            echo '{"ok":false}';
+            exit;
+        }
+
+        if ($config === null) {
+            http_response_code(503);
+            header('Content-Type: application/json; charset=utf-8');
+            if ($method !== 'HEAD') {
+                echo '{"ok":false}';
+            }
+            exit;
+        }
+
+        $heartbeatCfg = is_array($config['heartbeat'] ?? null) ? $config['heartbeat'] : [];
+        if (($heartbeatCfg['enabled'] ?? true) === false) {
+            $this->sendPlainTextError(404, '404 Not Found');
+        }
+
+        $isHead = ($method === 'HEAD');
+        $body = '{"ok":true}';
+        $flushed = false;
+
+        $flushResponse = static function () use ($isHead, $body, &$flushed): void {
+            if ($flushed) {
+                return;
+            }
+            $flushed = true;
+
+            http_response_code(200);
+            header('Content-Type: application/json; charset=utf-8');
+            header('Content-Length: ' . strlen($body));
+            header('Connection: close');
+
+            if (!$isHead) {
+                echo $body;
+            }
+
+            while (ob_get_level() > 0) {
+                @ob_end_flush();
+            }
+            @flush();
+
+            if (function_exists('fastcgi_finish_request')) {
+                @fastcgi_finish_request();
+            } elseif (function_exists('litespeed_finish_request')) {
+                @litespeed_finish_request();
+            }
+        };
+
+        @ignore_user_abort(true);
+
+        try {
+            $security = new Security($config);
+            $heartbeat = new HeartbeatManager($security, $config);
+            $heartbeat->trigger($flushResponse, 'public_heartbeat');
+        } catch (\Throwable) {
+            // Never expose internal exception details on the public wake-up route
+        }
+
+        $flushResponse();
         exit;
     }
 

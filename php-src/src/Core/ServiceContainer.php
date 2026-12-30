@@ -12,6 +12,7 @@ use PapiHost\Domains\DomainManager;
 use PapiHost\Domains\ReverseProxyHandler;
 use PapiHost\FileManager;
 use PapiHost\Forms\FormManager;
+use PapiHost\HeartbeatManager;
 use PapiHost\KvStoreManager;
 use PapiHost\MailService;
 use PapiHost\MariaDbManager;
@@ -54,6 +55,7 @@ final class ServiceContainer
     private ?KvStoreManager $kv = null;
     private ?ScheduleManager $schedules = null;
     private ?AgentHubManager $hub = null;
+    private ?HeartbeatManager $heartbeat = null;
 
     /**
      * @param array<string, mixed> $config
@@ -179,5 +181,10 @@ final class ServiceContainer
     public function hub(): AgentHubManager
     {
         return $this->hub ??= new AgentHubManager($this->security, $this->config, $this->mariadb());
+    }
+
+    public function heartbeat(): HeartbeatManager
+    {
+        return $this->heartbeat ??= new HeartbeatManager($this->security, $this->config);
     }
 }

@@ -1,0 +1,67 @@
+name: applh.com Hourly Heartbeat
+
+on:
+  schedule:
+    # Off-peak minute (:17) to avoid top-of-the-hour GitHub Actions queue spikes.
+    # ~744 runs/month * 1 min = ~744 min/month (within GitHub Free's 2,000 private min/month).
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: applh-heartbeat
+  cancel-in-progress: false
+
+jobs:
+  heartbeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping public /_heartbeat endpoint
+        env:
+          HEARTBEAT_URL: https://applh.com/_heartbeat
+        run: |
+          set -euo pipefail
+
+          STARTED_UTC=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          BODY_FILE=$(mktemp)
+          trap 'rm -f "$BODY_FILE"' EXIT
+
+          METRICS=$(curl -sS \
+            --max-time 25 \
+            --retry 1 \
+            --retry-delay 3 \
+            -H "Accept: application/json" \
+            -H "User-Agent: applh-gh-heartbeat/1.0" \
+            -o "$BODY_FILE" \
+            -w "%{http_code} %{time_total}" \
+            "$HEARTBEAT_URL")
+
+          HTTP_CODE=$(echo "$METRICS" | awk '{print $1}')
+          LATENCY_SEC=$(echo "$METRICS" | awk '{print $2}')
+          BODY=$(cat "$BODY_FILE")
+
+          echo "timestamp_utc=${STARTED_UTC} event=${GITHUB_EVENT_NAME} http_code=${HTTP_CODE} latency_sec=${LATENCY_SEC} body=${BODY}"
+
+          {
+            echo "### applh.com Heartbeat"
+            echo ""
+            echo "| Metric | Value |"
+            echo "| --- | --- |"
+            echo "| Timestamp (UTC) | \`${STARTED_UTC}\` |"
+            echo "| Trigger | \`${GITHUB_EVENT_NAME}\` |"
+            echo "| Endpoint | \`${HEARTBEAT_URL}\` |"
+            echo "| HTTP Status | \`${HTTP_CODE}\` |"
+            echo "| Latency | \`${LATENCY_SEC}s\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "::error::Heartbeat returned HTTP ${HTTP_CODE}"
+            exit 1
+          fi
+
+          if ! echo "$BODY" | jq -e '.ok == true' >/dev/null 2>&1; then
+            echo "::error::Unexpected heartbeat JSON payload: ${BODY}"
+            exit 1
+          fi

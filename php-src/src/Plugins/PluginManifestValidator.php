@@ -35,6 +35,7 @@ final class PluginManifestValidator
     public const RESERVED_SITE_MOUNT_PREFIXES = [
         '/_forms',
         '/_plugins',
+        '/_heartbeat',
         '/mcp',
         '/workspace',
         '/forms-builder',
