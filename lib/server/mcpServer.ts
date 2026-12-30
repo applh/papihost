@@ -556,6 +556,24 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'papihost_heartbeat_stats',
+    description:
+      'Inspect public /_heartbeat execution timestamps, success rate, cooldown state, and inter-run periodicity statistics on a PHP host.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 200,
+          description: 'Maximum recent heartbeat runs to return (default 50).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'papihost_list_email_logs',
     description:
       'Inspect outbound email policy (transport, hourly quota, allowed domains) and recent email delivery logs on a PHP host.',
@@ -3347,6 +3365,16 @@ async function executeTool(
       hostId,
       'schedules.tick',
       { limit: typeof args.limit === 'number' ? args.limit : 10 },
+      actor
+    );
+  }
+
+  if (name === 'papihost_heartbeat_stats') {
+    return invokeHostAction(
+      invokeAgent,
+      hostId,
+      'heartbeat.stats',
+      { limit: typeof args.limit === 'number' ? args.limit : 50 },
       actor
     );
   }

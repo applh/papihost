@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { BookOpen, Database, FileText, Play, RefreshCw, Shield, Terminal } from 'lucide-react';
+import { Activity, BookOpen, Database, FileText, Play, RefreshCw, Shield, Terminal } from 'lucide-react';
 import { callHostProxy } from '@/lib/client/hostProxy';
 import { useHostProxy } from '@/hooks/use-host-proxy';
 import {
@@ -17,6 +17,7 @@ import {
 import MariaDbAccessTab from './mariadb/MariaDbAccessTab';
 import MariaDbCredentialsTab from './mariadb/MariaDbCredentialsTab';
 import MariaDbGuideTab from './mariadb/MariaDbGuideTab';
+import HeartbeatDashboardTab from './HeartbeatDashboardTab';
 import type { HostItem, NavSection } from './types';
 
 interface DatabaseLogsPanelProps {
@@ -27,7 +28,7 @@ interface DatabaseLogsPanelProps {
   onTabChange?: (tab: DatabaseSubTab) => void;
 }
 
-type DatabaseSubTab = 'mariadb' | 'access' | 'guide' | 'explorer' | 'logs';
+type DatabaseSubTab = 'mariadb' | 'access' | 'guide' | 'explorer' | 'logs' | 'heartbeat';
 
 const DATABASE_SUB_TABS: readonly DatabaseSubTab[] = [
   'mariadb',
@@ -35,6 +36,7 @@ const DATABASE_SUB_TABS: readonly DatabaseSubTab[] = [
   'guide',
   'explorer',
   'logs',
+  'heartbeat',
 ];
 
 function normalizeDatabaseSubTab(tab?: string): DatabaseSubTab {
@@ -487,6 +489,7 @@ export default function DatabaseLogsPanel({
     { id: 'guide', label: 'Best Practices & Use Cases', icon: BookOpen },
     { id: 'explorer', label: 'SQL Explorer', icon: Terminal },
     { id: 'logs', label: 'Server Logs', icon: FileText },
+    { id: 'heartbeat', label: 'Heartbeat & Cron', icon: Activity },
   ];
 
   return (
@@ -918,6 +921,14 @@ export default function DatabaseLogsPanel({
             </div>
           </section>
         </div>
+      )}
+
+      {subTab === 'heartbeat' && (
+        <HeartbeatDashboardTab
+          token={token}
+          activeHost={activeHost}
+          onNavigate={onNavigate}
+        />
       )}
     </div>
   );

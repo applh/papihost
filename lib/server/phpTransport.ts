@@ -40,6 +40,7 @@ export const ACTION_TO_PHP_MCP_TOOL: Readonly<Record<string, string>> = Object.f
   'logs.tail': 'papihost_tail_logs',
   'cron.list': 'papihost_list_cron',
   'cron.run': 'papihost_run_cron',
+  'heartbeat.stats': 'papihost_heartbeat_stats',
   'email.policy': 'papihost_email_policy',
   'email.logs': 'papihost_list_email_logs',
   'email.send': 'papihost_send_email',

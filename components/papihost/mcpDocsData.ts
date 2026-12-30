@@ -535,6 +535,15 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     sampleArgs: { job_id: 'cache_stats' },
   },
   {
+    name: 'papihost_heartbeat_stats',
+    category: 'ops',
+    minTier: 'admin',
+    mutates: false,
+    summary: 'Inspect public /_heartbeat execution timestamps, success rate, cooldown state, and inter-run periodicity statistics.',
+    params: [{ name: 'limit', type: 'integer', description: 'Maximum recent runs to return (1-200, default 50).' }],
+    sampleArgs: { limit: 50 },
+  },
+  {
     name: 'papihost_email_policy',
     category: 'ops',
     minTier: 'admin',

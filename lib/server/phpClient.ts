@@ -46,6 +46,7 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'logs.tail',
   'cron.list',
   'cron.run',
+  'heartbeat.stats',
   'email.policy',
   'email.logs',
   'email.send',
