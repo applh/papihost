@@ -84,28 +84,49 @@ export const GET = withAdminRoute(async (req) => {
   const tag = req.nextUrl.searchParams.get('tag')?.trim() || undefined;
   const trustLevel = req.nextUrl.searchParams.get('trust_level')?.trim() || 'all';
   const severity = req.nextUrl.searchParams.get('severity')?.trim() || undefined;
+  const updatedSince = req.nextUrl.searchParams.get('updated_since')?.trim() || undefined;
+  const sortBy = req.nextUrl.searchParams.get('sort_by')?.trim() || undefined;
+  const compact = req.nextUrl.searchParams.get('compact') === 'true' || req.nextUrl.searchParams.get('compact') === '1';
 
   if (hostId) {
     const res = await callPhpAgent(
       hostId,
       'hub.kb.search',
-      { query, category, tag, severity, trust_level: trustLevel, include_community: true, limit: 100 },
+      {
+        query,
+        category,
+        tag,
+        severity,
+        trust_level: trustLevel,
+        include_community: true,
+        updated_since: updatedSince,
+        sort_by: sortBy,
+        compact,
+        limit: 100,
+      },
       'console-admin'
     );
     if (!res.ok) return jsonError(res.error || 'Failed to search standards.', res.httpStatus || 502);
     return NextResponse.json({ ok: true, ...(res.data as Record<string, unknown>) });
   }
 
-  const data = searchHubStandards({
-    query,
-    category,
-    tag,
-    severity,
-    trust_level: trustLevel,
-    include_community: true,
-    limit: 100,
-  });
-  return NextResponse.json({ ok: true, ...data });
+  try {
+    const data = searchHubStandards({
+      query,
+      category,
+      tag,
+      severity,
+      trust_level: trustLevel,
+      include_community: true,
+      updated_since: updatedSince,
+      sort_by: sortBy,
+      compact,
+      limit: 100,
+    });
+    return NextResponse.json({ ok: true, ...data });
+  } catch (err) {
+    return jsonError(err instanceof Error ? err.message : 'Invalid standards search filter.', 400);
+  }
 });
 
 export const POST = withAdminRoute(async (req) => {

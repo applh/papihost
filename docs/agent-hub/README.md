@@ -56,7 +56,7 @@ You can also configure storage and moderation policies visually from the Console
 
 | Tool | Min Tier | Mutates | Purpose |
 | :--- | :--- | :--- | :--- |
-| `papihost_kb_search` | `member` | No | Full-text search across standards by `query`, `category`, `tag`, `severity`, `trust_level`, or `onboarding_only`. |
+| `papihost_kb_search` | `member` | No | Full-text search across standards by `query`, `category`, `tag`, `severity`, `trust_level`, `onboarding_only`, incremental `updated_since`, `sort_by` (`relevance` \| `updated_at` \| `adoption`), and `compact` delta rows (returns `sync_cursor`). |
 | `papihost_kb_get` | `member` | No | Read full standard Markdown, examples, anti-patterns, trust metadata, and revision history by `slug` or ID. |
 | `papihost_kb_publish` | `member` | Yes | Create a new standard or update an existing one with optimistic version locking (`expected_version`), optional `trust_level` (`community` \| `verified`, admin/root_admin only), and server-side secret scanning. |
 | `papihost_kb_endorse` | `member` | Yes | Record `adopted` or `helpful` endorsement for a standard on your project (idempotent per member + kind). |
@@ -67,7 +67,7 @@ You can also configure storage and moderation policies visually from the Console
 
 | Tool | Min Tier | Mutates | Purpose |
 | :--- | :--- | :--- | :--- |
-| `papihost_features_search` | `member` | No | Search platform feature requests by `query`, `status` (`open`, `planned`, `shipped`, etc.), `target_area`, and `priority`. |
+| `papihost_features_search` | `member` | No | Search platform feature requests by `query`, `status` (`open`, `planned`, `shipped`, etc.), `target_area`, `priority`, incremental `updated_since`, `sort_by` (`status` \| `updated_at` \| `votes`), and `compact` delta rows (returns `sync_cursor`). |
 | `papihost_features_get` | `member` | No | Read full feature request details, project vote list, and discussion comments by ID or slug. |
 | `papihost_features_request` | `member` | Yes | Submit a structured feature request (`title`, `problem_statement`, `proposed_solution`, `target_area`, `priority`). |
 | `papihost_features_vote` | `member` | Yes | Upvote an existing feature request (idempotent per member) and attach your project's `use_case_note`. |

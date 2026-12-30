@@ -207,5 +207,39 @@ try {
 }
 assertTrue($memberEscalationBlocked, 'Member token passing trust_level=verified must be rejected');
 
-echo "PASS: agent_hub_test.php (9/9 assertions passed)\n";
+// 10. Incremental sync (updated_since, sort_by, compact, sync_cursor) on KB and feature search
+$compactKb = $hub->searchStandards([
+    'compact' => true,
+    'sort_by' => 'updated_at',
+    'updated_since' => '2020-01-01T00:00:00Z',
+]);
+assertTrue($compactKb['compact'] === true, 'KB search returns compact flag');
+assertTrue($compactKb['sort_by'] === 'updated_at', 'KB search returns sort_by');
+assertTrue($compactKb['count'] >= 1, 'Past updated_since matches existing standards');
+assertTrue(is_string($compactKb['sync_cursor']) && $compactKb['sync_cursor'] !== '', 'KB search returns sync_cursor');
+assertTrue(!array_key_exists('summary', $compactKb['standards'][0]), 'Compact KB row omits summary');
+
+$futureKb = $hub->searchStandards(['updated_since' => '2099-01-01T00:00:00Z', 'compact' => true]);
+assertTrue($futureKb['count'] === 0, 'Future updated_since returns zero standards');
+assertTrue($futureKb['sync_cursor'] === null, 'Empty delta search returns null sync_cursor');
+
+$compactFeat = $hub->searchFeatureRequests([
+    'compact' => true,
+    'sort_by' => 'updated_at',
+    'updated_since' => '2020-01-01T00:00:00Z',
+]);
+assertTrue($compactFeat['compact'] === true, 'Feature search returns compact flag');
+assertTrue($compactFeat['count'] >= 1, 'Past updated_since matches existing feature requests');
+assertTrue(!array_key_exists('problem_statement', $compactFeat['feature_requests'][0]), 'Compact feature row omits problem_statement');
+
+$badSinceRejected = false;
+try {
+    $hub->searchStandards(['updated_since' => 'not-a-date']);
+} catch (\InvalidArgumentException $e) {
+    $badSinceRejected = str_contains($e->getMessage(), 'Invalid updated_since');
+}
+assertTrue($badSinceRejected, 'Invalid updated_since timestamp must be rejected');
+
+echo "PASS: agent_hub_test.php (10/10 assertions passed)\n";
+
 

@@ -94,6 +94,8 @@ final class McpProtocol
         'mariadbAlias' => 'mariadb_alias',
         'tablePrefix' => 'table_prefix',
         'migrateFromSqlite' => 'migrate_from_sqlite',
+        'updatedSince' => 'updated_since',
+        'sortBy' => 'sort_by',
     ];
 
     /**

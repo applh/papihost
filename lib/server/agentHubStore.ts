@@ -516,20 +516,77 @@ export function configureHubStorage(
   };
 }
 
+function parseUpdatedSinceMs(raw?: string): { iso: string; ms: number } | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length > 64) {
+    throw new Error('Invalid updated_since timestamp.');
+  }
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) {
+    throw new Error('Invalid updated_since timestamp; expected ISO-8601 UTC string.');
+  }
+  return { iso: new Date(ms).toISOString(), ms };
+}
+
+export interface CompactHubStandardRow {
+  id: string;
+  slug: string;
+  title: string;
+  category: HubStandardCategory;
+  severity: HubStandardSeverity;
+  trust_level: HubTrustLevel;
+  version: number;
+  author_project: string;
+  helpful_count: number;
+  adopted_count: number;
+  updated_at: string;
+}
+
+export interface HubStandardSearchFilters {
+  query?: string;
+  category?: string;
+  tag?: string;
+  severity?: string;
+  trust_level?: string;
+  include_community?: boolean;
+  onboarding_only?: boolean;
+  updated_since?: string;
+  sort_by?: string;
+  compact?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface HubStandardSearchResult<T = HubStandardRecord> {
+  driver: HubStorageConfig['driver'];
+  total: number;
+  count: number;
+  limit: number;
+  offset: number;
+  compact: boolean;
+  sort_by: string;
+  updated_since: string | null;
+  sync_cursor: string | null;
+  standards: T[];
+}
+
 export function searchHubStandards(
-  filters: {
-    query?: string;
-    category?: string;
-    tag?: string;
-    severity?: string;
-    trust_level?: string;
-    include_community?: boolean;
-    onboarding_only?: boolean;
-    limit?: number;
-    offset?: number;
-  } = {},
+  filters: HubStandardSearchFilters & { compact: true },
+  actorCtx?: HubActorContext
+): HubStandardSearchResult<CompactHubStandardRow>;
+export function searchHubStandards(
+  filters?: HubStandardSearchFilters & { compact?: false },
+  actorCtx?: HubActorContext
+): HubStandardSearchResult<HubStandardRecord>;
+export function searchHubStandards(
+  filters?: HubStandardSearchFilters,
+  actorCtx?: HubActorContext
+): HubStandardSearchResult<HubStandardRecord | CompactHubStandardRow>;
+export function searchHubStandards(
+  filters: HubStandardSearchFilters = {},
   actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
-) {
+): HubStandardSearchResult<HubStandardRecord | CompactHubStandardRow> {
   const state = loadState();
   const q = (filters.query ?? '').trim();
   const category = (filters.category ?? '').trim().toLowerCase();
@@ -538,6 +595,12 @@ export function searchHubStandards(
   const trustLevel = (filters.trust_level ?? '').trim().toLowerCase();
   const includeCommunity = filters.include_community ?? true;
   const onboardingOnly = Boolean(filters.onboarding_only);
+  const updatedSince = parseUpdatedSinceMs(filters.updated_since);
+  const sortBy = ((filters.sort_by ?? 'relevance').trim().toLowerCase() || 'relevance');
+  if (!['relevance', 'updated_at', 'adoption'].includes(sortBy)) {
+    throw new Error('Invalid sort_by filter (expected relevance, updated_at, or adoption).');
+  }
+  const compact = Boolean(filters.compact);
   const limit = Math.max(1, Math.min(100, Math.floor(filters.limit ?? 25)));
   const offset = Math.max(0, Math.floor(filters.offset ?? 0));
 
@@ -567,17 +630,65 @@ export function searchHubStandards(
     if (category && category !== 'all' && std.category !== category) continue;
     if (severity && severity !== 'all' && std.severity !== severity) continue;
     if (tag && !std.tags.includes(tag)) continue;
+    if (updatedSince) {
+      const stdMs = Date.parse(std.updated_at);
+      if (!Number.isFinite(stdMs) || stdMs < updatedSince.ms) continue;
+    }
 
     const score = computeStandardSearchScore(std, q);
     if (score < 0) continue;
     scored.push({ std, score });
   }
 
-  scored.sort((a, b) => b.score - a.score || b.std.updated_at.localeCompare(a.std.updated_at));
-  const paged = scored.slice(offset, offset + limit).map(({ std }) => ({
-    ...std,
-    untrusted_notice: buildUntrustedNotice(std.trust_level),
-  }));
+  if (sortBy === 'updated_at') {
+    scored.sort(
+      (a, b) =>
+        (Date.parse(b.std.updated_at) || 0) - (Date.parse(a.std.updated_at) || 0) ||
+        a.std.id.localeCompare(b.std.id)
+    );
+  } else if (sortBy === 'adoption') {
+    scored.sort(
+      (a, b) =>
+        b.std.adopted_count * 2 +
+        b.std.helpful_count -
+        (a.std.adopted_count * 2 + a.std.helpful_count) ||
+        b.std.updated_at.localeCompare(a.std.updated_at)
+    );
+  } else {
+    scored.sort((a, b) => b.score - a.score || b.std.updated_at.localeCompare(a.std.updated_at));
+  }
+
+  const sliced = scored.slice(offset, offset + limit);
+  let syncCursor: string | null = null;
+  let syncCursorMs = -Infinity;
+  for (const { std } of sliced) {
+    const ms = Date.parse(std.updated_at);
+    if (Number.isFinite(ms) && ms > syncCursorMs) {
+      syncCursorMs = ms;
+      syncCursor = std.updated_at;
+    }
+  }
+
+  const paged = sliced.map(({ std }) =>
+    compact
+      ? {
+          id: std.id,
+          slug: std.slug,
+          title: std.title,
+          category: std.category,
+          severity: std.severity,
+          trust_level: std.trust_level,
+          version: std.version,
+          author_project: std.author_project,
+          helpful_count: std.helpful_count,
+          adopted_count: std.adopted_count,
+          updated_at: std.updated_at,
+        }
+      : {
+          ...std,
+          untrusted_notice: buildUntrustedNotice(std.trust_level),
+        }
+  );
 
   return {
     driver: state.storage.driver,
@@ -585,6 +696,10 @@ export function searchHubStandards(
     count: paged.length,
     limit,
     offset,
+    compact,
+    sort_by: sortBy,
+    updated_since: updatedSince?.iso ?? null,
+    sync_cursor: syncCursor,
     standards: paged,
   };
 }
@@ -1023,21 +1138,67 @@ export function getHubOnboardingBundle(
   };
 }
 
+export interface CompactHubFeatureRow {
+  id: string;
+  slug: string;
+  title: string;
+  status: HubFeatureStatus;
+  priority: HubFeaturePriority;
+  target_area: HubFeatureArea;
+  use_case_project: string;
+  votes_count: number;
+  comments_count: number;
+  updated_at: string;
+}
+
+export interface HubFeatureSearchFilters {
+  query?: string;
+  status?: string;
+  target_area?: string;
+  priority?: string;
+  updated_since?: string;
+  sort_by?: string;
+  compact?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface HubFeatureSearchResult<T = HubFeatureRequestRecord> {
+  driver: HubStorageConfig['driver'];
+  total: number;
+  count: number;
+  limit: number;
+  offset: number;
+  compact: boolean;
+  sort_by: string;
+  updated_since: string | null;
+  sync_cursor: string | null;
+  feature_requests: T[];
+}
+
 export function searchHubFeatures(
-  filters: {
-    query?: string;
-    status?: string;
-    target_area?: string;
-    priority?: string;
-    limit?: number;
-    offset?: number;
-  } = {}
-) {
+  filters: HubFeatureSearchFilters & { compact: true }
+): HubFeatureSearchResult<CompactHubFeatureRow>;
+export function searchHubFeatures(
+  filters?: HubFeatureSearchFilters & { compact?: false }
+): HubFeatureSearchResult<HubFeatureRequestRecord>;
+export function searchHubFeatures(
+  filters?: HubFeatureSearchFilters
+): HubFeatureSearchResult<HubFeatureRequestRecord | CompactHubFeatureRow>;
+export function searchHubFeatures(
+  filters: HubFeatureSearchFilters = {}
+): HubFeatureSearchResult<HubFeatureRequestRecord | CompactHubFeatureRow> {
   const state = loadState();
   const q = (filters.query ?? '').trim().toLowerCase();
   const status = (filters.status ?? '').trim().toLowerCase();
   const area = (filters.target_area ?? '').trim().toLowerCase();
   const priority = (filters.priority ?? '').trim().toLowerCase();
+  const updatedSince = parseUpdatedSinceMs(filters.updated_since);
+  const sortBy = ((filters.sort_by ?? 'status').trim().toLowerCase() || 'status');
+  if (!['status', 'updated_at', 'votes'].includes(sortBy)) {
+    throw new Error('Invalid sort_by filter (expected status, updated_at, or votes).');
+  }
+  const compact = Boolean(filters.compact);
   const limit = Math.max(1, Math.min(100, Math.floor(filters.limit ?? 25)));
   const offset = Math.max(0, Math.floor(filters.offset ?? 0));
   const openSet = new Set<HubFeatureStatus>(['submitted', 'triaged', 'planned', 'in_progress']);
@@ -1052,6 +1213,10 @@ export function searchHubFeatures(
     }
     if (area && area !== 'all' && f.target_area !== area) return false;
     if (priority && priority !== 'all' && f.priority !== priority) return false;
+    if (updatedSince) {
+      const fMs = Date.parse(f.updated_at);
+      if (!Number.isFinite(fMs) || fMs < updatedSince.ms) return false;
+    }
     if (q) {
       const hay = `${f.title} ${f.slug} ${f.problem_statement} ${f.proposed_solution} ${f.use_case_project}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -1069,17 +1234,57 @@ export function searchHubFeatures(
     duplicate: 6,
   };
 
-  filtered.sort(
-    (a, b) =>
-      statusOrder[a.status] - statusOrder[b.status] ||
-      b.votes_count - a.votes_count ||
-      b.updated_at.localeCompare(a.updated_at)
-  );
+  if (sortBy === 'updated_at') {
+    filtered.sort(
+      (a, b) =>
+        (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0) ||
+        a.id.localeCompare(b.id)
+    );
+  } else if (sortBy === 'votes') {
+    filtered.sort(
+      (a, b) => b.votes_count - a.votes_count || b.updated_at.localeCompare(a.updated_at)
+    );
+  } else {
+    filtered.sort(
+      (a, b) =>
+        statusOrder[a.status] - statusOrder[b.status] ||
+        b.votes_count - a.votes_count ||
+        b.updated_at.localeCompare(a.updated_at)
+    );
+  }
 
-  const items = filtered.slice(offset, offset + limit).map((f) => ({
-    ...f,
-    comments_count: state.featureComments.filter((c) => c.feature_id === f.id).length,
-  }));
+  const sliced = filtered.slice(offset, offset + limit);
+  let syncCursor: string | null = null;
+  let syncCursorMs = -Infinity;
+  for (const f of sliced) {
+    const ms = Date.parse(f.updated_at);
+    if (Number.isFinite(ms) && ms > syncCursorMs) {
+      syncCursorMs = ms;
+      syncCursor = f.updated_at;
+    }
+  }
+
+  const items = sliced.map((f) => {
+    const commentsCount = state.featureComments.filter((c) => c.feature_id === f.id).length;
+    if (compact) {
+      return {
+        id: f.id,
+        slug: f.slug,
+        title: f.title,
+        status: f.status,
+        priority: f.priority,
+        target_area: f.target_area,
+        use_case_project: f.use_case_project,
+        votes_count: f.votes_count,
+        comments_count: commentsCount,
+        updated_at: f.updated_at,
+      };
+    }
+    return {
+      ...f,
+      comments_count: commentsCount,
+    };
+  });
 
   return {
     driver: state.storage.driver,
@@ -1087,6 +1292,10 @@ export function searchHubFeatures(
     count: items.length,
     limit,
     offset,
+    compact,
+    sort_by: sortBy,
+    updated_since: updatedSince?.iso ?? null,
+    sync_cursor: syncCursor,
     feature_requests: items,
   };
 }

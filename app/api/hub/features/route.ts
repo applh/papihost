@@ -80,26 +80,45 @@ export const GET = withAdminRoute(async (req) => {
   const status = req.nextUrl.searchParams.get('status')?.trim() || 'all';
   const targetArea = req.nextUrl.searchParams.get('target_area')?.trim() || 'all';
   const priority = req.nextUrl.searchParams.get('priority')?.trim() || 'all';
+  const updatedSince = req.nextUrl.searchParams.get('updated_since')?.trim() || undefined;
+  const sortBy = req.nextUrl.searchParams.get('sort_by')?.trim() || undefined;
+  const compact = req.nextUrl.searchParams.get('compact') === 'true' || req.nextUrl.searchParams.get('compact') === '1';
 
   if (hostId) {
     const res = await callPhpAgent(
       hostId,
       'hub.features.search',
-      { query, status, target_area: targetArea, priority, limit: 100 },
+      {
+        query,
+        status,
+        target_area: targetArea,
+        priority,
+        updated_since: updatedSince,
+        sort_by: sortBy,
+        compact,
+        limit: 100,
+      },
       'console-admin'
     );
     if (!res.ok) return jsonError(res.error || 'Failed to search feature requests.', res.httpStatus || 502);
     return NextResponse.json({ ok: true, ...(res.data as Record<string, unknown>) });
   }
 
-  const data = searchHubFeatures({
-    query,
-    status,
-    target_area: targetArea,
-    priority,
-    limit: 100,
-  });
-  return NextResponse.json({ ok: true, ...data });
+  try {
+    const data = searchHubFeatures({
+      query,
+      status,
+      target_area: targetArea,
+      priority,
+      updated_since: updatedSince,
+      sort_by: sortBy,
+      compact,
+      limit: 100,
+    });
+    return NextResponse.json({ ok: true, ...data });
+  } catch (err) {
+    return jsonError(err instanceof Error ? err.message : 'Invalid feature search filter.', 400);
+  }
 });
 
 export const POST = withAdminRoute(async (req) => {

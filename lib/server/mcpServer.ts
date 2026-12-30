@@ -2449,6 +2449,19 @@ export const MCP_TOOLS = [
         trust_level: { type: 'string', enum: ['verified', 'community', 'deprecated', 'archived', 'all'] },
         include_community: { type: 'boolean', description: 'Include unverified community standards alongside admin-verified ones (default true).' },
         onboarding_only: { type: 'boolean', description: 'Return only admin-verified MUST/SHOULD standards for newly joining agents.' },
+        updated_since: {
+          type: 'string',
+          description: 'ISO-8601 UTC timestamp for incremental delta sync (returns standards with updated_at >= updated_since).',
+        },
+        sort_by: {
+          type: 'string',
+          enum: ['relevance', 'updated_at', 'adoption'],
+          description: 'Result ordering (default relevance; use updated_at for incremental delta syncs).',
+        },
+        compact: {
+          type: 'boolean',
+          description: 'Return compact index rows (id, slug, title, category, severity, trust_level, version, counts, updated_at).',
+        },
         limit: { type: 'integer', minimum: 1, maximum: 100 },
         offset: { type: 'integer', minimum: 0 },
       },
@@ -2570,6 +2583,19 @@ export const MCP_TOOLS = [
           enum: ['mcp_tools', 'plugins', 'database', 'vfs', 'domains', 'security', 'performance', 'other'],
         },
         priority: { type: 'string', enum: ['low', 'medium', 'high', 'blocker'] },
+        updated_since: {
+          type: 'string',
+          description: 'ISO-8601 UTC timestamp for incremental delta sync (returns requests with updated_at >= updated_since).',
+        },
+        sort_by: {
+          type: 'string',
+          enum: ['status', 'updated_at', 'votes'],
+          description: 'Result ordering (default status; use updated_at for incremental delta syncs).',
+        },
+        compact: {
+          type: 'boolean',
+          description: 'Return compact index rows (id, slug, title, status, priority, target_area, counts, updated_at).',
+        },
         limit: { type: 'integer', minimum: 1, maximum: 100 },
         offset: { type: 'integer', minimum: 0 },
       },
@@ -3123,6 +3149,9 @@ async function executeTool(
               include_community:
                 typeof args.include_community === 'boolean' ? args.include_community : undefined,
               onboarding_only: Boolean(args.onboarding_only),
+              updated_since: typeof args.updated_since === 'string' ? args.updated_since : undefined,
+              sort_by: typeof args.sort_by === 'string' ? args.sort_by : undefined,
+              compact: Boolean(args.compact),
               limit: typeof args.limit === 'number' ? args.limit : undefined,
               offset: typeof args.offset === 'number' ? args.offset : undefined,
             },
@@ -3216,6 +3245,9 @@ async function executeTool(
             status: typeof args.status === 'string' ? args.status : undefined,
             target_area: typeof args.target_area === 'string' ? args.target_area : undefined,
             priority: typeof args.priority === 'string' ? args.priority : undefined,
+            updated_since: typeof args.updated_since === 'string' ? args.updated_since : undefined,
+            sort_by: typeof args.sort_by === 'string' ? args.sort_by : undefined,
+            compact: Boolean(args.compact),
             limit: typeof args.limit === 'number' ? args.limit : undefined,
             offset: typeof args.offset === 'number' ? args.offset : undefined,
           });

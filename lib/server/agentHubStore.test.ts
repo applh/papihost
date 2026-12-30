@@ -272,3 +272,45 @@ test('AgentHubStore allows admin explicit trust_level=community drafts and block
   });
 });
 
+test('AgentHubStore supports updated_since, sort_by, compact mode, and sync_cursor on KB and feature searches', () => {
+  withTempDataDir(() => {
+    const compactKb = searchHubStandards({ compact: true, sort_by: 'updated_at', limit: 10 });
+    assert.equal(compactKb.compact, true);
+    assert.equal(compactKb.sort_by, 'updated_at');
+    assert.ok(compactKb.count >= 1);
+    assert.ok(typeof compactKb.sync_cursor === 'string' && compactKb.sync_cursor.length > 0);
+    assert.equal('content_markdown' in compactKb.standards[0], false);
+    assert.equal('summary' in compactKb.standards[0], false);
+    assert.ok('slug' in compactKb.standards[0] && 'updated_at' in compactKb.standards[0]);
+
+    const futureKb = searchHubStandards({ updated_since: '2099-01-01T00:00:00Z', compact: true });
+    assert.equal(futureKb.count, 0);
+    assert.equal(futureKb.sync_cursor, null);
+
+    const pastKb = searchHubStandards({ updated_since: '2020-01-01T00:00:00Z', compact: true });
+    assert.equal(pastKb.count, compactKb.count);
+
+    const compactFeat = searchHubFeatures({ compact: true, sort_by: 'updated_at', limit: 10 });
+    assert.equal(compactFeat.compact, true);
+    assert.equal(compactFeat.sort_by, 'updated_at');
+    assert.ok(compactFeat.count >= 1);
+    assert.ok(typeof compactFeat.sync_cursor === 'string' && compactFeat.sync_cursor.length > 0);
+    assert.equal('problem_statement' in compactFeat.feature_requests[0], false);
+    assert.ok('slug' in compactFeat.feature_requests[0] && 'votes_count' in compactFeat.feature_requests[0]);
+
+    const futureFeat = searchHubFeatures({ updated_since: '2099-01-01T00:00:00Z' });
+    assert.equal(futureFeat.count, 0);
+    assert.equal(futureFeat.sync_cursor, null);
+
+    assert.throws(
+      () => searchHubStandards({ updated_since: 'not-a-timestamp' }),
+      /Invalid updated_since timestamp/
+    );
+    assert.throws(
+      () => searchHubFeatures({ sort_by: 'invalid_sort' }),
+      /Invalid sort_by filter/
+    );
+  });
+});
+
+

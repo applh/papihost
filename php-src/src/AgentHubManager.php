@@ -289,6 +289,15 @@ final class AgentHubManager
             ? (bool) $filters['include_community']
             : true;
         $onboardingOnly = (bool) ($filters['onboarding_only'] ?? false);
+        $updatedSince = $this->normalizeUpdatedSince($filters['updated_since'] ?? null);
+        $sortBy = strtolower(trim((string) ($filters['sort_by'] ?? 'relevance')));
+        if ($sortBy === '') {
+            $sortBy = 'relevance';
+        }
+        if (!in_array($sortBy, ['relevance', 'updated_at', 'adoption'], true)) {
+            throw new \InvalidArgumentException('Invalid sort_by filter (expected relevance, updated_at, or adoption).');
+        }
+        $compact = (bool) ($filters['compact'] ?? false);
         $limit = max(1, min(100, (int) ($filters['limit'] ?? 25)));
         $offset = max(0, (int) ($filters['offset'] ?? 0));
 
@@ -345,6 +354,11 @@ final class AgentHubManager
             $params[] = '%"' . str_replace(['%', '_'], ['\\%', '\\_'], $tag) . '"%';
         }
 
+        if ($updatedSince !== null) {
+            $clauses[] = 'updated_at >= ?';
+            $params[] = $updatedSince;
+        }
+
         if ($query !== '') {
             $like = '%' . strtolower($query) . '%';
             $clauses[] = '(LOWER(title) LIKE ? OR LOWER(slug) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(tags_json) LIKE ? OR LOWER(content_markdown) LIKE ?)';
@@ -352,9 +366,15 @@ final class AgentHubManager
         }
 
         $whereSql = count($clauses) > 0 ? 'WHERE ' . implode(' AND ', $clauses) : '';
-        $orderSql = "ORDER BY CASE trust_level WHEN 'verified' THEN 0 WHEN 'community' THEN 1 WHEN 'deprecated' THEN 2 ELSE 3 END ASC, "
-            . "CASE severity WHEN 'must' THEN 0 WHEN 'should' THEN 1 ELSE 2 END ASC, "
-            . "(adopted_count * 2 + helpful_count) DESC, updated_at DESC";
+        if ($sortBy === 'updated_at') {
+            $orderSql = 'ORDER BY updated_at DESC, id ASC';
+        } elseif ($sortBy === 'adoption') {
+            $orderSql = 'ORDER BY (adopted_count * 2 + helpful_count) DESC, updated_at DESC';
+        } else {
+            $orderSql = "ORDER BY CASE trust_level WHEN 'verified' THEN 0 WHEN 'community' THEN 1 WHEN 'deprecated' THEN 2 ELSE 3 END ASC, "
+                . "CASE severity WHEN 'must' THEN 0 WHEN 'should' THEN 1 ELSE 2 END ASC, "
+                . "(adopted_count * 2 + helpful_count) DESC, updated_at DESC";
+        }
 
         $countStmt = $pdo->prepare("SELECT COUNT(*) FROM {$tStandards} {$whereSql}");
         $countStmt->execute($params);
@@ -374,8 +394,29 @@ final class AgentHubManager
         $stmt->execute();
 
         $items = [];
+        $syncCursor = null;
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $items[] = $this->formatStandardRow($row, false);
+            $rowUpdatedAt = (string) ($row['updated_at'] ?? '');
+            if ($rowUpdatedAt !== '' && ($syncCursor === null || strcmp($rowUpdatedAt, $syncCursor) > 0)) {
+                $syncCursor = $rowUpdatedAt;
+            }
+            if ($compact) {
+                $items[] = [
+                    'id' => (string) $row['id'],
+                    'slug' => (string) $row['slug'],
+                    'title' => (string) $row['title'],
+                    'category' => (string) $row['category'],
+                    'severity' => (string) $row['severity'],
+                    'trust_level' => (string) ($row['trust_level'] ?? 'community'),
+                    'version' => (int) ($row['version'] ?? 1),
+                    'author_project' => (string) ($row['author_project'] ?? ''),
+                    'helpful_count' => (int) ($row['helpful_count'] ?? 0),
+                    'adopted_count' => (int) ($row['adopted_count'] ?? 0),
+                    'updated_at' => $rowUpdatedAt,
+                ];
+            } else {
+                $items[] = $this->formatStandardRow($row, false);
+            }
         }
 
         return [
@@ -384,6 +425,10 @@ final class AgentHubManager
             'count' => count($items),
             'limit' => $limit,
             'offset' => $offset,
+            'compact' => $compact,
+            'sort_by' => $sortBy,
+            'updated_since' => $updatedSince,
+            'sync_cursor' => $syncCursor,
             'standards' => $items,
         ];
     }
@@ -928,6 +973,15 @@ final class AgentHubManager
         $status = strtolower(trim((string) ($filters['status'] ?? '')));
         $area = strtolower(trim((string) ($filters['target_area'] ?? '')));
         $priority = strtolower(trim((string) ($filters['priority'] ?? '')));
+        $updatedSince = $this->normalizeUpdatedSince($filters['updated_since'] ?? null);
+        $sortBy = strtolower(trim((string) ($filters['sort_by'] ?? 'status')));
+        if ($sortBy === '') {
+            $sortBy = 'status';
+        }
+        if (!in_array($sortBy, ['status', 'updated_at', 'votes'], true)) {
+            throw new \InvalidArgumentException('Invalid sort_by filter (expected status, updated_at, or votes).');
+        }
+        $compact = (bool) ($filters['compact'] ?? false);
         $limit = max(1, min(100, (int) ($filters['limit'] ?? 25)));
         $offset = max(0, (int) ($filters['offset'] ?? 0));
 
@@ -961,6 +1015,11 @@ final class AgentHubManager
             $params[] = $priority;
         }
 
+        if ($updatedSince !== null) {
+            $clauses[] = 'f.updated_at >= ?';
+            $params[] = $updatedSince;
+        }
+
         if ($query !== '') {
             $like = '%' . strtolower($query) . '%';
             $clauses[] = '(LOWER(f.title) LIKE ? OR LOWER(f.slug) LIKE ? OR LOWER(f.problem_statement) LIKE ? OR LOWER(f.proposed_solution) LIKE ?)';
@@ -972,10 +1031,17 @@ final class AgentHubManager
         $countStmt->execute($params);
         $total = (int) $countStmt->fetchColumn();
 
+        if ($sortBy === 'updated_at') {
+            $orderSql = 'ORDER BY f.updated_at DESC, f.id ASC';
+        } elseif ($sortBy === 'votes') {
+            $orderSql = 'ORDER BY f.votes_count DESC, f.updated_at DESC';
+        } else {
+            $orderSql = "ORDER BY CASE f.status WHEN 'in_progress' THEN 0 WHEN 'planned' THEN 1 WHEN 'triaged' THEN 2 WHEN 'submitted' THEN 3 WHEN 'shipped' THEN 4 ELSE 5 END ASC, "
+                . "f.votes_count DESC, f.updated_at DESC";
+        }
+
         $sql = "SELECT f.*, (SELECT COUNT(*) FROM {$tCom} c WHERE c.feature_id = f.id) AS comments_count "
-            . "FROM {$tFeat} f {$whereSql} "
-            . "ORDER BY CASE f.status WHEN 'in_progress' THEN 0 WHEN 'planned' THEN 1 WHEN 'triaged' THEN 2 WHEN 'submitted' THEN 3 WHEN 'shipped' THEN 4 ELSE 5 END ASC, "
-            . "f.votes_count DESC, f.updated_at DESC LIMIT ? OFFSET ?";
+            . "FROM {$tFeat} f {$whereSql} {$orderSql} LIMIT ? OFFSET ?";
         $stmt = $pdo->prepare($sql);
         $idx = 1;
         foreach ($params as $p) {
@@ -986,8 +1052,28 @@ final class AgentHubManager
         $stmt->execute();
 
         $items = [];
+        $syncCursor = null;
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $items[] = $this->formatFeatureRow($row);
+            $rowUpdatedAt = (string) ($row['updated_at'] ?? '');
+            if ($rowUpdatedAt !== '' && ($syncCursor === null || strcmp($rowUpdatedAt, $syncCursor) > 0)) {
+                $syncCursor = $rowUpdatedAt;
+            }
+            if ($compact) {
+                $items[] = [
+                    'id' => (string) $row['id'],
+                    'slug' => (string) $row['slug'],
+                    'title' => (string) $row['title'],
+                    'status' => (string) ($row['status'] ?? 'submitted'),
+                    'priority' => (string) ($row['priority'] ?? 'medium'),
+                    'target_area' => (string) ($row['target_area'] ?? 'mcp_tools'),
+                    'use_case_project' => (string) ($row['use_case_project'] ?? ''),
+                    'votes_count' => (int) ($row['votes_count'] ?? 0),
+                    'comments_count' => (int) ($row['comments_count'] ?? 0),
+                    'updated_at' => $rowUpdatedAt,
+                ];
+            } else {
+                $items[] = $this->formatFeatureRow($row);
+            }
         }
 
         return [
@@ -996,8 +1082,29 @@ final class AgentHubManager
             'count' => count($items),
             'limit' => $limit,
             'offset' => $offset,
+            'compact' => $compact,
+            'sort_by' => $sortBy,
+            'updated_since' => $updatedSince,
+            'sync_cursor' => $syncCursor,
             'feature_requests' => $items,
         ];
+    }
+
+    private function normalizeUpdatedSince(mixed $raw): ?string
+    {
+        if (!is_string($raw) || trim($raw) === '') {
+            return null;
+        }
+        $trimmed = trim($raw);
+        if (strlen($trimmed) > 64) {
+            throw new \InvalidArgumentException('Invalid updated_since timestamp.');
+        }
+        try {
+            $dt = new \DateTimeImmutable($trimmed);
+        } catch (\Throwable $e) {
+            throw new \InvalidArgumentException('Invalid updated_since timestamp; expected ISO-8601 UTC string.');
+        }
+        return $dt->setTimezone(new \DateTimeZone('UTC'))->format('c');
     }
 
     /**
