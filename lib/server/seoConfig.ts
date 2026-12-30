@@ -69,9 +69,9 @@ export function extractSeoFlagFromPhpConfig(phpContent: string): boolean | null 
 }
 
 export function readSeoRuntimeOverride(overridePath = OVERRIDE_FILE): boolean | null {
-  if (!fs.existsSync(overridePath)) return null;
+  if (!fs.existsSync(/*turbopackIgnore: true*/ overridePath)) return null;
   try {
-    const raw = fs.readFileSync(overridePath, 'utf8');
+    const raw = fs.readFileSync(/*turbopackIgnore: true*/ overridePath, 'utf8');
     const parsed = JSON.parse(raw) as { enabled?: unknown };
     return typeof parsed.enabled === 'boolean' ? parsed.enabled : null;
   } catch {
@@ -81,8 +81,8 @@ export function readSeoRuntimeOverride(overridePath = OVERRIDE_FILE): boolean | 
 
 export function writeSeoRuntimeOverride(enabled: boolean | null, overridePath = OVERRIDE_FILE): void {
   if (enabled === null) {
-    if (fs.existsSync(overridePath)) {
-      fs.unlinkSync(overridePath);
+    if (fs.existsSync(/*turbopackIgnore: true*/ overridePath)) {
+      fs.unlinkSync(/*turbopackIgnore: true*/ overridePath);
     }
     return;
   }

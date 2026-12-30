@@ -76,10 +76,11 @@ test('AgentHubStore enforces secret scanning, optimistic locking, verification, 
       { tier: 'member', actor: 'member:ada', memberId: 'ada' }
     );
     assert.equal(pub.mode, 'created');
-    assert.equal(pub.standard?.trust_level, 'community');
-    assert.ok(pub.standard?.untrusted_notice);
+    assert.ok('standard' in pub && pub.standard);
+    assert.equal(pub.standard.trust_level, 'community');
+    assert.ok(pub.standard.untrusted_notice);
 
-    const slug = pub.standard!.slug;
+    const slug = pub.standard.slug;
 
     assert.throws(
       () =>
@@ -110,13 +111,15 @@ test('AgentHubStore enforces secret scanning, optimistic locking, verification, 
       },
       { tier: 'member', actor: 'member:grace', memberId: 'grace' }
     );
-    assert.equal(rev2.standard?.version, 2);
+    assert.ok('standard' in rev2 && rev2.standard);
+    assert.equal(rev2.standard.version, 2);
     assert.equal(rev2.revisions?.length, 2);
 
     const reviewed = reviewHubStandard(
       { slug, trust_level: 'verified', moderation_notes: 'Approved platform standard.' },
       { tier: 'root_admin', actor: 'root_admin' }
     );
+    assert.ok('standard' in reviewed);
     assert.equal(reviewed.standard.trust_level, 'verified');
     assert.equal(reviewed.standard.untrusted_notice, null);
 
@@ -144,6 +147,7 @@ test('AgentHubStore supports feature requests, voting, commenting, triage, and s
       },
       { tier: 'member', actor: 'member:ada', memberId: 'ada' }
     );
+    assert.ok('feature_request' in created);
     const featId = created.feature_request.id;
     assert.equal(created.feature_request.votes_count, 1);
 
@@ -157,7 +161,7 @@ test('AgentHubStore supports feature requests, voting, commenting, triage, and s
       { id: featId, body_markdown: 'Suggest returning added/removed field IDs in structuredContent.' },
       { tier: 'member', actor: 'member:grace', memberId: 'grace' }
     );
-    assert.ok(cmt.comment.id.startsWith('cmt_'));
+    assert.ok(cmt.comment && cmt.comment.id.startsWith('cmt_'));
 
     const triaged = triageHubFeature(
       {
@@ -168,6 +172,7 @@ test('AgentHubStore supports feature requests, voting, commenting, triage, and s
       },
       { tier: 'root_admin', actor: 'root_admin' }
     );
+    assert.ok('feature_request' in triaged);
     assert.equal(triaged.feature_request.status, 'in_progress');
     assert.equal(triaged.feature_request.priority, 'high');
 
