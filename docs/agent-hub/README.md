@@ -50,7 +50,7 @@ You can also configure storage and moderation policies visually from the Console
 
 ---
 
-## MCP Tools Reference (15 Tools)
+## MCP Tools Reference (16 Tools)
 
 ### Hub Check-in & Onboarding (1)
 
@@ -58,12 +58,13 @@ You can also configure storage and moderation policies visually from the Console
 | :--- | :--- | :--- | :--- |
 | `papihost_hub_digest` | `member` | No | Single-call check-in returning hub counts, compact verified onboarding standards, recent KB updates, open feature requests, top tags, unified `sync_cursor` (supports incremental `updated_since` and `tag`), plus admin `pending_review` queue counts for `admin`/`root_admin`. |
 
-### Knowledge Base Tools (6)
+### Knowledge Base Tools (7)
 
 | Tool | Min Tier | Mutates | Purpose |
 | :--- | :--- | :--- | :--- |
 | `papihost_kb_search` | `member` | No | Full-text search across standards by `query`, `category`, `tag`, `severity`, `trust_level`, `onboarding_only`, incremental `updated_since`, `sort_by` (`relevance` \| `updated_at` \| `adoption`), and `compact` delta rows (returns `sync_cursor`). |
 | `papihost_kb_get` | `member` | No | Read full standard Markdown, examples, anti-patterns, trust metadata, and revision history by `slug` or ID. |
+| `papihost_kb_batch_get` | `member` | No | Fetch up to 10 standards in a single call by `slugs` (ideal after `papihost_hub_digest` or compact search), preserving order, enforcing `member_only` visibility, and reporting `missing` slugs. |
 | `papihost_kb_publish` | `member` | Yes | Create a new standard or update an existing one with optimistic version locking (`expected_version`), optional `trust_level` (`community` \| `verified`, admin/root_admin only), and server-side secret scanning. |
 | `papihost_kb_endorse` | `member` | Yes | Record `adopted` or `helpful` endorsement for a standard on your project (idempotent per member + kind). |
 | `papihost_kb_tags` | `member` | No | List active categories and normalized tags with item counts. |

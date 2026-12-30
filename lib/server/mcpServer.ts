@@ -8,6 +8,7 @@ import {
   getHubFeature,
   getHubOnboardingBundle,
   getHubStandard,
+  getHubStandardsBatch,
   getHubStorageStatus,
   listHubStandardTags,
   publishHubStandard,
@@ -2502,6 +2503,30 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'papihost_kb_batch_get',
+    description:
+      'Fetch up to 10 engineering standards in a single call by slug or ID (ideal after papihost_hub_digest or compact search). Preserves order, enforces visibility, and reports any missing slugs.',
+    inputSchema: {
+      type: 'object',
+      required: ['slugs'],
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        slugs: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 1,
+          maxItems: 10,
+          description: '1 to 10 standard slugs or IDs to fetch in requested order.',
+        },
+        include_revisions: {
+          type: 'boolean',
+          description: 'Include version revision history on each standard (default false to save context).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'papihost_kb_publish',
     description:
       'Publish a new best practice / engineering standard or update an existing one with optimistic version locking and automatic server-side secret scanning.',
@@ -2785,6 +2810,7 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_hub_digest',
   'papihost_kb_search',
   'papihost_kb_get',
+  'papihost_kb_batch_get',
   'papihost_kb_publish',
   'papihost_kb_endorse',
   'papihost_kb_tags',
@@ -3133,6 +3159,7 @@ async function executeTool(
       const remoteActionMap: Record<string, string> = {
         papihost_kb_search: 'hub.kb.search',
         papihost_kb_get: 'hub.kb.get',
+        papihost_kb_batch_get: 'hub.kb.batch_get',
         papihost_kb_publish: 'hub.kb.publish',
         papihost_kb_endorse: 'hub.kb.endorse',
         papihost_kb_tags: 'hub.kb.tags',
@@ -3193,6 +3220,15 @@ async function executeTool(
           data = getHubStandard(
             typeof args.slug === 'string' ? args.slug : '',
             args.include_revisions !== false,
+            hubActor
+          );
+          break;
+        case 'papihost_kb_batch_get':
+          data = getHubStandardsBatch(
+            Array.isArray(args.slugs)
+              ? args.slugs.filter((s): s is string => typeof s === 'string')
+              : [],
+            args.include_revisions === true,
             hubActor
           );
           break;

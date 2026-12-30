@@ -4,6 +4,9 @@ declare(strict_types=1);
 namespace PapiHost;
 
 use PapiHost\Core\AgentConfig;
+use PapiHost\Core\HardenedHttpClient;
+use PapiHost\Core\SqliteConnectionFactory;
+use PapiHost\Domains\ProxySecurityGuard;
 
 /**
  * Per-member SQLite-backed scheduled webhooks & signed outbound webhook delivery
@@ -44,16 +47,8 @@ final class ScheduleManager
             @mkdir($dataDir, 0750, true);
         }
         $dbPath = $dataDir . DIRECTORY_SEPARATOR . 'schedules.sqlite';
-        $pdo = new \PDO('sqlite:' . $dbPath, null, null, [
-            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-            \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
-        ]);
-        $journalMode = strtoupper(trim((string) ($this->config['cache']['sqlite_journal_mode'] ?? 'DELETE')));
-        if ($journalMode !== 'WAL' && $journalMode !== 'DELETE') {
-            $journalMode = 'DELETE';
-        }
-        $pdo->exec('PRAGMA journal_mode = ' . $journalMode . ';');
-        $pdo->exec('PRAGMA busy_timeout = 5000;');
+        $journalMode = (string) ($this->config['cache']['sqlite_journal_mode'] ?? 'DELETE');
+        $pdo = SqliteConnectionFactory::open($dbPath, $journalMode, 5000, 'NORMAL', 0640);
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS workspace_schedules (
                 id TEXT PRIMARY KEY,
@@ -91,28 +86,14 @@ final class ScheduleManager
 
     private function validateWebhookUrl(string $rawUrl): string
     {
-        $url = trim($rawUrl);
-        $parts = parse_url($url);
-        if (!is_array($parts) || !isset($parts['scheme'], $parts['host'])) {
-            throw new McpException(McpException::VALIDATION_ERROR, 'Webhook URL is malformed.');
+        try {
+            $resolved = ProxySecurityGuard::resolveAndValidateTarget($rawUrl);
+        } catch (\InvalidArgumentException $e) {
+            throw new McpException(McpException::VALIDATION_ERROR, $e->getMessage(), [], 400);
+        } catch (\RuntimeException $e) {
+            throw new McpException(McpException::FORBIDDEN, $e->getMessage(), [], 403);
         }
-        $scheme = strtolower((string) $parts['scheme']);
-        if ($scheme !== 'https' && $scheme !== 'http') {
-            throw new McpException(McpException::VALIDATION_ERROR, 'Webhook URL must use http:// or https://.');
-        }
-        $host = strtolower((string) $parts['host']);
-        if ($host === 'localhost' || str_ends_with($host, '.localhost') || str_ends_with($host, '.internal') || str_ends_with($host, '.local')) {
-            throw new McpException(McpException::FORBIDDEN, 'Loopback and internal webhook hostnames are blocked.', [], 403);
-        }
-        $ips = @gethostbynamel($host);
-        if (is_array($ips)) {
-            foreach ($ips as $ip) {
-                if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
-                    throw new McpException(McpException::FORBIDDEN, 'Webhook target resolves to a private or reserved IP address.', [], 403);
-                }
-            }
-        }
-        return $url;
+        return $resolved['normalized_url'];
     }
 
     /**
@@ -451,10 +432,29 @@ final class ScheduleManager
     private function dispatchHttp(string $url, string $method, array $headers, string $body, ?string $signingSecret): array
     {
         $started = microtime(true);
-        $headerLines = ['Content-Type: application/json', 'User-Agent: PapiHost-Webhook/1.4'];
+
+        try {
+            $resolved = ProxySecurityGuard::resolveAndValidateTarget($url);
+        } catch (\Throwable $e) {
+            return [
+                'ok' => false,
+                'http_status' => null,
+                'duration_ms' => (int) round((microtime(true) - $started) * 1000),
+                'error' => 'Webhook SSRF check blocked request: ' . $e->getMessage(),
+                'response_preview' => null,
+            ];
+        }
+
+        $blockedHeaderNames = ['host', 'content-length', 'transfer-encoding', 'connection'];
+        $headerLines = ['Content-Type: application/json', 'User-Agent: PapiHost-Webhook/1.5'];
         foreach ($headers as $k => $v) {
-            if (is_string($k) && is_scalar($v) && preg_match('/^[a-zA-Z0-9-]+$/', $k) === 1) {
-                $headerLines[] = $k . ': ' . str_replace(["\r", "\n"], '', (string) $v);
+            if (
+                is_string($k)
+                && is_scalar($v)
+                && preg_match('/^[a-zA-Z0-9-]+$/', $k) === 1
+                && !in_array(strtolower($k), $blockedHeaderNames, true)
+            ) {
+                $headerLines[] = $k . ': ' . str_replace(["\r", "\n", "\0"], '', (string) $v);
             }
         }
         if ($signingSecret !== null) {
@@ -464,42 +464,37 @@ final class ScheduleManager
             $headerLines[] = 'X-PapiHost-Signature: sha256=' . $sig;
         }
 
-        $ctx = stream_context_create([
-            'http' => [
+        try {
+            $resp = HardenedHttpClient::send([
                 'method' => $method,
-                'header' => implode("\r\n", $headerLines),
-                'content' => $method === 'GET' ? '' : $body,
-                'timeout' => 10,
-                'ignore_errors' => true,
-            ],
-        ]);
-
-        $raw = @file_get_contents($url, false, $ctx);
-        $durationMs = (int) round((microtime(true) - $started) * 1000);
-        $httpStatus = null;
-        if (isset($http_response_header) && is_array($http_response_header) && isset($http_response_header[0])) {
-            if (preg_match('/HTTP\/\S+\s+(\d{3})/', (string) $http_response_header[0], $m) === 1) {
-                $httpStatus = (int) $m[1];
-            }
-        }
-
-        if ($raw === false) {
+                'url' => $resolved['normalized_url'],
+                'host' => $resolved['host'],
+                'port' => $resolved['port'],
+                'pinned_ip' => $resolved['pinned_ip'],
+                'headers' => $headerLines,
+                'body' => $method === 'GET' ? null : $body,
+                'connect_timeout_sec' => 5,
+                'timeout_sec' => 10,
+                'max_bytes' => 65536,
+            ]);
+            $durationMs = (int) round((microtime(true) - $started) * 1000);
+            $httpStatus = $resp['status'];
+            $ok = $httpStatus >= 200 && $httpStatus < 300;
             return [
-                'ok' => false,
+                'ok' => $ok,
                 'http_status' => $httpStatus,
                 'duration_ms' => $durationMs,
-                'error' => 'Webhook HTTP delivery failed.',
+                'error' => $ok ? null : ('Webhook returned HTTP ' . $httpStatus),
+                'response_preview' => substr($resp['body'], 0, 240),
+            ];
+        } catch (\Throwable $e) {
+            return [
+                'ok' => false,
+                'http_status' => null,
+                'duration_ms' => (int) round((microtime(true) - $started) * 1000),
+                'error' => $e->getMessage(),
                 'response_preview' => null,
             ];
         }
-
-        $ok = $httpStatus !== null && $httpStatus >= 200 && $httpStatus < 300;
-        return [
-            'ok' => $ok,
-            'http_status' => $httpStatus,
-            'duration_ms' => $durationMs,
-            'error' => $ok ? null : ('Webhook returned HTTP ' . ($httpStatus ?? 0)),
-            'response_preview' => substr($raw, 0, 240),
-        ];
     }
 }

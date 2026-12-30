@@ -256,7 +256,45 @@ $futureDigest = $hub->getHubDigest(['updated_since' => '2099-01-01T00:00:00Z'], 
 assertTrue(count($futureDigest['onboarding_standards']) === 0 && count($futureDigest['recent_standards']) === 0 && count($futureDigest['open_features']) === 0, 'Future updated_since returns empty digest sections');
 assertTrue($futureDigest['sync_cursor'] === null, 'Empty digest returns null sync_cursor');
 
-echo "PASS: agent_hub_test.php (11/11 assertions passed)\n";
+// 12. Batch standard retrieval with deduplication, ordering, and visibility isolation
+$privPub = $hub->publishStandard([
+    'title' => 'Private Member Only Standard',
+    'category' => 'architecture',
+    'severity' => 'tip',
+    'visibility' => 'member_only',
+    'summary' => 'Scoped exclusively to member ada and platform admins.',
+    'content_markdown' => 'Private member-only standard body for batch visibility testing.',
+], ['tier' => 'member', 'actor' => 'member:ada', 'member_id' => 'ada']);
+$privSlug = $privPub['standard']['slug'];
+
+$batchOwn = $hub->getStandardsBatch(
+    [$slug, $privSlug, $slug, 'non-existent-slug'],
+    false,
+    ['tier' => 'member', 'actor' => 'member:ada', 'member_id' => 'ada']
+);
+assertTrue($batchOwn['requested_count'] === 3, 'Batch deduplicates slugs while preserving order');
+assertTrue($batchOwn['count'] === 2, 'Owner retrieves both public and own private standard');
+assertTrue($batchOwn['standards'][0]['slug'] === $slug && $batchOwn['standards'][1]['slug'] === $privSlug, 'Batch preserves requested slug order');
+assertTrue($batchOwn['missing'] === ['non-existent-slug'], 'Batch reports missing slugs cleanly');
+
+$batchOther = $hub->getStandardsBatch(
+    [$slug, $privSlug],
+    true,
+    ['tier' => 'member', 'actor' => 'member:grace', 'member_id' => 'grace']
+);
+assertTrue($batchOther['count'] === 1 && $batchOther['missing'] === [$privSlug], 'Other member sees member_only standard as missing');
+assertTrue(is_array($batchOther['standards'][0]['revisions'] ?? null), 'include_revisions attaches revision history');
+
+$overLimitRejected = false;
+try {
+    $hub->getStandardsBatch(['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11']);
+} catch (\InvalidArgumentException $e) {
+    $overLimitRejected = str_contains($e->getMessage(), 'cannot exceed 10');
+}
+assertTrue($overLimitRejected, 'Batch retrieval rejects more than 10 unique slugs');
+
+echo "PASS: agent_hub_test.php (12/12 assertions passed)\n";
+
 
 
 

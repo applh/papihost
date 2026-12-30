@@ -120,6 +120,11 @@ final class HardenedHttpClient
         } elseif ($method === 'POST') {
             $options[CURLOPT_POST] = true;
             $options[CURLOPT_POSTFIELDS] = (string) ($request['body'] ?? '');
+        } elseif ($method !== 'GET') {
+            $options[CURLOPT_CUSTOMREQUEST] = $method;
+            if (array_key_exists('body', $request) && $request['body'] !== null) {
+                $options[CURLOPT_POSTFIELDS] = (string) $request['body'];
+            }
         }
 
         curl_setopt_array($ch, $options);

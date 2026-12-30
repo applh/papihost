@@ -739,6 +739,54 @@ export function getHubStandard(
   };
 }
 
+export function getHubStandardsBatch(
+  slugsOrIds: string[],
+  includeRevisions = false,
+  actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
+) {
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of slugsOrIds) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(trimmed);
+  }
+
+  if (normalized.length === 0) {
+    throw new Error('slugs must be a non-empty array of 1 to 10 standard slugs or IDs.');
+  }
+  if (normalized.length > 10) {
+    throw new Error('slugs cannot exceed 10 unique standards per batch call.');
+  }
+
+  const standards: Array<HubStandardRecord & { revisions?: HubStandardRevision[] }> = [];
+  const missing: string[] = [];
+  for (const slugOrId of normalized) {
+    try {
+      const fetched = getHubStandard(slugOrId, includeRevisions, actorCtx);
+      standards.push(
+        includeRevisions
+          ? { ...fetched.standard, revisions: fetched.revisions ?? [] }
+          : fetched.standard
+      );
+    } catch {
+      missing.push(slugOrId);
+    }
+  }
+
+  return {
+    requested_count: normalized.length,
+    count: standards.length,
+    include_revisions: includeRevisions,
+    standards,
+    missing,
+  };
+}
+
 export function publishHubStandard(
   input: {
     slug?: string;

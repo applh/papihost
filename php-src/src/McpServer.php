@@ -205,6 +205,7 @@ final class McpServer
         'papihost_hub_digest',
         'papihost_kb_search',
         'papihost_kb_get',
+        'papihost_kb_batch_get',
         'papihost_kb_publish',
         'papihost_kb_endorse',
         'papihost_kb_tags',
@@ -1679,6 +1680,7 @@ final class McpServer
             'papihost_hub_digest' => ['action' => 'hub.digest', 'payload' => $args],
             'papihost_kb_search' => ['action' => 'hub.kb.search', 'payload' => $args],
             'papihost_kb_get' => ['action' => 'hub.kb.get', 'payload' => $args],
+            'papihost_kb_batch_get' => ['action' => 'hub.kb.batch_get', 'payload' => $args],
             'papihost_kb_publish' => ['action' => 'hub.kb.publish', 'payload' => $args],
             'papihost_kb_endorse' => ['action' => 'hub.kb.endorse', 'payload' => $args],
             'papihost_kb_tags' => ['action' => 'hub.kb.tags', 'payload' => []],
@@ -2589,6 +2591,10 @@ final class McpServer
                 'slug' => ['type' => 'string', 'description' => 'Standard slug or ID.'],
                 'include_revisions' => ['type' => 'boolean', 'description' => 'Include version revision history (default true).'],
             ], ['slug']),
+            $this->toolDef('papihost_kb_batch_get', 'Fetch up to 10 Best Practice / Standard entries in a single call by slug or ID (ideal after papihost_hub_digest or compact search).', [
+                'slugs' => ['type' => 'array', 'items' => ['type' => 'string'], 'minItems' => 1, 'maxItems' => 10, 'description' => '1 to 10 standard slugs or IDs to fetch in requested order.'],
+                'include_revisions' => ['type' => 'boolean', 'description' => 'Include version revision history on each standard (default false to save context).'],
+            ], ['slugs']),
             $this->toolDef('papihost_kb_publish', 'Publish a new Best Practice / Standard or submit a new version with optimistic locking (expected_version) and automatic secret scanning.', [
                 'slug' => ['type' => 'string', 'description' => 'Optional canonical slug (auto-generated from title if omitted).'],
                 'title' => ['type' => 'string', 'description' => 'Concise standard title (4-140 chars).'],

@@ -11,6 +11,7 @@ import {
   getHubDigest,
   getHubOnboardingBundle,
   getHubStandard,
+  getHubStandardsBatch,
   getHubStorageStatus,
   publishHubStandard,
   reviewHubStandard,
@@ -371,6 +372,59 @@ test('AgentHubStore getHubDigest returns compact single-call check-in with role-
     );
   });
 });
+
+test('AgentHubStore getHubStandardsBatch fetches up to 10 standards in order with visibility isolation', () => {
+  withTempDataDir(() => {
+    const priv = publishHubStandard(
+      {
+        title: 'Ada Private Member Standard',
+        category: 'architecture',
+        severity: 'tip',
+        visibility: 'member_only',
+        summary: 'Private standard only visible to member ada and admins.',
+        content_markdown: 'Internal architecture notes scoped to member ada only.',
+      },
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+    assert.ok('standard' in priv && priv.standard);
+    const privSlug = priv.standard.slug;
+
+    const seeded = searchHubStandards({ compact: true, limit: 2 }).standards;
+    assert.ok(seeded.length >= 2);
+    const [first, second] = seeded;
+
+    const ownerBatch = getHubStandardsBatch(
+      [second.slug, first.slug, second.slug, privSlug, 'does-not-exist'],
+      false,
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+    assert.equal(ownerBatch.requested_count, 4);
+    assert.equal(ownerBatch.count, 3);
+    assert.equal(ownerBatch.include_revisions, false);
+    assert.deepEqual(
+      ownerBatch.standards.map((s) => s.slug),
+      [second.slug, first.slug, privSlug]
+    );
+    assert.deepEqual(ownerBatch.missing, ['does-not-exist']);
+    assert.equal('revisions' in ownerBatch.standards[0], false);
+
+    const otherMemberBatch = getHubStandardsBatch(
+      [first.slug, privSlug],
+      true,
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+    assert.equal(otherMemberBatch.count, 1);
+    assert.deepEqual(otherMemberBatch.missing, [privSlug]);
+    assert.ok(Array.isArray(otherMemberBatch.standards[0].revisions));
+
+    assert.throws(() => getHubStandardsBatch([]), /non-empty array/);
+    assert.throws(
+      () => getHubStandardsBatch(Array.from({ length: 11 }, (_, i) => `slug-${i}`)),
+      /cannot exceed 10/
+    );
+  });
+});
+
 
 
 

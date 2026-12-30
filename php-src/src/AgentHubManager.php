@@ -582,6 +582,68 @@ final class AgentHubManager
     }
 
     /**
+     * Fetches up to 10 Best Practices / Standards in a single call while preserving
+     * requested order, enforcing member_only visibility, and reporting missing slugs.
+     *
+     * @param array<int, mixed> $slugsOrIds
+     * @param array<string, mixed> $actorCtx
+     * @return array<string, mixed>
+     */
+    public function getStandardsBatch(array $slugsOrIds, bool $includeRevisions = false, array $actorCtx = []): array
+    {
+        $this->assertEnabled();
+
+        $normalized = [];
+        $seen = [];
+        foreach ($slugsOrIds as $raw) {
+            if (!is_string($raw)) {
+                continue;
+            }
+            $trimmed = trim($raw);
+            if ($trimmed === '') {
+                continue;
+            }
+            $dedupKey = strtolower($trimmed);
+            if (isset($seen[$dedupKey])) {
+                continue;
+            }
+            $seen[$dedupKey] = true;
+            $normalized[] = $trimmed;
+        }
+
+        if ($normalized === []) {
+            throw new \InvalidArgumentException('slugs must be a non-empty array of 1 to 10 standard slugs or IDs.');
+        }
+        if (count($normalized) > 10) {
+            throw new \InvalidArgumentException('slugs cannot exceed 10 unique standards per batch call.');
+        }
+
+        $standards = [];
+        $missing = [];
+        foreach ($normalized as $slugOrId) {
+            try {
+                $fetched = $this->getStandard($slugOrId, $includeRevisions, $actorCtx);
+                $entry = $fetched['standard'];
+                if ($includeRevisions) {
+                    $entry['revisions'] = $fetched['revisions'] ?? [];
+                }
+                $standards[] = $entry;
+            } catch (\RuntimeException) {
+                // Treat missing or private-to-another-member entries identically as missing
+                $missing[] = $slugOrId;
+            }
+        }
+
+        return [
+            'requested_count' => count($normalized),
+            'count' => count($standards),
+            'include_revisions' => $includeRevisions,
+            'standards' => $standards,
+            'missing' => $missing,
+        ];
+    }
+
+    /**
      * Creates a new Best Practice / Standard or publishes a new version with optimistic locking.
      *
      * @param array<string, mixed> $input
