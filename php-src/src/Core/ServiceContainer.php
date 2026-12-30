@@ -17,6 +17,7 @@ use PapiHost\KvStoreManager;
 use PapiHost\MailService;
 use PapiHost\MariaDbManager;
 use PapiHost\MemberManager;
+use PapiHost\NotFoundMonitor;
 use PapiHost\Plugins\PluginManager;
 use PapiHost\Plugins\PluginRuntime;
 use PapiHost\ScheduleManager;
@@ -56,6 +57,7 @@ final class ServiceContainer
     private ?ScheduleManager $schedules = null;
     private ?AgentHubManager $hub = null;
     private ?HeartbeatManager $heartbeat = null;
+    private ?NotFoundMonitor $notFound = null;
 
     /**
      * @param array<string, mixed> $config
@@ -186,5 +188,10 @@ final class ServiceContainer
     public function heartbeat(): HeartbeatManager
     {
         return $this->heartbeat ??= new HeartbeatManager($this->security, $this->config);
+    }
+
+    public function notFound(): NotFoundMonitor
+    {
+        return $this->notFound ??= new NotFoundMonitor($this->security, $this->config);
     }
 }

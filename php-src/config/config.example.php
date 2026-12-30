@@ -118,7 +118,19 @@ return [
         'run_schedules' => true,
         'run_plugin_cron' => true,
         'run_cache_gc' => true,
+        'run_notfound_compact' => true, // Drain & compact notfound_spool.ndjson during heartbeat
         'max_history' => 200,     // Rolling window of recent executed runs retained in heartbeat_stats.json
+    ],
+
+    // Shared-hosting-safe 404 monitor (SEO broken-link tracking + attack probe detection).
+    // Live 404s append in <1 ms to a size-capped NDJSON spool (no raw IPs, query strings stripped);
+    // `/_heartbeat` (or `notfound.compact`) drains and aggregates into bounded `notfound_stats.json`.
+    'notfound_monitor' => [
+        'enabled' => true,
+        'spool_max_bytes' => 1048576, // 1 MB hard spool cap (64 KB .. 10 MB)
+        'max_paths' => 500,           // Bounded unique paths retained in notfound_stats.json (50..5000)
+        'retention_days' => 30,       // Prune stale 404 paths older than N days (1..365)
+        'burst_threshold' => 10,      // Flag daily-salted IP hash with >= N probe hits in 24h
     ],
 
     // Contact form routing for applh.com (reads server env vars or defaults to contact@applh.com)

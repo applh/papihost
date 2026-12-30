@@ -93,6 +93,7 @@ const READ_ONLY_TOOL_SUFFIXES = [
   '_test_proxy',
   '_check_updates',
   '_tags',
+  '_stats',
 ];
 
 const DESTRUCTIVE_TOOL_KEYWORDS = [
@@ -266,7 +267,7 @@ function inferToolCapability(toolName: string): string | null {
   if (toolName.includes('_member') || toolName.includes('_php_token')) return 'members';
   if (toolName.includes('_deploy') || toolName.includes('_upgrade') || toolName.includes('_release')) return 'deploy';
   if (toolName.includes('_backup') || toolName.includes('_rollback')) return 'backups';
-  if (toolName.includes('_cron')) return 'cron';
+  if (toolName.includes('_cron') || toolName.includes('_heartbeat') || toolName.includes('_notfound')) return 'cron';
   if (toolName.includes('_kb_') || toolName.includes('_features_') || toolName.includes('_hub_')) return 'hub';
   if (toolName.includes('_file') || toolName.includes('_mkdir') || toolName.includes('_logs')) return 'files';
   if (toolName.includes('_host') || toolName.includes('_php_src')) return 'hosts';

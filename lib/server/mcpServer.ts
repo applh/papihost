@@ -574,6 +574,45 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'papihost_notfound_stats',
+    description:
+      'Inspect compacted 404 monitor metrics separated into SEO broken links, attack probes, and browser noise (plus top broken referers and burst probe alerts) on a PHP host.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        category: {
+          type: 'string',
+          enum: ['', 'seo', 'probe', 'noise', 'unknown'],
+          description: 'Optional category filter.',
+        },
+        host: {
+          type: 'string',
+          description: 'Optional hostname filter.',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 500,
+          description: 'Maximum tracked 404 paths to return (default 100).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_notfound_compact',
+    description:
+      'Immediately drain and compact the size-capped 404 NDJSON spool into bounded notfound_stats.json on a PHP host (also runs automatically during /_heartbeat).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'papihost_list_email_logs',
     description:
       'Inspect outbound email policy (transport, hourly quota, allowed domains) and recent email delivery logs on a PHP host.',
@@ -3377,6 +3416,24 @@ async function executeTool(
       { limit: typeof args.limit === 'number' ? args.limit : 50 },
       actor
     );
+  }
+
+  if (name === 'papihost_notfound_stats') {
+    return invokeHostAction(
+      invokeAgent,
+      hostId,
+      'notfound.stats',
+      {
+        category: typeof args.category === 'string' ? args.category : '',
+        host: typeof args.host === 'string' ? args.host : '',
+        limit: typeof args.limit === 'number' ? args.limit : 100,
+      },
+      actor
+    );
+  }
+
+  if (name === 'papihost_notfound_compact') {
+    return invokeHostAction(invokeAgent, hostId, 'notfound.compact', {}, actor);
   }
 
   if (name === 'papihost_list_email_logs') {

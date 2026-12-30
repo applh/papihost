@@ -101,8 +101,8 @@ const MARIADB_WORKSPACE_TOOLS = [
   'papihost_workspace_mariadb_batch',
 ] as const;
 
-test('admin scope lists all 135 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 14 Agent Hub, heartbeat stats, and atomic batch VFS write tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
-  assert.equal(MCP_TOOLS.length, 135);
+test('admin scope lists all 137 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 14 Agent Hub, heartbeat stats, 404 monitor, and atomic batch VFS write tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
+  assert.equal(MCP_TOOLS.length, 137);
   assert.equal(MCP_PROMPTS.length, 10);
 
   const toolsRes = await handleMcpJsonRpc(
@@ -118,7 +118,7 @@ test('admin scope lists all 135 MCP tools (including 25 domain/form, 21 plugin, 
       outputSchema?: { type: string };
     }>;
   }).tools;
-  assert.equal(tools.length, 135);
+  assert.equal(tools.length, 137);
   assert.ok(tools.every((t) => Boolean(t.annotations) && t.outputSchema?.type === 'object'));
 
   const toolNames = new Set(tools.map((t) => t.name));
@@ -128,6 +128,8 @@ test('admin scope lists all 135 MCP tools (including 25 domain/form, 21 plugin, 
     'papihost_email_status',
     'papihost_schedules_tick',
     'papihost_heartbeat_stats',
+    'papihost_notfound_stats',
+    'papihost_notfound_compact',
     'papihost_stage_zip_chunk',
     'papihost_upgrade_project_zip',
     'papihost_upgrade_project_from_url',

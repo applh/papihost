@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, BookOpen, Database, FileText, Play, RefreshCw, Shield, Terminal } from 'lucide-react';
+import { Activity, BookOpen, Database, FileText, Play, RefreshCw, Shield, ShieldAlert, Terminal } from 'lucide-react';
 import { callHostProxy } from '@/lib/client/hostProxy';
 import { useHostProxy } from '@/hooks/use-host-proxy';
 import {
@@ -18,6 +18,7 @@ import MariaDbAccessTab from './mariadb/MariaDbAccessTab';
 import MariaDbCredentialsTab from './mariadb/MariaDbCredentialsTab';
 import MariaDbGuideTab from './mariadb/MariaDbGuideTab';
 import HeartbeatDashboardTab from './HeartbeatDashboardTab';
+import NotFoundMonitorTab from './NotFoundMonitorTab';
 import type { HostItem, NavSection } from './types';
 
 interface DatabaseLogsPanelProps {
@@ -28,7 +29,7 @@ interface DatabaseLogsPanelProps {
   onTabChange?: (tab: DatabaseSubTab) => void;
 }
 
-type DatabaseSubTab = 'mariadb' | 'access' | 'guide' | 'explorer' | 'logs' | 'heartbeat';
+type DatabaseSubTab = 'mariadb' | 'access' | 'guide' | 'explorer' | 'logs' | 'heartbeat' | 'notfound';
 
 const DATABASE_SUB_TABS: readonly DatabaseSubTab[] = [
   'mariadb',
@@ -37,6 +38,7 @@ const DATABASE_SUB_TABS: readonly DatabaseSubTab[] = [
   'explorer',
   'logs',
   'heartbeat',
+  'notfound',
 ];
 
 function normalizeDatabaseSubTab(tab?: string): DatabaseSubTab {
@@ -484,12 +486,13 @@ export default function DatabaseLogsPanel({
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: 'mariadb', label: `MariaDB Databases (${explorerTargets.length})`, icon: Database },
-    { id: 'access', label: `Site & Workspace Access (${mergedAccessGrants.length})`, icon: Shield },
-    { id: 'guide', label: 'Best Practices & Use Cases', icon: BookOpen },
+    { id: 'mariadb', label: `MariaDB (${explorerTargets.length})`, icon: Database },
+    { id: 'access', label: `Access Grants (${mergedAccessGrants.length})`, icon: Shield },
+    { id: 'guide', label: 'Guides', icon: BookOpen },
     { id: 'explorer', label: 'SQL Explorer', icon: Terminal },
     { id: 'logs', label: 'Server Logs', icon: FileText },
     { id: 'heartbeat', label: 'Heartbeat & Cron', icon: Activity },
+    { id: 'notfound', label: '404 Monitor', icon: ShieldAlert },
   ];
 
   return (
@@ -515,34 +518,32 @@ export default function DatabaseLogsPanel({
           </div>
         </div>
 
-        <div className="overflow-x-auto max-w-full">
-          <div
-            role="tablist"
-            aria-label="Database and logs sections"
-            className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg"
-          >
-            {tabs.map((tab) => {
-              const Icon = tab.icon;
-              const active = subTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setSubTab(tab.id)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
-                    active
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
+        <div
+          role="tablist"
+          aria-label="Database and logs sections"
+          className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit max-w-full"
+        >
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = subTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSubTab(tab.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                  active
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -925,6 +926,14 @@ export default function DatabaseLogsPanel({
 
       {subTab === 'heartbeat' && (
         <HeartbeatDashboardTab
+          token={token}
+          activeHost={activeHost}
+          onNavigate={onNavigate}
+        />
+      )}
+
+      {subTab === 'notfound' && (
+        <NotFoundMonitorTab
           token={token}
           activeHost={activeHost}
           onNavigate={onNavigate}

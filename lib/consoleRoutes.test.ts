@@ -36,6 +36,8 @@ test('friendly aliases resolve to canonical panels and sub-tabs', () => {
   assert.deepEqual(resolveConsoleAlias('logs'), { section: 'database', tab: 'logs' });
   assert.deepEqual(resolveConsoleAlias('heartbeat'), { section: 'database', tab: 'heartbeat' });
   assert.deepEqual(resolveConsoleAlias('cron'), { section: 'database', tab: 'heartbeat' });
+  assert.deepEqual(resolveConsoleAlias('404'), { section: 'database', tab: 'notfound' });
+  assert.deepEqual(resolveConsoleAlias('notfound'), { section: 'database', tab: 'notfound' });
   assert.equal(resolveConsoleAlias('nonexistent'), null);
 });
 
@@ -44,6 +46,7 @@ test('buildConsoleUrl builds clean panel URLs and omits default or irrelevant qu
   assert.equal(buildConsoleUrl('agent-hub', { tab: 'features' }), '/console/agent-hub?tab=features');
   assert.equal(buildConsoleUrl('agent-hub', { tab: 'standards' }), '/console/agent-hub');
   assert.equal(buildConsoleUrl('database', { tab: 'heartbeat' }), '/console/database?tab=heartbeat');
+  assert.equal(buildConsoleUrl('database', { tab: 'notfound' }), '/console/database?tab=notfound');
   assert.equal(
     buildConsoleUrl('workspaces', { host: 'host_applh', member: 'alice', tab: 'vfs' }),
     '/console/workspaces?host=host_applh&tab=vfs&member=alice'
@@ -54,5 +57,6 @@ test('buildConsoleUrl builds clean panel URLs and omits default or irrelevant qu
   );
   assert.equal(isValidSectionTab('agent-hub', 'features'), true);
   assert.equal(isValidSectionTab('database', 'heartbeat'), true);
+  assert.equal(isValidSectionTab('database', 'notfound'), true);
   assert.equal(isValidSectionTab('agent-hub', 'invalid'), false);
 });

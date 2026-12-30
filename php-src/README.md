@@ -20,12 +20,14 @@ php-src/
 │   ├── DatabaseManager.php    # Parameterized PDO inspector & query runner
 │   ├── Deployer.php           # Atomic bundle deploy, full-project ZIP upgrades & rollback
 │   ├── FileManager.php        # Confined file CRUD, atomic writes & search
-│   ├── FrontController.php    # Single HTTP router dispatching /, /mcp, /api/*, /_plugins/*, /robots.txt, /sitemap.xml
+│   ├── FrontController.php    # Single HTTP router dispatching /, /_heartbeat, /mcp, /api/*, /_plugins/*, /robots.txt, /sitemap.xml
+│   ├── HeartbeatManager.php   # Hardened public /_heartbeat wake-up guard, task runner & periodicity stats
 │   ├── LandingPage.php        # Public landing page renderer & contact form handler
 │   ├── MailService.php        # Outbound PHP mail() & optional SMTP relay with guardrails
 │   ├── MariaDbManager.php     # Encrypted multi-database MariaDB registry + site/workspace grants
 │   ├── McpServer.php          # Native PHP Streamable HTTP MCP server (2025-03-26 / 2025-06-18)
 │   ├── MemberManager.php      # SQLite-backed member registry & quota management
+│   ├── NotFoundMonitor.php    # Size-capped NDJSON 404 spool & heartbeat compactor (SEO vs. probes)
 │   ├── Plugins/               # ZIP plugin engine (manifest validator, token scanner, SSRF fetch, SQLite store, runtime)
 │   ├── Security.php           # HMAC-SHA256 auth, MCP Bearer auth, nonce replay guard & path confinement
 │   ├── SeoControl.php         # Dynamic robots.txt, sitemap.xml, and meta robots toggle
@@ -87,6 +89,16 @@ php /home/youruser/papihost/bin/cron.php <job_id>
 ```
 
 For remote authenticated execution over HTTPS, send a signed request to `/api/cron.run` or invoke `papihost_run_cron` over `/mcp`.
+
+## Public Heartbeat (`/_heartbeat`) & 404 Monitor
+
+Shared PHP hosts without native crontab can wake scheduled tasks safely via the dedicated public endpoint `GET /_heartbeat` (for example from the included hourly GitHub Actions workflow `.github/workflows/applh-heartbeat.yml`):
+
+- **DoS-Hardened Wake-Up (`src/HeartbeatManager.php`)**: Enforces a file-mtime cooldown stamp (`heartbeat.cooldown_sec`, default 60s) and non-blocking `flock()` before running due workspace schedules (with atomic SQLite lease claims), plugin cron hooks, cache GC, and 404 spool compaction. Always returns a constant-shape `200 {"ok":true}` (`Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`) without exposing internal counters publicly.
+- **Size-Capped 404 Monitor (`src/NotFoundMonitor.php`)**: Appends live 404 responses in <1 ms to `storage/data/notfound_spool.ndjson` (hard 1 MB cap, query strings stripped, no `Authorization`/`Cookie` capture, daily-salted truncated IP hash). Every `/_heartbeat` (or manual `papihost_notfound_compact`) drains and aggregates the spool into bounded `storage/data/notfound_stats.json`, separating **SEO broken links** (with referers and search-crawler hits) from **attack probes** (with 24h burst scanner alerts) and browser noise.
+- **Private Observability**: Inspect live timestamps, drift, and success rate via `papihost_heartbeat_stats` (or Console `/console/heartbeat`), and inspect/compact 404 metrics via `papihost_notfound_stats` / `papihost_notfound_compact` (or Console `/console/404`).
+- **PHP Test Suites**: Run `php php-src/tests/heartbeat_test.php` and `php php-src/tests/notfound_monitor_test.php` on PHP 8.1+ (`pdo_sqlite`).
+- **Full Guide**: See [`../docs/heartbeat-and-404-monitoring.md`](../docs/heartbeat-and-404-monitoring.md).
 
 ## Security Architecture
 

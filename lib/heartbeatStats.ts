@@ -6,6 +6,7 @@ export interface HeartbeatTaskResult {
   dispatched?: number;
   expired_deleted?: number;
   lru_deleted?: number;
+  events_ingested?: number;
   duration_ms?: number;
   error?: string;
 }
@@ -83,6 +84,7 @@ function parseTaskMap(raw: unknown): Record<string, HeartbeatTaskResult> {
       dispatched: toFiniteNumber(obj.dispatched) ?? undefined,
       expired_deleted: toFiniteNumber(obj.expired_deleted) ?? undefined,
       lru_deleted: toFiniteNumber(obj.lru_deleted) ?? undefined,
+      events_ingested: toFiniteNumber(obj.events_ingested) ?? undefined,
       duration_ms: toFiniteNumber(obj.duration_ms) ?? undefined,
       error: typeof obj.error === 'string' ? obj.error : undefined,
     };

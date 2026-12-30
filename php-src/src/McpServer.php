@@ -62,6 +62,7 @@ final class McpServer
         'workspace.schedule.run_now',
         'workspace.webhook.send',
         'schedules.tick',
+        'notfound.compact',
         'domains.upsert',
         'domains.delete',
         'domains.html.set',
@@ -1465,6 +1466,15 @@ final class McpServer
                 'action' => 'heartbeat.stats',
                 'payload' => ['limit' => (int) ($args['limit'] ?? 50)],
             ],
+            'papihost_notfound_stats' => [
+                'action' => 'notfound.stats',
+                'payload' => [
+                    'category' => (string) ($args['category'] ?? ''),
+                    'host' => (string) ($args['host'] ?? ''),
+                    'limit' => (int) ($args['limit'] ?? 100),
+                ],
+            ],
+            'papihost_notfound_compact' => ['action' => 'notfound.compact', 'payload' => []],
             'papihost_email_policy' => ['action' => 'email.policy', 'payload' => []],
             'papihost_list_email_logs' => [
                 'action' => 'email.logs',
@@ -1992,6 +2002,12 @@ final class McpServer
             $this->toolDef('papihost_heartbeat_stats', 'Inspect public /_heartbeat execution timestamps, success rate, cooldown state, and inter-run periodicity statistics.', [
                 'limit' => ['type' => 'integer', 'description' => 'Maximum recent heartbeat runs to return (1-200, default 50).'],
             ]),
+            $this->toolDef('papihost_notfound_stats', 'Inspect compacted 404 monitor metrics separated into SEO broken links, attack probes, and browser noise (plus top broken referers and burst probe alerts).', [
+                'category' => ['type' => 'string', 'enum' => ['', 'seo', 'probe', 'noise', 'unknown'], 'description' => 'Optional category filter.'],
+                'host' => ['type' => 'string', 'description' => 'Optional hostname filter.'],
+                'limit' => ['type' => 'integer', 'description' => 'Maximum tracked 404 paths to return (1-500, default 100).'],
+            ]),
+            $this->toolDef('papihost_notfound_compact', 'Immediately drain and compact the size-capped 404 NDJSON spool into bounded notfound_stats.json (also runs automatically during /_heartbeat).'),
             $this->toolDef('papihost_email_policy', 'Inspect outbound email transport configuration, rate limits, and allowed domains.'),
             $this->toolDef('papihost_list_email_logs', 'List recent outbound email delivery audit logs.', [
                 'limit' => ['type' => 'integer', 'description' => 'Maximum log entries to return (default 50).'],

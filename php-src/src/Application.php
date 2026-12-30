@@ -223,6 +223,14 @@ final class Application
                 (int) ($body['limit'] ?? $_GET['limit'] ?? 50)
             ),
 
+            'notfound.stats' => $services->notFound()->getStats(
+                (string) ($body['category'] ?? $_GET['category'] ?? ''),
+                (string) ($body['host'] ?? $_GET['host'] ?? ''),
+                (int) ($body['limit'] ?? $_GET['limit'] ?? 100)
+            ),
+
+            'notfound.compact' => $services->notFound()->compactSpool(),
+
             // --- Outbound Email ---
             'email.policy' => $services->mail()->getPolicy(),
 

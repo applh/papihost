@@ -45,8 +45,8 @@ const SIGNED_API_ONLY_ACTIONS = new Set([
   'plugins.mcp.call',
 ]);
 
-test('ACTION_TO_PHP_MCP_TOOL maps all 125 regular actions (including 25 domains/forms, 19 plugins, 14 MariaDB, 22 v1.4 actions, heartbeat.stats, and workspace.vfs.write_batch) and excludes signed-API-only actions', () => {
-  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 125);
+test('ACTION_TO_PHP_MCP_TOOL maps all 127 regular actions (including 25 domains/forms, 19 plugins, 14 MariaDB, 22 v1.4 actions, heartbeat.stats, notfound.stats/compact, and workspace.vfs.write_batch) and excludes signed-API-only actions', () => {
+  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 127);
   assert.equal(getPhpMcpToolName('health'), 'papihost_host_health');
   assert.equal(getPhpMcpToolName('files.list'), 'papihost_list_files');
   assert.equal(getPhpMcpToolName('workspace.vfs.write_batch'), 'papihost_workspace_vfs_write_batch');
@@ -57,6 +57,8 @@ test('ACTION_TO_PHP_MCP_TOOL maps all 125 regular actions (including 25 domains/
   assert.equal(getPhpMcpToolName('email.status'), 'papihost_email_status');
   assert.equal(getPhpMcpToolName('schedules.tick'), 'papihost_schedules_tick');
   assert.equal(getPhpMcpToolName('heartbeat.stats'), 'papihost_heartbeat_stats');
+  assert.equal(getPhpMcpToolName('notfound.stats'), 'papihost_notfound_stats');
+  assert.equal(getPhpMcpToolName('notfound.compact'), 'papihost_notfound_compact');
   assert.equal(getPhpMcpToolName('agent.upgrade'), null);
   assert.equal(getPhpMcpToolName('toString'), null);
 

@@ -544,6 +544,34 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     sampleArgs: { limit: 50 },
   },
   {
+    name: 'papihost_notfound_stats',
+    category: 'ops',
+    minTier: 'admin',
+    mutates: false,
+    summary:
+      'Inspect compacted 404 monitor metrics separated into SEO broken links, attack probes, and browser noise (plus top broken referers and 24h burst probe alerts).',
+    params: [
+      {
+        name: 'category',
+        type: '"" | "seo" | "probe" | "noise" | "unknown"',
+        description: 'Optional category filter.',
+      },
+      { name: 'host', type: 'string', description: 'Optional hostname filter.' },
+      { name: 'limit', type: 'integer', description: 'Maximum tracked 404 paths to return (1-500, default 100).' },
+    ],
+    sampleArgs: { category: 'seo', limit: 50 },
+  },
+  {
+    name: 'papihost_notfound_compact',
+    category: 'ops',
+    minTier: 'admin',
+    mutates: true,
+    summary:
+      'Immediately drain and compact the size-capped 404 NDJSON spool into bounded notfound_stats.json (also runs automatically during /_heartbeat).',
+    params: [],
+    sampleArgs: {},
+  },
+  {
     name: 'papihost_email_policy',
     category: 'ops',
     minTier: 'admin',

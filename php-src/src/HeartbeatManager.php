@@ -466,6 +466,31 @@ final class HeartbeatManager
             }
         }
 
+        // 4. 404 Monitor spool compaction (drains size-capped NDJSON spool into bounded stats JSON)
+        if (($cfg['run_notfound_compact'] ?? true) !== false) {
+            $t0 = microtime(true);
+            if (($this->config['notfound_monitor']['enabled'] ?? true) === false) {
+                $results['notfound_compact'] = ['ok' => true, 'skipped' => true, 'reason' => 'notfound_monitor_disabled'];
+            } else {
+                try {
+                    $nf = new NotFoundMonitor($this->security, $this->config);
+                    $nfRes = $nf->compactSpool();
+                    $results['notfound_compact'] = [
+                        'ok' => (bool) ($nfRes['ok'] ?? true),
+                        'skipped' => (bool) ($nfRes['skipped'] ?? false),
+                        'events_ingested' => (int) ($nfRes['events_ingested'] ?? 0),
+                        'duration_ms' => (int) round((microtime(true) - $t0) * 1000),
+                    ];
+                } catch (\Throwable $e) {
+                    $results['notfound_compact'] = [
+                        'ok' => false,
+                        'duration_ms' => (int) round((microtime(true) - $t0) * 1000),
+                        'error' => mb_substr($e->getMessage(), 0, 200, 'UTF-8'),
+                    ];
+                }
+            }
+        }
+
         return $results;
     }
 

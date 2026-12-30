@@ -61,6 +61,9 @@ function summarizeTask(name: string, task: HeartbeatTaskResult): string {
     const freed = (task.expired_deleted ?? 0) + (task.lru_deleted ?? 0);
     return `cache_gc: ${freed} pruned`;
   }
+  if (name === 'notfound_compact') {
+    return `404 spool: ${task.events_ingested ?? 0} ingested`;
+  }
   return `${name}: ok`;
 }
 

@@ -153,6 +153,7 @@ final class FrontController
             (new LandingPage())->render();
         }
 
+        $this->recordNotFoundHit($config, $srv, $rawUriPath);
         $this->sendPlainTextError(404, '404 Not Found');
     }
 
@@ -1183,6 +1184,10 @@ final class FrontController
             return;
         }
 
+        if (($plan['status'] ?? 200) === 404) {
+            $this->recordNotFoundHit($this->loadRuntimeConfig(), $server, $rawUriPath);
+        }
+
         while (ob_get_level() > 0) {
             if (!@ob_end_clean()) {
                 break;
@@ -1393,6 +1398,25 @@ final class FrontController
         }
 
         exit;
+    }
+
+    /**
+     * Non-fatal, <1 ms append to the size-capped 404 spool (never blocks or throws on live 404s).
+     *
+     * @param array<string, mixed>|null $config
+     * @param array<string, mixed> $server
+     */
+    private function recordNotFoundHit(?array $config, array $server, ?string $rawUriPath = null): void
+    {
+        if ($config === null) {
+            return;
+        }
+        try {
+            $monitor = new NotFoundMonitor(new Security($config), $config);
+            $monitor->record404($server, $rawUriPath);
+        } catch (\Throwable) {
+            // Never disrupt a 404 response if spooling fails
+        }
     }
 }
 
