@@ -817,6 +817,15 @@ final class Deployer
 
         $dryRun = (bool) ($params['dry_run'] ?? false);
         $clearOpcache = array_key_exists('clear_opcache', $params) ? (bool) $params['clear_opcache'] : true;
+        $autoRollback = array_key_exists('auto_rollback', $params) ? (bool) $params['auto_rollback'] : true;
+        $expectedPlanHash = strtolower(trim((string) ($params['expected_plan_hash'] ?? '')));
+        $healthCheckUrl = trim((string) ($params['health_check_url'] ?? ''));
+        $expectedHealthStatus = max(100, min(599, (int) ($params['health_check_status'] ?? 200)));
+
+        if ($healthCheckUrl !== '') {
+            $this->validatePublicHttpsUrl($healthCheckUrl, null, 'health_check_url');
+        }
+
         $agentRoot = rtrim((string) realpath((string) PAPIHOST_ROOT), DIRECTORY_SEPARATOR);
         if ($agentRoot === '') {
             throw new \RuntimeException('Could not resolve PAPIHOST_ROOT directory.');
@@ -826,6 +835,7 @@ final class Deployer
         $toCreate = [];
         $toUpdate = [];
         $unchanged = [];
+        $syntaxCheckedCount = 0;
 
         foreach ($files as $item) {
             if (!is_array($item)) {
@@ -852,6 +862,12 @@ final class Deployer
                 throw new \InvalidArgumentException('SHA-256 mismatch for agent file: ' . $rel);
             }
 
+            // Pre-flight native PHP syntax & BOM validation before any disk mutation
+            if (str_ends_with(strtolower($rel), '.php')) {
+                $this->validatePhpFileBytes($rel, $bytes);
+                $syntaxCheckedCount++;
+            }
+
             $absTarget = $agentRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
             if (is_file($absTarget)) {
                 $existingHash = (string) hash_file('sha256', $absTarget);
@@ -876,10 +892,20 @@ final class Deployer
         sort($toUpdate);
         sort($unchanged);
 
+        $planLines = array_map(
+            static fn(array $entry): string => (string) $entry['rel'] . ':' . (string) $entry['sha256'],
+            $validated
+        );
+        sort($planLines);
+        $planHash = hash('sha256', implode("\n", $planLines));
+
         if ($dryRun || count($validated) === 0) {
             return [
                 'dry_run' => $dryRun,
                 'up_to_date' => count($validated) === 0,
+                'plan_hash' => $planHash,
+                'syntax_checked_count' => $syntaxCheckedCount,
+                'syntax_valid' => true,
                 'to_create_count' => count($toCreate),
                 'to_update_count' => count($toUpdate),
                 'unchanged_count' => count($unchanged),
@@ -890,15 +916,25 @@ final class Deployer
             ];
         }
 
-        // Write public/index.php last so the front controller stays consistent
+        if ($expectedPlanHash !== '' && !hash_equals($expectedPlanHash, $planHash)) {
+            throw new \InvalidArgumentException(
+                'Upgrade plan_hash mismatch; re-run with dry_run: true and pass the latest plan_hash.'
+            );
+        }
+
+        // Write core dispatchers/entrypoint last so live requests stay consistent
         usort($validated, static function (array $a, array $b): int {
-            if ($a['rel'] === 'public/index.php') {
+            $order = static function (string $rel): int {
+                if ($rel === 'public/index.php') {
+                    return 3;
+                }
+                if ($rel === 'src/Application.php' || $rel === 'src/McpServer.php' || $rel === 'src/Deployer.php') {
+                    return 2;
+                }
                 return 1;
-            }
-            if ($b['rel'] === 'public/index.php') {
-                return -1;
-            }
-            return strcmp((string) $a['rel'], (string) $b['rel']);
+            };
+            $cmp = $order((string) $a['rel']) <=> $order((string) $b['rel']);
+            return $cmp !== 0 ? $cmp : strcmp((string) $a['rel'], (string) $b['rel']);
         });
 
         // Snapshot existing agent files prior to self-upgrade
@@ -912,7 +948,9 @@ final class Deployer
             if (is_file($entry['abs']) && !is_link($entry['abs'])) {
                 $dest = $backupFilesRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $entry['rel']);
                 $this->security->ensureDirectory(dirname($dest));
-                @copy($entry['abs'], $dest);
+                if (!@copy($entry['abs'], $dest)) {
+                    throw new \RuntimeException('Failed to snapshot existing agent file before upgrade: ' . $entry['rel']);
+                }
                 $backedUp[] = $entry['rel'];
             }
         }
@@ -924,22 +962,38 @@ final class Deployer
                 'type' => 'agent_upgrade',
                 'created_at' => gmdate('c'),
                 'label' => 'PapiHost PHP agent self-upgrade',
+                'plan_hash' => $planHash,
                 'files' => $backedUp,
                 'created_files' => $toCreate,
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)
         );
 
-        foreach ($validated as $entry) {
-            $dir = dirname($entry['abs']);
-            $this->security->ensureDirectory($dir);
-            $tmpOut = $dir . DIRECTORY_SEPARATOR . '.papihost_agent_' . bin2hex(random_bytes(6));
-            if (@file_put_contents($tmpOut, $entry['bytes']) === false) {
-                throw new \RuntimeException('Failed writing temporary agent file: ' . $entry['rel']);
+        try {
+            foreach ($validated as $entry) {
+                $dir = dirname($entry['abs']);
+                $this->security->ensureDirectory($dir);
+                $tmpOut = $dir . DIRECTORY_SEPARATOR . '.papihost_agent_' . bin2hex(random_bytes(6));
+                if (@file_put_contents($tmpOut, $entry['bytes']) === false) {
+                    throw new \RuntimeException('Failed writing temporary agent file: ' . $entry['rel']);
+                }
+                if (!@rename($tmpOut, $entry['abs'])) {
+                    @unlink($tmpOut);
+                    throw new \RuntimeException('Failed replacing agent file: ' . $entry['rel']);
+                }
             }
-            if (!@rename($tmpOut, $entry['abs'])) {
-                @unlink($tmpOut);
-                throw new \RuntimeException('Failed replacing agent file: ' . $entry['rel']);
+        } catch (\Throwable $writeErr) {
+            if ($autoRollback) {
+                try {
+                    $this->rollback($snapshotId, false, true);
+                } catch (\Throwable) {
+                    // Best-effort rollback on disk write failure
+                }
             }
+            throw new \RuntimeException(
+                sprintf('Agent self-upgrade write failed%s: %s', $autoRollback ? ' (rolled back to ' . $snapshotId . ')' : '', $writeErr->getMessage()),
+                0,
+                $writeErr
+            );
         }
 
         $opcacheCleared = false;
@@ -947,11 +1001,56 @@ final class Deployer
             $opcacheCleared = @opcache_reset();
         }
 
+        // Post-upgrade integrity verification on core PHP entrypoints
+        $coreEntrypoints = ['public/index.php', 'src/Application.php', 'src/Deployer.php', 'src/McpServer.php'];
+        $integrityError = null;
+        foreach ($coreEntrypoints as $coreRel) {
+            $coreAbs = $agentRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $coreRel);
+            if (!is_file($coreAbs)) {
+                continue;
+            }
+            $coreBytes = @file_get_contents($coreAbs);
+            if (!is_string($coreBytes) || $coreBytes === '') {
+                $integrityError = 'Core file missing or empty after upgrade: ' . $coreRel;
+                break;
+            }
+            try {
+                $this->validatePhpFileBytes($coreRel, $coreBytes);
+            } catch (\Throwable $parseErr) {
+                $integrityError = $parseErr->getMessage();
+                break;
+            }
+        }
+
+        $healthCheckResult = null;
+        if ($integrityError === null && $healthCheckUrl !== '') {
+            $healthCheckResult = $this->runPostUpgradeHealthCheck($healthCheckUrl, $expectedHealthStatus);
+            if (!$healthCheckResult['ok']) {
+                $integrityError = (string) ($healthCheckResult['error'] ?? 'Post-upgrade health check failed.');
+            }
+        }
+
+        if ($integrityError !== null) {
+            $rolledBack = false;
+            if ($autoRollback) {
+                $this->rollback($snapshotId, true, true);
+                $rolledBack = true;
+            }
+            throw new \RuntimeException(
+                sprintf(
+                    'Post-upgrade verification failed (%s)%s.',
+                    $integrityError,
+                    $rolledBack ? '; automatically rolled back to snapshot ' . $snapshotId : ''
+                )
+            );
+        }
+
         $this->recordReleaseHistory([
             'snapshot_id' => $snapshotId,
             'type' => 'agent_upgrade',
             'status' => 'active',
             'label' => 'PHP agent upgraded (' . count($validated) . ' files updated)',
+            'plan_hash' => $planHash,
             'deployed_count' => count($validated),
             'created_count' => count($toCreate),
             'updated_count' => count($toUpdate),
@@ -962,6 +1061,9 @@ final class Deployer
             'dry_run' => false,
             'up_to_date' => false,
             'snapshot_id' => $snapshotId,
+            'plan_hash' => $planHash,
+            'syntax_checked_count' => $syntaxCheckedCount,
+            'syntax_valid' => true,
             'updated_count' => count($toUpdate),
             'created_count' => count($toCreate),
             'unchanged_count' => count($unchanged),
@@ -969,7 +1071,62 @@ final class Deployer
             'created_files' => $toCreate,
             'config_preserved' => true,
             'opcache_cleared' => $opcacheCleared,
+            'auto_rollback' => $autoRollback,
+            'health_check' => $healthCheckResult,
         ];
+    }
+
+    /**
+     * Rolls back an `agent_upgrade` snapshot specifically (used by papihost_agent_rollback).
+     *
+     * @return array<string, mixed>
+     */
+    public function rollbackAgent(string $snapshotId): array
+    {
+        if (!preg_match('/^[a-zA-Z0-9_-]{4,80}$/', $snapshotId)) {
+            throw new \InvalidArgumentException('Invalid snapshot identifier.');
+        }
+
+        $backupBase = rtrim((string) $this->config['backup_dir'], DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $snapshotId;
+        $manifestPath = $backupBase . DIRECTORY_SEPARATOR . 'manifest.json';
+        if (!is_file($manifestPath)) {
+            throw new \RuntimeException('Agent backup snapshot not found: ' . $snapshotId);
+        }
+
+        $manifest = json_decode((string) file_get_contents($manifestPath), true);
+        if (!is_array($manifest) || ($manifest['type'] ?? '') !== 'agent_upgrade') {
+            throw new \InvalidArgumentException('Snapshot "' . $snapshotId . '" is not an agent_upgrade snapshot.');
+        }
+
+        return $this->rollback($snapshotId, true, true);
+    }
+
+    /**
+     * Native in-PHP syntax & header guard for PHP agent files (no exec/php-cli required).
+     */
+    private function validatePhpFileBytes(string $relPath, string $bytes): void
+    {
+        if ($bytes === '') {
+            throw new \InvalidArgumentException('PHP agent file cannot be empty: ' . $relPath);
+        }
+        if (str_starts_with($bytes, "\xEF\xBB\xBF")) {
+            throw new \InvalidArgumentException('PHP agent file must not contain a UTF-8 BOM: ' . $relPath);
+        }
+        $trimmedStart = ltrim($bytes, "\r\n");
+        if (!str_starts_with($trimmedStart, '<?php') && !str_starts_with($trimmedStart, '#!')) {
+            throw new \InvalidArgumentException('PHP agent file must start with a <?php tag: ' . $relPath);
+        }
+        if (function_exists('token_get_all') && defined('TOKEN_PARSE')) {
+            try {
+                \token_get_all($bytes, \TOKEN_PARSE);
+            } catch (\ParseError $e) {
+                throw new \InvalidArgumentException(
+                    sprintf('PHP syntax error in %s (line %d): %s', $relPath, $e->getLine(), $e->getMessage()),
+                    0,
+                    $e
+                );
+            }
+        }
     }
 
     /**
@@ -1003,11 +1160,11 @@ final class Deployer
 
     /**
      * Restores a previous bundle, full ZIP upgrade, or agent self-upgrade snapshot.
-     * For ZIP upgrade snapshots, also removes newly created files from the failed release.
+     * For ZIP upgrade and agent self-upgrade snapshots, also removes newly created files from the failed release.
      *
      * @return array<string, mixed>
      */
-    public function rollback(string $snapshotId, bool $logToHistory = true): array
+    public function rollback(string $snapshotId, bool $logToHistory = true, bool $allowAgentSnapshots = true): array
     {
         if ($this->security->isReadOnly()) {
             throw new \RuntimeException('Agent is running in read-only mode.');
@@ -1034,6 +1191,11 @@ final class Deployer
         $removedCreated = [];
 
         if ($type === 'agent_upgrade') {
+            if (!$allowAgentSnapshots) {
+                throw new \RuntimeException(
+                    'Access denied: rolling back an agent_upgrade snapshot requires root_admin or an allow_agent_upgrade token policy.'
+                );
+            }
             if (!defined('PAPIHOST_ROOT')) {
                 throw new \RuntimeException('PAPIHOST_ROOT is not defined; cannot roll back agent snapshot.');
             }
@@ -1046,9 +1208,30 @@ final class Deployer
                 $source = $backupBase . DIRECTORY_SEPARATOR . 'files' . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relStr);
                 if (is_file($source)) {
                     $target = $agentRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relStr);
-                    $this->security->ensureDirectory(dirname($target));
-                    copy($source, $target);
-                    $restored[] = $relStr;
+                    $targetDir = dirname($target);
+                    $this->security->ensureDirectory($targetDir);
+                    $tmpOut = $targetDir . DIRECTORY_SEPARATOR . '.papihost_rollback_' . bin2hex(random_bytes(6));
+                    if (@copy($source, $tmpOut) && @rename($tmpOut, $target)) {
+                        $restored[] = $relStr;
+                    } else {
+                        @unlink($tmpOut);
+                    }
+                }
+            }
+
+            if (is_array($manifest['created_files'] ?? null)) {
+                foreach ($manifest['created_files'] as $createdRel) {
+                    $relStr = (string) $createdRel;
+                    if (!$this->isAllowedAgentRuntimePath($relStr)) {
+                        continue;
+                    }
+                    $target = $agentRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relStr);
+                    if (is_file($target) && !is_link($target)) {
+                        if (@unlink($target)) {
+                            $removedCreated[] = $relStr;
+                            $this->pruneEmptyParentDirs(dirname($target), $agentRoot);
+                        }
+                    }
                 }
             }
         } else {

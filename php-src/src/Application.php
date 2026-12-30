@@ -155,9 +155,15 @@ final class Application
 
             'agent.upgrade' => $services->deployer()->upgradeAgent($body),
 
+            'agent.rollback' => $services->deployer()->rollbackAgent((string) ($body['snapshot_id'] ?? '')),
+
             'backups.list' => ['backups' => $services->deployer()->listBackups()],
 
-            'backups.rollback' => $services->deployer()->rollback((string) ($body['snapshot_id'] ?? '')),
+            'backups.rollback' => $services->deployer()->rollback(
+                (string) ($body['snapshot_id'] ?? ''),
+                true,
+                array_key_exists('allow_agent_snapshots', $body) ? (bool) $body['allow_agent_snapshots'] : true
+            ),
 
             'db.tables' => $services->database()->listTables(),
 

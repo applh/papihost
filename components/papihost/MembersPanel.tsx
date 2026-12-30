@@ -81,6 +81,7 @@ export default function MembersPanel({
   const [tokScope, setTokScope] = useState<'member' | 'admin'>('member');
   const [tokLabel, setTokLabel] = useState<string>('');
   const [tokAllowEmail, setTokAllowEmail] = useState<boolean>(false);
+  const [tokAllowAgentUpgrade, setTokAllowAgentUpgrade] = useState<boolean>(false);
   const [tokExpiry, setTokExpiry] = useState<ExpiryPreset>('30d');
   const [creatingTok, setCreatingTok] = useState(false);
   const [newlyMintedToken, setNewlyMintedToken] = useState<{
@@ -88,6 +89,7 @@ export default function MembersPanel({
     scope: string;
     memberId: string | null;
     expiresAt: string | null;
+    allowAgentUpgrade: boolean;
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -313,6 +315,9 @@ export default function MembersPanel({
         allow_email: tokScope === 'admin' ? true : tokAllowEmail,
         ...buildExpiryPayload(tokExpiry),
       };
+      if (tokScope === 'admin' && tokAllowAgentUpgrade) {
+        payload.policy = { allow_agent_upgrade: true };
+      }
       if (targetMemberId) {
         payload.member_id = targetMemberId;
       }
@@ -323,13 +328,19 @@ export default function MembersPanel({
         return;
       }
 
+      const mintedPolicy =
+        res.data.policy && typeof res.data.policy === 'object'
+          ? (res.data.policy as Record<string, unknown>)
+          : null;
       setNewlyMintedToken({
         token: String(res.data.token),
         scope: String(res.data.scope || tokScope),
         memberId: (res.data.member_id as string | null) ?? null,
         expiresAt: (res.data.expires_at as string | null) ?? null,
+        allowAgentUpgrade: mintedPolicy?.allow_agent_upgrade === true,
       });
       setTokLabel('');
+      setTokAllowAgentUpgrade(false);
       setNotice('Direct PHP MCP Bearer token created and stored hashed in members.sqlite.');
       await loadData();
     } catch {
@@ -891,7 +902,13 @@ export default function MembersPanel({
             <select
               id="php-tok-scope"
               value={tokScope}
-              onChange={(e) => setTokScope(e.target.value as 'member' | 'admin')}
+              onChange={(e) => {
+                const nextScope = e.target.value as 'member' | 'admin';
+                setTokScope(nextScope);
+                if (nextScope !== 'admin') {
+                  setTokAllowAgentUpgrade(false);
+                }
+              }}
               className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
             >
               <option value="member">Member (workspace only)</option>
@@ -931,16 +948,33 @@ export default function MembersPanel({
             </select>
           </div>
 
-          <label className="inline-flex items-center gap-2 text-xs text-slate-700 h-9 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={tokScope === 'admin' ? true : tokAllowEmail}
-              disabled={tokScope === 'admin'}
-              onChange={(e) => setTokAllowEmail(e.target.checked)}
-              className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
-            />
-            <span>Allow email</span>
-          </label>
+          <div className="flex flex-col gap-1 justify-center">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={tokScope === 'admin' ? true : tokAllowEmail}
+                disabled={tokScope === 'admin'}
+                onChange={(e) => setTokAllowEmail(e.target.checked)}
+                className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+              />
+              <span>Allow email</span>
+            </label>
+            <label
+              className={`inline-flex items-center gap-2 text-xs cursor-pointer ${
+                tokScope === 'admin' ? 'text-slate-700' : 'text-slate-400 cursor-not-allowed'
+              }`}
+              title="Grants papihost_agent_upgrade and papihost_agent_rollback on admin-scoped Direct PHP /mcp tokens"
+            >
+              <input
+                type="checkbox"
+                checked={tokScope === 'admin' ? tokAllowAgentUpgrade : false}
+                disabled={tokScope !== 'admin'}
+                onChange={(e) => setTokAllowAgentUpgrade(e.target.checked)}
+                className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+              />
+              <span>Allow agent self-upgrade</span>
+            </label>
+          </div>
 
           <button
             type="submit"
@@ -1000,6 +1034,7 @@ export default function MembersPanel({
             </div>
             <div className="text-[11px] text-slate-600 font-mono">
               URL: {directMcpUrl} · Tier: {newlyMintedToken.scope}
+              {newlyMintedToken.allowAgentUpgrade ? ' · Self-Upgrade Enabled' : ''}
               {newlyMintedToken.memberId ? ` · Member: ${newlyMintedToken.memberId}` : ''}
               {newlyMintedToken.expiresAt ? ` · Expires: ${formatShortTime(newlyMintedToken.expiresAt)}` : ' · No expiration'}
             </div>
@@ -1037,6 +1072,11 @@ export default function MembersPanel({
                       >
                         {tok.scope}
                       </span>
+                      {tok.policy?.allow_agent_upgrade && (
+                        <span className="ml-1.5 inline-block px-1.5 py-0.5 text-[10px] font-mono font-medium bg-amber-50 text-amber-800 border border-amber-200 rounded">
+                          self-upgrade
+                        </span>
+                      )}
                       {tok.member_id && (
                         <span className="font-mono text-slate-500"> · {tok.member_id}</span>
                       )}

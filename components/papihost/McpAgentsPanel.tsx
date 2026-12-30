@@ -312,6 +312,7 @@ export default function McpAgentsPanel({
   // Scoped Token Policy (v1.4) builder state
   const [showPolicyBuilder, setShowPolicyBuilder] = useState(false);
   const [policyReadOnly, setPolicyReadOnly] = useState(false);
+  const [policyAllowAgentUpgrade, setPolicyAllowAgentUpgrade] = useState(false);
   const [policyCapabilities, setPolicyCapabilities] = useState<string[]>([]);
   const [policyAllowedDbs, setPolicyAllowedDbs] = useState('');
   const [policyAllowedVfsPrefixes, setPolicyAllowedVfsPrefixes] = useState('');
@@ -541,6 +542,7 @@ ${JSON.stringify(
 
     const policy: McpTokenPolicy = {};
     if (policyReadOnly) policy.read_only = true;
+    if (policyAllowAgentUpgrade && tokenScopeKind === 'admin') policy.allow_agent_upgrade = true;
     if (policyCapabilities.length > 0) policy.capabilities = policyCapabilities;
     const dbs = splitCsv(policyAllowedDbs);
     if (dbs.length > 0) policy.allowed_dbs = dbs;
@@ -1492,15 +1494,33 @@ ${JSON.stringify(
 
               {showPolicyBuilder && (
                 <div className="p-3 space-y-3 bg-white text-xs border-t border-slate-200">
-                  <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={policyReadOnly}
-                      onChange={(e) => setPolicyReadOnly(e.target.checked)}
-                      className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
-                    />
-                    <span>Read-only policy (blocks all mutating tools)</span>
-                  </label>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={policyReadOnly}
+                        onChange={(e) => setPolicyReadOnly(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+                      />
+                      <span>Read-only policy (blocks all mutating tools)</span>
+                    </label>
+
+                    <label
+                      className={`inline-flex items-center gap-2 cursor-pointer ${
+                        tokenScopeKind === 'admin' ? 'text-slate-700' : 'text-slate-400 cursor-not-allowed'
+                      }`}
+                      title="Allows admin Direct PHP /mcp tokens to invoke papihost_agent_upgrade and papihost_agent_rollback"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={tokenScopeKind === 'admin' ? policyAllowAgentUpgrade : false}
+                        disabled={tokenScopeKind !== 'admin'}
+                        onChange={(e) => setPolicyAllowAgentUpgrade(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+                      />
+                      <span>Allow PHP agent self-upgrade (admin only)</span>
+                    </label>
+                  </div>
 
                   <div>
                     <div className="text-[11px] font-medium text-slate-600 mb-1.5">

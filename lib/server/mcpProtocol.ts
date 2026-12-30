@@ -19,6 +19,7 @@ export interface McpTokenPolicy {
   allowed_vfs_prefixes?: string[];
   allowed_kv_prefixes?: string[];
   read_only?: boolean;
+  allow_agent_upgrade?: boolean;
   email_daily_cap?: number;
   expires_at?: string;
 }
@@ -175,6 +176,12 @@ const CAMEL_AND_SHORTHAND_ALIASES: Record<string, string> = {
   includeExamples: 'include_examples',
   includeAntiPatterns: 'include_anti_patterns',
   includeTip: 'include_tip',
+  allowAgentUpgrade: 'allow_agent_upgrade',
+  expectedPlanHash: 'expected_plan_hash',
+  autoRollback: 'auto_rollback',
+  clearOpcache: 'clear_opcache',
+  healthCheckUrl: 'health_check_url',
+  healthCheckStatus: 'health_check_status',
 };
 
 function normalizeStringList(
@@ -225,6 +232,10 @@ export function sanitizeMcpPolicy(raw: unknown): McpTokenPolicy | undefined {
 
   if (input.read_only === true) {
     policy.read_only = true;
+  }
+
+  if (input.allow_agent_upgrade === true) {
+    policy.allow_agent_upgrade = true;
   }
 
   if (typeof input.email_daily_cap === 'number' && Number.isFinite(input.email_daily_cap)) {

@@ -555,6 +555,9 @@ final class MemberManager
         $now = gmdate('c');
 
         $policy = McpProtocol::sanitizePolicy($input['policy'] ?? null);
+        if (!empty($policy['allow_agent_upgrade']) && $scope !== 'admin') {
+            throw new \InvalidArgumentException('policy.allow_agent_upgrade is only permitted on admin-scoped MCP tokens.');
+        }
         $policyJson = $policy !== null ? (json_encode($policy, JSON_UNESCAPED_SLASHES) ?: null) : null;
 
         $pdo = $this->connect();
@@ -582,6 +585,7 @@ final class MemberManager
             'scope' => $scope,
             'expires_at' => $expiresAt,
             'has_policy' => $policy !== null,
+            'allow_agent_upgrade' => !empty($policy['allow_agent_upgrade']),
             'created_by' => $createdBy,
         ]);
 

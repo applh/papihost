@@ -292,6 +292,49 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     params: [{ name: 'snapshot_id', type: 'string', required: true, description: 'Snapshot ID from papihost_list_backups.' }],
     sampleArgs: { snapshot_id: 'snap_20260410_142200' },
   },
+  {
+    name: 'papihost_agent_upgrade',
+    category: 'deploy',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin or allow_agent_upgrade admin token] Self-upgrade PapiHost PHP agent runtime files (src/*, public/index.php, public/.htaccess) with pre-flight PHP TOKEN_PARSE syntax verification, deterministic plan_hash, backup snapshot, OPcache reset, and automatic rollback on failure.',
+    params: [
+      {
+        name: 'files',
+        type: 'Array<{ path, content, encoding?, sha256? }>',
+        required: true,
+        description: '1-200 canonical agent runtime files (config/config.php and storage/* are never permitted).',
+      },
+      { name: 'dry_run', type: 'boolean', description: 'Validate paths, hashes, and PHP syntax and return diff + plan_hash without writing (default false).' },
+      { name: 'expected_plan_hash', type: 'string', description: 'Optional SHA-256 plan_hash returned by a prior dry_run: true call.' },
+      { name: 'clear_opcache', type: 'boolean', description: 'Reset PHP OPcache after updating files (default true).' },
+      { name: 'auto_rollback', type: 'boolean', description: 'Automatically restore snapshot if write, core parse check, or health check fails (default true).' },
+      { name: 'health_check_url', type: 'string', description: 'Optional public HTTPS health endpoint to verify post-upgrade.' },
+      { name: 'health_check_status', type: 'integer', description: 'Expected HTTP status for health_check_url (default 200).' },
+    ],
+    sampleArgs: {
+      dry_run: true,
+      files: [{ path: 'src/Deployer.php', content: '<?php ...' }],
+    },
+  },
+  {
+    name: 'papihost_agent_rollback',
+    category: 'deploy',
+    minTier: 'root_admin',
+    mutates: true,
+    summary:
+      '[root_admin or allow_agent_upgrade admin token] Roll back a recorded PHP agent self-upgrade snapshot (agent_*), remove files created by that upgrade, and reset OPcache.',
+    params: [
+      {
+        name: 'snapshot_id',
+        type: 'string',
+        required: true,
+        description: 'Agent upgrade snapshot ID (agent_...) from papihost_agent_upgrade or papihost_list_backups.',
+      },
+    ],
+    sampleArgs: { snapshot_id: 'agent_20261230_140000_a1b2c3d4' },
+  },
 
   // Database
   {

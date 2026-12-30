@@ -22,6 +22,7 @@ test('sanitizeMcpPolicy strips invalid fields and normalizes valid v1.4 policy v
     allowed_vfs_prefixes: ['/docs/', '\\exports\\reports/'],
     allowed_kv_prefixes: ['cache:', 'rate:'],
     read_only: true,
+    allow_agent_upgrade: true,
     email_daily_cap: 50,
     expires_at: '2035-01-01T00:00:00Z',
   });
@@ -32,6 +33,7 @@ test('sanitizeMcpPolicy strips invalid fields and normalizes valid v1.4 policy v
     allowed_vfs_prefixes: ['docs/', 'exports/reports/'],
     allowed_kv_prefixes: ['cache:', 'rate:'],
     read_only: true,
+    allow_agent_upgrade: true,
     email_daily_cap: 50,
     expires_at: '2035-01-01T00:00:00.000Z',
   });
@@ -158,6 +160,26 @@ test('normalizeMcpArgs maps camelCase and shorthand aliases without overriding e
   assert.equal(hubArgs.include_examples, false);
   assert.equal(hubArgs.include_anti_patterns, false);
   assert.equal(hubArgs.include_tip, true);
+
+  const upgradeArgs = normalizeMcpArgs(
+    {
+      dryRun: true,
+      expectedPlanHash: 'abc123',
+      clearOpcache: true,
+      autoRollback: true,
+      healthCheckUrl: 'https://applh.com/api/health',
+      healthCheckStatus: 200,
+      allowAgentUpgrade: true,
+    },
+    'papihost_agent_upgrade'
+  );
+  assert.equal(upgradeArgs.dry_run, true);
+  assert.equal(upgradeArgs.expected_plan_hash, 'abc123');
+  assert.equal(upgradeArgs.clear_opcache, true);
+  assert.equal(upgradeArgs.auto_rollback, true);
+  assert.equal(upgradeArgs.health_check_url, 'https://applh.com/api/health');
+  assert.equal(upgradeArgs.health_check_status, 200);
+  assert.equal(upgradeArgs.allow_agent_upgrade, true);
 });
 
 test('toolSuccess, toolError, classifyError, inferToolAnnotations, and buildWellKnownManifest return expected shapes', () => {

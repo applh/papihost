@@ -38,6 +38,7 @@ export interface McpTokenPolicy {
   allowed_vfs_prefixes?: string[];
   allowed_kv_prefixes?: string[];
   read_only?: boolean;
+  allow_agent_upgrade?: boolean;
   email_daily_cap?: number;
   expires_at?: string;
 }

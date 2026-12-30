@@ -35,6 +35,8 @@ final class McpServer
         'deploy.zip.stage',
         'deploy.zip',
         'deploy.zip.url',
+        'agent.upgrade',
+        'agent.rollback',
         'backups.rollback',
         'cron.run',
         'members.create',
@@ -157,6 +159,12 @@ final class McpServer
         'papihost_mariadb_query',
         'papihost_hub_storage_status',
         'papihost_hub_storage_configure',
+    ];
+
+    /** @var string[] */
+    private const AGENT_UPGRADE_TOOLS = [
+        'papihost_agent_upgrade',
+        'papihost_agent_rollback',
     ];
 
     /** @var string[] */
@@ -584,6 +592,7 @@ final class McpServer
                     'actor' => $actor,
                     'member_id' => ($scope['member_id'] ?? '') !== '' ? (string) $scope['member_id'] : null,
                     'allow_email' => $tier !== 'member' ? true : (bool) ($scope['allow_email'] ?? false),
+                    'allow_agent_upgrade' => $this->canUpgradeAgent($context),
                     'policy' => $policy,
                     'token_id' => $context['token_id'] ?? null,
                     'token_expires_at' => $context['token_expires_at'] ?? null,
@@ -617,6 +626,7 @@ final class McpServer
                         'scheduled_webhooks' => extension_loaded('pdo_sqlite'),
                         'email_idempotency_sandbox' => true,
                         'scoped_token_policies' => true,
+                        'agent_self_upgrade_mcp' => true,
                     ],
                 ]),
             ];
@@ -660,13 +670,14 @@ final class McpServer
 
             if ($toolName === 'papihost_create_php_token') {
                 $reqScope = strtolower(trim((string) ($args['scope'] ?? 'member')));
-                if ($reqScope !== 'member') {
+                $reqPolicy = is_array($args['policy'] ?? null) ? $args['policy'] : [];
+                if ($reqScope !== 'member' || !empty($reqPolicy['allow_agent_upgrade'])) {
                     $security->writeAuditLog('mcp:' . $toolName, 'denied', ['actor' => $actor, 'reason' => 'admin_token_requires_root']);
                     return [
                         'jsonrpc' => '2.0',
                         'id' => $id,
                         'result' => $this->toolResult(
-                            ['error' => 'Access denied: only root_admin may create admin-scoped MCP tokens.'],
+                            ['error' => 'Access denied: only root_admin may create admin-scoped or agent-upgrade MCP tokens.'],
                             true
                         ),
                     ];
@@ -730,6 +741,9 @@ final class McpServer
 
         $action = $mapped['action'];
         $payload = $mapped['payload'];
+        if ($action === 'backups.rollback') {
+            $payload['allow_agent_snapshots'] = $this->canUpgradeAgent($context);
+        }
         $isMutating = in_array($action, self::WRITE_ACTIONS, true) || $action === 'email.send';
 
         // Enforce v1.4 scoped token policy centrally before execution
@@ -1310,6 +1324,9 @@ final class McpServer
         $tier = (string) ($context['tier'] ?? 'member');
         $scope = is_array($context['scope'] ?? null) ? $context['scope'] : [];
 
+        if (in_array($toolName, self::AGENT_UPGRADE_TOOLS, true)) {
+            return $this->canUpgradeAgent($context);
+        }
         if ($tier === 'root_admin') {
             return true;
         }
@@ -1327,6 +1344,22 @@ final class McpServer
             && (bool) ($scope['allow_email'] ?? false)
         ) {
             return true;
+        }
+        return false;
+    }
+
+    /**
+     * @param array<string, mixed> $context
+     */
+    private function canUpgradeAgent(array $context): bool
+    {
+        $tier = (string) ($context['tier'] ?? 'member');
+        if ($tier === 'root_admin') {
+            return true;
+        }
+        if ($tier === 'admin') {
+            $policy = is_array($context['policy'] ?? null) ? $context['policy'] : [];
+            return ($policy['allow_agent_upgrade'] ?? false) === true;
         }
         return false;
     }
@@ -1406,6 +1439,14 @@ final class McpServer
             'papihost_list_backups' => ['action' => 'backups.list', 'payload' => []],
             'papihost_rollback' => [
                 'action' => 'backups.rollback',
+                'payload' => ['snapshot_id' => (string) ($args['snapshot_id'] ?? '')],
+            ],
+            'papihost_agent_upgrade' => [
+                'action' => 'agent.upgrade',
+                'payload' => $args,
+            ],
+            'papihost_agent_rollback' => [
+                'action' => 'agent.rollback',
                 'payload' => ['snapshot_id' => (string) ($args['snapshot_id'] ?? '')],
             ],
             'papihost_db_tables' => ['action' => 'db.tables', 'payload' => []],
@@ -1937,6 +1978,31 @@ final class McpServer
             $this->toolDef('papihost_list_backups', 'List available pre-write and pre-deploy rollback snapshots.'),
             $this->toolDef('papihost_rollback', 'Restore site files to a recorded snapshot_id.', [
                 'snapshot_id' => ['type' => 'string', 'description' => 'Snapshot ID from papihost_list_backups.'],
+            ], ['snapshot_id']),
+            $this->toolDef('papihost_agent_upgrade', '[root_admin or allow_agent_upgrade admin token] Self-upgrade PapiHost PHP agent runtime files (src/*, public/index.php, public/.htaccess) with pre-flight PHP TOKEN_PARSE syntax verification, deterministic plan_hash, backup snapshot, OPcache reset, and automatic rollback on verification failure.', [
+                'files' => [
+                    'type' => 'array',
+                    'description' => '1-200 canonical agent runtime files ({ path, content, encoding?, sha256? }). config/config.php and storage/* are never permitted.',
+                    'items' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'path' => ['type' => 'string'],
+                            'content' => ['type' => 'string'],
+                            'encoding' => ['type' => 'string', 'enum' => ['utf-8', 'base64']],
+                            'sha256' => ['type' => 'string'],
+                        ],
+                        'required' => ['path', 'content'],
+                    ],
+                ],
+                'dry_run' => ['type' => 'boolean', 'description' => 'Validate paths, hashes, and PHP syntax and return diff + plan_hash without modifying disk (default false).'],
+                'expected_plan_hash' => ['type' => 'string', 'description' => 'Optional SHA-256 plan_hash returned by a prior dry_run: true call to guarantee exact plan integrity.'],
+                'clear_opcache' => ['type' => 'boolean', 'description' => 'Reset PHP OPcache immediately after replacing files (default true).'],
+                'auto_rollback' => ['type' => 'boolean', 'description' => 'Automatically restore pre-upgrade snapshot if any write, core parse check, or health check fails (default true).'],
+                'health_check_url' => ['type' => 'string', 'description' => 'Optional public HTTPS health endpoint to probe post-upgrade (triggers auto_rollback on non-matching status).'],
+                'health_check_status' => ['type' => 'integer', 'description' => 'Expected HTTP status code for health_check_url (default 200).'],
+            ], ['files']),
+            $this->toolDef('papihost_agent_rollback', '[root_admin or allow_agent_upgrade admin token] Roll back a previous PHP agent self-upgrade snapshot (agent_*) and remove files created by that upgrade, then clear OPcache.', [
+                'snapshot_id' => ['type' => 'string', 'description' => 'Agent upgrade snapshot_id (agent_...) from papihost_agent_upgrade or papihost_list_backups.'],
             ], ['snapshot_id']),
             $this->toolDef('papihost_db_tables', 'List tables in the configured PDO database.'),
             $this->toolDef('papihost_db_describe', 'Inspect columns and indexes of a PDO database table.', [

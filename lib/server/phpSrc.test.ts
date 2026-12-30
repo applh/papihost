@@ -420,7 +420,7 @@ test('generateConfigPhpContent and buildPhpSrcZip emit custom forms.email_aliase
   assert.ok(cfg.includes("'url' => 'https://hooks.slack.example/services/a/b/c',"));
 });
 
-test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 148-tool parity with php-src/src/McpServer.php', () => {
+test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 150-tool parity with php-src/src/McpServer.php', () => {
   const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
   assert.ok(mcpServerPhp);
 
@@ -430,8 +430,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 148-tool parity with php-sr
   );
   const docToolNames = PHP_MCP_TOOLS.map((t) => t.name);
 
-  assert.equal(phpToolNames.length, 148, `Expected 148 tools in McpServer.php, found ${phpToolNames.length}`);
-  assert.equal(docToolNames.length, 148, `Expected 148 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
+  assert.equal(phpToolNames.length, 150, `Expected 150 tools in McpServer.php, found ${phpToolNames.length}`);
+  assert.equal(docToolNames.length, 150, `Expected 150 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
 
   const docSet = new Set(docToolNames);
   const phpSet = new Set(phpToolNames);
@@ -441,6 +441,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 148-tool parity with php-sr
   assert.deepEqual(missingInDocs, [], `Tools missing in mcpDocsData.ts: ${missingInDocs.join(', ')}`);
   assert.deepEqual(extraInDocs, [], `Extra tools in mcpDocsData.ts: ${extraInDocs.join(', ')}`);
   assert.ok(phpSet.has('papihost_workspace_vfs_write_batch'), 'Expected papihost_workspace_vfs_write_batch in PHP McpServer.php');
+  assert.ok(phpSet.has('papihost_agent_upgrade'), 'Expected papihost_agent_upgrade in PHP McpServer.php');
+  assert.ok(phpSet.has('papihost_agent_rollback'), 'Expected papihost_agent_rollback in PHP McpServer.php');
   assert.equal(
     PHP_MCP_TOOLS.filter((t) => t.category === 'domains').length,
     16,
@@ -459,9 +461,16 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 148-tool parity with php-sr
 
   const wsPhp = readPhpSrcFile('src/WorkspaceManager.php');
   const appPhp = readPhpSrcFile('src/Application.php');
+  const deployerPhp = readPhpSrcFile('src/Deployer.php');
+  const memberPhp = readPhpSrcFile('src/MemberManager.php');
   assert.ok(wsPhp && wsPhp.content.includes('function writeVfsFilesBatch('), 'WorkspaceManager.php must implement writeVfsFilesBatch');
   assert.ok(wsPhp.content.includes('function upsertVfsMetaBatch('), 'WorkspaceManager.php must batch sidecar metadata updates');
   assert.ok(appPhp && appPhp.content.includes("'workspace.vfs.write_batch'"), 'Application.php must route workspace.vfs.write_batch');
+  assert.ok(appPhp.content.includes("'agent.rollback'"), 'Application.php must route agent.rollback');
+  assert.ok(deployerPhp && deployerPhp.content.includes('TOKEN_PARSE'), 'Deployer.php must validate PHP syntax via TOKEN_PARSE before self-upgrade');
+  assert.ok(deployerPhp.content.includes('function rollbackAgent('), 'Deployer.php must implement rollbackAgent');
+  assert.ok(mcpServerPhp.content.includes('function canUpgradeAgent('), 'McpServer.php must gate agent self-upgrade tools via canUpgradeAgent');
+  assert.ok(memberPhp && memberPhp.content.includes('allow_agent_upgrade'), 'MemberManager.php must enforce admin-only allow_agent_upgrade policy');
 
   const hubPhp = readPhpSrcFile('src/AgentHubManager.php');
   assert.ok(hubPhp, 'src/AgentHubManager.php must exist');

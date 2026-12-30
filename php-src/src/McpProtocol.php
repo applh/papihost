@@ -102,6 +102,12 @@ final class McpProtocol
         'includeExamples' => 'include_examples',
         'includeAntiPatterns' => 'include_anti_patterns',
         'includeTip' => 'include_tip',
+        'allowAgentUpgrade' => 'allow_agent_upgrade',
+        'expectedPlanHash' => 'expected_plan_hash',
+        'autoRollback' => 'auto_rollback',
+        'clearOpcache' => 'clear_opcache',
+        'healthCheckUrl' => 'health_check_url',
+        'healthCheckStatus' => 'health_check_status',
     ];
 
     /**
@@ -169,6 +175,10 @@ final class McpProtocol
 
         if (($raw['read_only'] ?? false) === true) {
             $policy['read_only'] = true;
+        }
+
+        if (($raw['allow_agent_upgrade'] ?? false) === true) {
+            $policy['allow_agent_upgrade'] = true;
         }
 
         if (isset($raw['email_daily_cap']) && is_numeric($raw['email_daily_cap'])) {
