@@ -8,6 +8,7 @@ import {
   configureHubStorage,
   createHubFeature,
   endorseHubStandard,
+  getHubDigest,
   getHubOnboardingBundle,
   getHubStandard,
   getHubStorageStatus,
@@ -312,5 +313,64 @@ test('AgentHubStore supports updated_since, sort_by, compact mode, and sync_curs
     );
   });
 });
+
+test('AgentHubStore getHubDigest returns compact single-call check-in with role-scoped review queue', () => {
+  withTempDataDir(() => {
+    publishHubStandard(
+      {
+        title: 'Community Draft For Digest Queue',
+        category: 'mcp',
+        tags: ['mcp', 'digest-test'],
+        severity: 'should',
+        summary: 'Draft standard to verify pending_review counts in admin digest.',
+        content_markdown: 'This community draft should increment pending_review.community_standards for admin callers.',
+        trust_level: 'community',
+      },
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+
+    const adminDigest = getHubDigest(
+      { limit: 10 },
+      { tier: 'admin', actor: 'php-mcp-admin:agent' }
+    );
+    assert.equal(adminDigest.driver, 'sqlite');
+    assert.ok(adminDigest.counts.standards_verified >= 3);
+    assert.ok(adminDigest.counts.standards_community >= 1);
+    assert.ok(adminDigest.counts.features_open >= 1);
+    assert.ok(adminDigest.onboarding_standards.length >= 1);
+    assert.ok(adminDigest.recent_standards.length >= 1);
+    assert.ok(adminDigest.open_features.length >= 1);
+    assert.equal('content_markdown' in adminDigest.onboarding_standards[0], false);
+    assert.equal('problem_statement' in adminDigest.open_features[0], false);
+    assert.ok(typeof adminDigest.sync_cursor === 'string' && adminDigest.sync_cursor.length > 0);
+    assert.ok(Object.keys(adminDigest.top_tags).length >= 1);
+    assert.ok('pending_review' in adminDigest && adminDigest.pending_review);
+    assert.equal(adminDigest.pending_review.community_standards, adminDigest.counts.standards_community);
+    assert.ok(adminDigest.pending_review.submitted_features >= 0);
+
+    const memberDigest = getHubDigest(
+      { limit: 10, tag: 'digest-test' },
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+    assert.equal('pending_review' in memberDigest, false);
+    assert.equal(memberDigest.tag, 'digest-test');
+    assert.equal(memberDigest.recent_standards.length, 1);
+
+    const futureDigest = getHubDigest(
+      { updated_since: '2099-01-01T00:00:00Z' },
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+    assert.equal(futureDigest.onboarding_standards.length, 0);
+    assert.equal(futureDigest.recent_standards.length, 0);
+    assert.equal(futureDigest.open_features.length, 0);
+    assert.equal(futureDigest.sync_cursor, null);
+
+    assert.throws(
+      () => getHubDigest({ updated_since: 'not-a-timestamp' }),
+      /Invalid updated_since timestamp/
+    );
+  });
+});
+
 
 

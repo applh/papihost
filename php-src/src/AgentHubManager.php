@@ -268,6 +268,104 @@ final class AgentHubManager
     }
 
     /**
+     * Single-call Agent Hub check-in returning compact onboarding standards,
+     * recent KB updates, open feature requests, top tags, unified sync_cursor,
+     * and (for admin/root_admin) pending moderation queue counts.
+     *
+     * @param array<string, mixed> $filters
+     * @param array<string, mixed> $actorCtx
+     * @return array<string, mixed>
+     */
+    public function getHubDigest(array $filters = [], array $actorCtx = []): array
+    {
+        $this->assertEnabled();
+        $pdo = $this->connect();
+        $tStandards = $this->tbl('standards');
+        $tFeatures = $this->tbl('feature_requests');
+
+        $updatedSince = $this->normalizeUpdatedSince($filters['updated_since'] ?? null);
+        $tag = strtolower(trim((string) ($filters['tag'] ?? '')));
+        $limit = max(1, min(50, (int) ($filters['limit'] ?? 15)));
+        $tier = (string) ($actorCtx['tier'] ?? 'member');
+
+        $standardsVerified = (int) $pdo->query("SELECT COUNT(*) FROM {$tStandards} WHERE trust_level = 'verified'")->fetchColumn();
+        $standardsCommunity = (int) $pdo->query("SELECT COUNT(*) FROM {$tStandards} WHERE trust_level = 'community'")->fetchColumn();
+        $featuresOpen = (int) $pdo->query("SELECT COUNT(*) FROM {$tFeatures} WHERE status IN ('submitted','triaged','planned','in_progress')")->fetchColumn();
+        $featuresShipped = (int) $pdo->query("SELECT COUNT(*) FROM {$tFeatures} WHERE status = 'shipped'")->fetchColumn();
+        $featuresSubmitted = (int) $pdo->query("SELECT COUNT(*) FROM {$tFeatures} WHERE status = 'submitted'")->fetchColumn();
+
+        $onboarding = $this->searchStandards([
+            'onboarding_only' => true,
+            'tag' => $tag,
+            'updated_since' => $updatedSince,
+            'sort_by' => $updatedSince !== null ? 'updated_at' : 'relevance',
+            'compact' => true,
+            'limit' => $limit,
+        ], $actorCtx);
+
+        $recent = $this->searchStandards([
+            'include_community' => true,
+            'tag' => $tag,
+            'updated_since' => $updatedSince,
+            'sort_by' => 'updated_at',
+            'compact' => true,
+            'limit' => $limit,
+        ], $actorCtx);
+
+        $openFeatures = $this->searchFeatureRequests([
+            'status' => 'open',
+            'updated_since' => $updatedSince,
+            'sort_by' => $updatedSince !== null ? 'updated_at' : 'status',
+            'compact' => true,
+            'limit' => $limit,
+        ]);
+
+        $tagInfo = $this->listStandardTags($actorCtx);
+        $topTags = is_array($tagInfo['tags'] ?? null)
+            ? array_slice($tagInfo['tags'], 0, 12, true)
+            : [];
+
+        $syncCursor = null;
+        $syncCursorTs = PHP_INT_MIN;
+        foreach ([$onboarding['sync_cursor'] ?? null, $recent['sync_cursor'] ?? null, $openFeatures['sync_cursor'] ?? null] as $candidate) {
+            if (is_string($candidate) && $candidate !== '') {
+                $ts = strtotime($candidate);
+                if ($ts !== false && $ts > $syncCursorTs) {
+                    $syncCursorTs = $ts;
+                    $syncCursor = $candidate;
+                }
+            }
+        }
+
+        $digest = [
+            'generated_at' => gmdate('c'),
+            'driver' => $this->activeDriver,
+            'updated_since' => $updatedSince,
+            'tag' => $tag !== '' ? $tag : null,
+            'sync_cursor' => $syncCursor,
+            'counts' => [
+                'standards_verified' => $standardsVerified,
+                'standards_community' => $standardsCommunity,
+                'features_open' => $featuresOpen,
+                'features_shipped' => $featuresShipped,
+            ],
+            'onboarding_standards' => $onboarding['standards'] ?? [],
+            'recent_standards' => $recent['standards'] ?? [],
+            'open_features' => $openFeatures['feature_requests'] ?? [],
+            'top_tags' => $topTags,
+        ];
+
+        if ($tier === 'admin' || $tier === 'root_admin') {
+            $digest['pending_review'] = [
+                'community_standards' => $standardsCommunity,
+                'submitted_features' => $featuresSubmitted,
+            ];
+        }
+
+        return $digest;
+    }
+
+    /**
      * Searches Best Practices & Standards with compact context-friendly payloads.
      *
      * @param array<string, mixed> $filters

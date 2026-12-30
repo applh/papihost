@@ -202,6 +202,7 @@ final class McpServer
         'papihost_forms_validate',
         'papihost_plugins_schema',
         'papihost_plugins_validate',
+        'papihost_hub_digest',
         'papihost_kb_search',
         'papihost_kb_get',
         'papihost_kb_publish',
@@ -1675,6 +1676,7 @@ final class McpServer
             // Agent Hub: Shared Best Practices & Feature Requests
             'papihost_hub_storage_status' => ['action' => 'hub.storage.status', 'payload' => []],
             'papihost_hub_storage_configure' => ['action' => 'hub.storage.configure', 'payload' => $args],
+            'papihost_hub_digest' => ['action' => 'hub.digest', 'payload' => $args],
             'papihost_kb_search' => ['action' => 'hub.kb.search', 'payload' => $args],
             'papihost_kb_get' => ['action' => 'hub.kb.get', 'payload' => $args],
             'papihost_kb_publish' => ['action' => 'hub.kb.publish', 'payload' => $args],
@@ -2564,6 +2566,11 @@ final class McpServer
                 'migrate_from_sqlite' => ['type' => 'boolean', 'description' => 'Copy existing hub.sqlite rows idempotently into the target MariaDB database.'],
                 'dry_run' => ['type' => 'boolean', 'description' => 'Verify MariaDB connectivity without changing persisted config or migrating data.'],
             ], ['driver']),
+            $this->toolDef('papihost_hub_digest', 'Single-call Agent Hub check-in returning hub counts, compact verified onboarding standards, recent KB updates, open feature requests, top tags, admin review queue counts, and unified sync_cursor.', [
+                'updated_since' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC timestamp for incremental delta check-in (returns items with updated_at >= updated_since).'],
+                'tag' => ['type' => 'string', 'description' => 'Optional stack tag filter for onboarding and recent standards (e.g. php8, security, mcp).'],
+                'limit' => ['type' => 'integer', 'description' => 'Max items per section (1-50, default 15).'],
+            ]),
             $this->toolDef('papihost_kb_search', 'Search shared best practices and engineering standards across projects (compact metadata results with trust_level and adoption counts).', [
                 'query' => ['type' => 'string', 'description' => 'Keyword search across title, summary, tags, and content.'],
                 'category' => ['type' => 'string', 'enum' => ['security', 'php', 'database', 'deployment', 'mcp', 'frontend', 'testing', 'architecture', 'operations']],

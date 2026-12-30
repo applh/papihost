@@ -240,6 +240,23 @@ try {
 }
 assertTrue($badSinceRejected, 'Invalid updated_since timestamp must be rejected');
 
-echo "PASS: agent_hub_test.php (10/10 assertions passed)\n";
+// 11. Single-call Hub Digest check-in
+$adminDigest = $hub->getHubDigest(['limit' => 10], ['tier' => 'admin', 'actor' => 'php-mcp-admin:test']);
+assertTrue($adminDigest['driver'] === 'sqlite', 'Digest reports active driver');
+assertTrue(($adminDigest['counts']['standards_verified'] ?? 0) >= 1, 'Digest counts verified standards');
+assertTrue(is_array($adminDigest['onboarding_standards']) && count($adminDigest['onboarding_standards']) >= 1, 'Digest returns compact onboarding standards');
+assertTrue(!array_key_exists('content_markdown', $adminDigest['onboarding_standards'][0]), 'Digest onboarding rows are compact');
+assertTrue(is_string($adminDigest['sync_cursor']) && $adminDigest['sync_cursor'] !== '', 'Digest returns unified sync_cursor');
+assertTrue(isset($adminDigest['pending_review']['community_standards']), 'Admin digest includes pending_review queue');
+
+$memberDigest = $hub->getHubDigest(['limit' => 10], ['tier' => 'member', 'actor' => 'member:ada', 'member_id' => 'ada']);
+assertTrue(!array_key_exists('pending_review', $memberDigest), 'Member digest omits admin pending_review queue');
+
+$futureDigest = $hub->getHubDigest(['updated_since' => '2099-01-01T00:00:00Z'], ['tier' => 'member', 'actor' => 'member:ada']);
+assertTrue(count($futureDigest['onboarding_standards']) === 0 && count($futureDigest['recent_standards']) === 0 && count($futureDigest['open_features']) === 0, 'Future updated_since returns empty digest sections');
+assertTrue($futureDigest['sync_cursor'] === null, 'Empty digest returns null sync_cursor');
+
+echo "PASS: agent_hub_test.php (11/11 assertions passed)\n";
+
 
 

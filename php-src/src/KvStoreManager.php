@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace PapiHost;
 
 use PapiHost\Core\AgentConfig;
+use PapiHost\Core\SqliteConnectionFactory;
 
 /**
  * Per-member SQLite-backed Key-Value store with optional TTL expiration
@@ -45,12 +46,8 @@ final class KvStoreManager
             @mkdir($dataDir, 0750, true);
         }
         $dbPath = $dataDir . DIRECTORY_SEPARATOR . 'kv_store.sqlite';
-        $pdo = new \PDO('sqlite:' . $dbPath, null, null, [
-            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-            \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
-        ]);
-        $pdo->exec('PRAGMA journal_mode = WAL;');
-        $pdo->exec('PRAGMA busy_timeout = 5000;');
+        $journal = (string) ($this->config['cache']['sqlite_journal_mode'] ?? 'DELETE');
+        $pdo = SqliteConnectionFactory::open($dbPath, $journal, 5000, 'NORMAL', 0640);
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS workspace_kv (
                 member_id TEXT NOT NULL,

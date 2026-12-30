@@ -1138,6 +1138,102 @@ export function getHubOnboardingBundle(
   };
 }
 
+export function getHubDigest(
+  filters: {
+    updated_since?: string;
+    tag?: string;
+    limit?: number;
+  } = {},
+  actorCtx: HubActorContext = { tier: 'member', actor: 'member' }
+) {
+  const state = loadState();
+  const updatedSince = parseUpdatedSinceMs(filters.updated_since);
+  const tag = (filters.tag ?? '').trim().toLowerCase();
+  const limit = Math.max(1, Math.min(50, Math.floor(filters.limit ?? 15)));
+
+  const standardsVerified = state.standards.filter((s) => s.trust_level === 'verified').length;
+  const standardsCommunity = state.standards.filter((s) => s.trust_level === 'community').length;
+  const openSet = new Set<HubFeatureStatus>(['submitted', 'triaged', 'planned', 'in_progress']);
+  const featuresOpen = state.features.filter((f) => openSet.has(f.status)).length;
+  const featuresShipped = state.features.filter((f) => f.status === 'shipped').length;
+  const featuresSubmitted = state.features.filter((f) => f.status === 'submitted').length;
+
+  const onboarding = searchHubStandards(
+    {
+      onboarding_only: true,
+      tag: tag || undefined,
+      updated_since: updatedSince?.iso,
+      sort_by: updatedSince ? 'updated_at' : 'relevance',
+      compact: true,
+      limit,
+    },
+    actorCtx
+  );
+
+  const recent = searchHubStandards(
+    {
+      include_community: true,
+      tag: tag || undefined,
+      updated_since: updatedSince?.iso,
+      sort_by: 'updated_at',
+      compact: true,
+      limit,
+    },
+    actorCtx
+  );
+
+  const openFeatures = searchHubFeatures({
+    status: 'open',
+    updated_since: updatedSince?.iso,
+    sort_by: updatedSince ? 'updated_at' : 'status',
+    compact: true,
+    limit,
+  });
+
+  const tagEntries = Object.entries(listHubStandardTags().tags)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 12);
+  const topTags = Object.fromEntries(tagEntries);
+
+  let syncCursor: string | null = null;
+  let syncCursorMs = -Infinity;
+  for (const candidate of [onboarding.sync_cursor, recent.sync_cursor, openFeatures.sync_cursor]) {
+    if (typeof candidate === 'string' && candidate) {
+      const ms = Date.parse(candidate);
+      if (Number.isFinite(ms) && ms > syncCursorMs) {
+        syncCursorMs = ms;
+        syncCursor = candidate;
+      }
+    }
+  }
+
+  return {
+    generated_at: new Date().toISOString(),
+    driver: state.storage.driver,
+    updated_since: updatedSince?.iso ?? null,
+    tag: tag || null,
+    sync_cursor: syncCursor,
+    counts: {
+      standards_verified: standardsVerified,
+      standards_community: standardsCommunity,
+      features_open: featuresOpen,
+      features_shipped: featuresShipped,
+    },
+    onboarding_standards: onboarding.standards,
+    recent_standards: recent.standards,
+    open_features: openFeatures.feature_requests,
+    top_tags: topTags,
+    ...(actorCtx.tier === 'admin' || actorCtx.tier === 'root_admin'
+      ? {
+          pending_review: {
+            community_standards: standardsCommunity,
+            submitted_features: featuresSubmitted,
+          },
+        }
+      : {}),
+  };
+}
+
 export interface CompactHubFeatureRow {
   id: string;
   slug: string;

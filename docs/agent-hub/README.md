@@ -50,7 +50,13 @@ You can also configure storage and moderation policies visually from the Console
 
 ---
 
-## MCP Tools Reference (14 Tools)
+## MCP Tools Reference (15 Tools)
+
+### Hub Check-in & Onboarding (1)
+
+| Tool | Min Tier | Mutates | Purpose |
+| :--- | :--- | :--- | :--- |
+| `papihost_hub_digest` | `member` | No | Single-call check-in returning hub counts, compact verified onboarding standards, recent KB updates, open feature requests, top tags, unified `sync_cursor` (supports incremental `updated_since` and `tag`), plus admin `pending_review` queue counts for `admin`/`root_admin`. |
 
 ### Knowledge Base Tools (6)
 

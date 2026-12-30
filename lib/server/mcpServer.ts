@@ -4,6 +4,7 @@ import {
   configureHubStorage,
   createHubFeature,
   endorseHubStandard,
+  getHubDigest,
   getHubFeature,
   getHubOnboardingBundle,
   getHubStandard,
@@ -2432,6 +2433,24 @@ export const MCP_TOOLS = [
   // Shared Multi-Agent Hub: Best Practices & Standards KB + Feature Requests
   // ---------------------------------------------------------------------------
   {
+    name: 'papihost_hub_digest',
+    description:
+      'Single-call Agent Hub check-in returning hub counts, compact verified onboarding standards, recent KB updates, open feature requests, top tags, admin review queue counts, and unified sync_cursor.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to query remotely instead of the Control Plane hub.' },
+        updated_since: {
+          type: 'string',
+          description: 'Optional ISO-8601 UTC timestamp for incremental delta check-in (returns items with updated_at >= updated_since).',
+        },
+        tag: { type: 'string', description: 'Optional stack tag filter for onboarding and recent standards.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Max items per section (default 15).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'papihost_kb_search',
     description:
       'Search the central multi-agent best practices & engineering standards knowledge base. Filter by query, category, tag, severity, trust_level, or onboarding_only.',
@@ -2763,6 +2782,7 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_workspace_schedule_runs',
   'papihost_workspace_schedule_run_now',
   'papihost_workspace_webhook_send',
+  'papihost_hub_digest',
   'papihost_kb_search',
   'papihost_kb_get',
   'papihost_kb_publish',
@@ -3125,6 +3145,7 @@ async function executeTool(
         papihost_features_triage: 'hub.features.triage',
         papihost_hub_storage_status: 'hub.storage.status',
         papihost_hub_storage_configure: 'hub.storage.configure',
+        papihost_hub_digest: 'hub.digest',
       };
       const remoteAction = remoteActionMap[name];
       if (!remoteAction) {
@@ -3138,6 +3159,16 @@ async function executeTool(
     try {
       let data: unknown;
       switch (name) {
+        case 'papihost_hub_digest':
+          data = getHubDigest(
+            {
+              updated_since: typeof args.updated_since === 'string' ? args.updated_since : undefined,
+              tag: typeof args.tag === 'string' ? args.tag : undefined,
+              limit: typeof args.limit === 'number' ? args.limit : undefined,
+            },
+            hubActor
+          );
+          break;
         case 'papihost_kb_search':
           data = searchHubStandards(
             {
