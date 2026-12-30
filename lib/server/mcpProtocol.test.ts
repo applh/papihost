@@ -44,6 +44,9 @@ test('enforceMcpTokenPolicy blocks expired, read_only writes, disallowed DBs/VFS
   const roPolicy = { read_only: true };
   assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_whoami', {}).ok, true);
   assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_workspace_kv_get', { key: 'a' }).ok, true);
+  assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_hub_digest', {}).ok, true);
+  assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_hub_activity', {}).ok, true);
+  assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_kb_export_bundle', {}).ok, true);
   assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_workspace_kv_set', { key: 'a', value: 1 }).ok, false);
   assert.equal(
     enforceMcpTokenPolicy(roPolicy, 'papihost_workspace_kv_set', { key: 'a', value: 1, dry_run: true }).ok,
@@ -132,6 +135,26 @@ test('normalizeMcpArgs maps camelCase and shorthand aliases without overriding e
   assert.ok(Array.isArray(batchArgs.files) && batchArgs.files.length === 1);
   assert.equal((batchArgs.files as Array<Record<string, unknown>>)[0].if_match, 'abc');
   assert.equal((batchArgs.files as Array<Record<string, unknown>>)[0].ttl_seconds, 300);
+
+  const hubArgs = normalizeMcpArgs(
+    {
+      updatedSince: '2026-01-01T00:00:00Z',
+      sortBy: 'updated_at',
+      includeRevisions: false,
+      eventType: 'revisions',
+      onboardingOnly: true,
+      includeExamples: false,
+      includeAntiPatterns: false,
+    },
+    'papihost_kb_export_bundle'
+  );
+  assert.equal(hubArgs.updated_since, '2026-01-01T00:00:00Z');
+  assert.equal(hubArgs.sort_by, 'updated_at');
+  assert.equal(hubArgs.include_revisions, false);
+  assert.equal(hubArgs.event_type, 'revisions');
+  assert.equal(hubArgs.onboarding_only, true);
+  assert.equal(hubArgs.include_examples, false);
+  assert.equal(hubArgs.include_anti_patterns, false);
 });
 
 test('toolSuccess, toolError, classifyError, inferToolAnnotations, and buildWellKnownManifest return expected shapes', () => {
@@ -154,6 +177,12 @@ test('toolSuccess, toolError, classifyError, inferToolAnnotations, and buildWell
   assert.equal(batchHints.readOnlyHint, false);
   assert.equal(batchHints.destructiveHint, false);
   assert.equal(batchHints.idempotentHint, true);
+
+  for (const roHubTool of ['papihost_hub_digest', 'papihost_hub_activity', 'papihost_kb_export_bundle']) {
+    const hints = inferToolAnnotations(roHubTool);
+    assert.equal(hints.readOnlyHint, true, `${roHubTool} should advertise readOnlyHint=true`);
+    assert.equal(hints.destructiveHint, false);
+  }
 
   const manifest = buildWellKnownManifest('https://console.example.com/');
   assert.equal(manifest.version, MCP_SERVER_VERSION);

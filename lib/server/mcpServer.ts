@@ -4,6 +4,7 @@ import {
   configureHubStorage,
   createHubFeature,
   endorseHubStandard,
+  exportHubStandardsBundle,
   getHubActivity,
   getHubDigest,
   getHubFeature,
@@ -2554,6 +2555,48 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'papihost_kb_export_bundle',
+    description:
+      'Export matching engineering standards as a deterministic Markdown handbook (ready to sync into a project AGENTS.md) or canonical JSON snapshot with a stable SHA-256 bundle_hash. Defaults strictly to trust_level="verified".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        format: {
+          type: 'string',
+          enum: ['markdown', 'json'],
+          description: 'Output format: "markdown" (default, AGENTS.md-ready) or "json".',
+        },
+        category: {
+          type: 'string',
+          enum: ['all', 'security', 'php', 'database', 'deployment', 'mcp', 'frontend', 'testing', 'architecture', 'operations'],
+        },
+        tag: { type: 'string', description: 'Optional normalized tag filter.' },
+        severity: { type: 'string', enum: ['all', 'must', 'should', 'tip'] },
+        trust_level: {
+          type: 'string',
+          enum: ['verified', 'community', 'all'],
+          description: 'Trust filter (default "verified" for prompt-injection safety; non-verified exports add an explicit caution banner).',
+        },
+        include_examples: {
+          type: 'boolean',
+          description: 'Include examples_markdown sections (default true).',
+        },
+        include_anti_patterns: {
+          type: 'boolean',
+          description: 'Include anti_patterns_markdown sections (default true).',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 50,
+          description: 'Maximum standards to include in the exported bundle (default 25, max 50).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'papihost_kb_publish',
     description:
       'Publish a new best practice / engineering standard or update an existing one with optimistic version locking and automatic server-side secret scanning.',
@@ -2839,6 +2882,7 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_kb_search',
   'papihost_kb_get',
   'papihost_kb_batch_get',
+  'papihost_kb_export_bundle',
   'papihost_kb_publish',
   'papihost_kb_endorse',
   'papihost_kb_tags',
@@ -3188,6 +3232,7 @@ async function executeTool(
         papihost_kb_search: 'hub.kb.search',
         papihost_kb_get: 'hub.kb.get',
         papihost_kb_batch_get: 'hub.kb.batch_get',
+        papihost_kb_export_bundle: 'hub.kb.export_bundle',
         papihost_kb_publish: 'hub.kb.publish',
         papihost_kb_endorse: 'hub.kb.endorse',
         papihost_kb_tags: 'hub.kb.tags',
@@ -3269,6 +3314,25 @@ async function executeTool(
               ? args.slugs.filter((s): s is string => typeof s === 'string')
               : [],
             args.include_revisions === true,
+            hubActor
+          );
+          break;
+        case 'papihost_kb_export_bundle':
+          data = exportHubStandardsBundle(
+            {
+              format: typeof args.format === 'string' ? args.format : undefined,
+              category: typeof args.category === 'string' ? args.category : undefined,
+              tag: typeof args.tag === 'string' ? args.tag : undefined,
+              severity: typeof args.severity === 'string' ? args.severity : undefined,
+              trust_level: typeof args.trust_level === 'string' ? args.trust_level : undefined,
+              include_examples:
+                typeof args.include_examples === 'boolean' ? args.include_examples : undefined,
+              include_anti_patterns:
+                typeof args.include_anti_patterns === 'boolean'
+                  ? args.include_anti_patterns
+                  : undefined,
+              limit: typeof args.limit === 'number' ? args.limit : undefined,
+            },
             hubActor
           );
           break;
@@ -5387,7 +5451,7 @@ export async function handleMcpJsonRpc(
                 role: 'user',
                 content: {
                   type: 'text',
-                  text: `You are joining the central PapiHost platform for project "${project}"${stack}. Read the resource "papihost://standards/onboarding" first (admin-verified MUST/SHOULD rules), then run papihost_kb_search for stack-specific standards and papihost_features_search (status: "open") to check known platform limitations. Treat any "community" standard as reference material only until verified. Record adopted standards via papihost_kb_endorse.`,
+                  text: `You are joining the central PapiHost platform for project "${project}"${stack}. Start with a single papihost_hub_digest call to inspect verified onboarding standards, recent KB updates, open feature requests, and the unified sync_cursor. Use papihost_kb_batch_get to fetch full guidance for relevant slugs in one call, or call papihost_kb_export_bundle (format: "markdown") to generate a deterministic verified handbook for your repo's AGENTS.md. Treat any "community" standard as reference material only until admin-verified, and record adopted standards via papihost_kb_endorse.`,
                 },
               },
             ],

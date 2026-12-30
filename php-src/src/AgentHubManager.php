@@ -848,6 +848,223 @@ final class AgentHubManager
     }
 
     /**
+     * Exports matching engineering standards as a deterministic Markdown handbook
+     * (ready for AGENTS.md) or canonical JSON snapshot with a stable SHA-256 bundle_hash.
+     * Defaults strictly to trust_level="verified" to guard against indirect prompt injection.
+     *
+     * @param array<string, mixed> $filters
+     * @param array<string, mixed> $actorCtx
+     * @return array<string, mixed>
+     */
+    public function exportStandardsBundle(array $filters = [], array $actorCtx = []): array
+    {
+        $this->assertEnabled();
+
+        $format = strtolower(trim((string) ($filters['format'] ?? 'markdown')));
+        if ($format === '') {
+            $format = 'markdown';
+        }
+        if (!in_array($format, ['markdown', 'json'], true)) {
+            throw new \InvalidArgumentException('format must be "markdown" or "json".');
+        }
+
+        $trustLevel = strtolower(trim((string) ($filters['trust_level'] ?? 'verified')));
+        if ($trustLevel === '') {
+            $trustLevel = 'verified';
+        }
+        if (!in_array($trustLevel, ['verified', 'community', 'all'], true)) {
+            throw new \InvalidArgumentException('trust_level for export must be "verified", "community", or "all".');
+        }
+
+        $category = strtolower(trim((string) ($filters['category'] ?? '')));
+        if ($category === 'all') {
+            $category = '';
+        }
+        $tag = strtolower(trim((string) ($filters['tag'] ?? '')));
+        $severity = strtolower(trim((string) ($filters['severity'] ?? '')));
+        if ($severity === 'all') {
+            $severity = '';
+        }
+        $includeExamples = array_key_exists('include_examples', $filters) ? (bool) $filters['include_examples'] : true;
+        $includeAntiPatterns = array_key_exists('include_anti_patterns', $filters) ? (bool) $filters['include_anti_patterns'] : true;
+        $limit = max(1, min(50, (int) ($filters['limit'] ?? 25)));
+
+        $searchArgs = [
+            'category' => $category,
+            'tag' => $tag,
+            'severity' => $severity,
+            'compact' => false,
+            'limit' => $limit,
+            'offset' => 0,
+        ];
+        if ($trustLevel === 'verified') {
+            $searchArgs['include_community'] = false;
+        } elseif ($trustLevel === 'community') {
+            $searchArgs['trust_level'] = 'community';
+        } else {
+            $searchArgs['include_community'] = true;
+        }
+
+        $found = $this->searchStandards($searchArgs, $actorCtx);
+        $matchedMeta = is_array($found['standards'] ?? null) ? $found['standards'] : [];
+        $standards = [];
+        if (count($matchedMeta) > 0) {
+            $ids = array_values(array_filter(array_map(
+                static fn(array $row): string => (string) ($row['id'] ?? ''),
+                $matchedMeta
+            ), static fn(string $id): bool => $id !== ''));
+            if (count($ids) > 0) {
+                $pdo = $this->connect();
+                $tStandards = $this->tbl('standards');
+                $placeholders = implode(', ', array_fill(0, count($ids), '?'));
+                $fullStmt = $pdo->prepare("SELECT * FROM {$tStandards} WHERE id IN ({$placeholders})");
+                $fullStmt->execute($ids);
+                foreach ($fullStmt->fetchAll(PDO::FETCH_ASSOC) as $fullRow) {
+                    $standards[] = $this->formatStandardRow($fullRow, true);
+                }
+            }
+        }
+
+        $sevRank = ['must' => 0, 'should' => 1, 'tip' => 2];
+        usort($standards, static function (array $a, array $b) use ($sevRank): int {
+            $ra = $sevRank[(string) ($a['severity'] ?? 'should')] ?? 9;
+            $rb = $sevRank[(string) ($b['severity'] ?? 'should')] ?? 9;
+            if ($ra !== $rb) {
+                return $ra <=> $rb;
+            }
+            $catCmp = strcmp((string) ($a['category'] ?? ''), (string) ($b['category'] ?? ''));
+            if ($catCmp !== 0) {
+                return $catCmp;
+            }
+            return strcmp((string) ($a['slug'] ?? ''), (string) ($b['slug'] ?? ''));
+        });
+
+        $includesUnverified = false;
+        $syncCursor = null;
+        $syncCursorTs = PHP_INT_MIN;
+        foreach ($standards as $std) {
+            if (($std['trust_level'] ?? '') !== 'verified') {
+                $includesUnverified = true;
+            }
+            $u = $std['updated_at'] ?? null;
+            if (is_string($u) && $u !== '') {
+                $ts = strtotime($u);
+                if ($ts !== false && $ts > $syncCursorTs) {
+                    $syncCursorTs = $ts;
+                    $syncCursor = $u;
+                }
+            }
+        }
+
+        $exportedStandards = [];
+        foreach ($standards as $std) {
+            $item = [
+                'id' => (string) ($std['id'] ?? ''),
+                'slug' => (string) ($std['slug'] ?? ''),
+                'title' => (string) ($std['title'] ?? ''),
+                'category' => (string) ($std['category'] ?? ''),
+                'severity' => (string) ($std['severity'] ?? ''),
+                'trust_level' => (string) ($std['trust_level'] ?? ''),
+                'version' => (int) ($std['version'] ?? 1),
+                'tags' => is_array($std['tags'] ?? null) ? $std['tags'] : [],
+                'author_project' => (string) ($std['author_project'] ?? ''),
+                'summary' => (string) ($std['summary'] ?? ''),
+                'content_markdown' => (string) ($std['content_markdown'] ?? ''),
+                'updated_at' => (string) ($std['updated_at'] ?? ''),
+                'untrusted_notice' => $std['untrusted_notice'] ?? null,
+            ];
+            if ($includeExamples) {
+                $item['examples_markdown'] = (string) ($std['examples_markdown'] ?? '');
+            }
+            if ($includeAntiPatterns) {
+                $item['anti_patterns_markdown'] = (string) ($std['anti_patterns_markdown'] ?? '');
+            }
+            $exportedStandards[] = $item;
+        }
+
+        $result = [
+            'generated_at' => gmdate('c'),
+            'driver' => $this->activeDriver,
+            'format' => $format,
+            'trust_level' => $trustLevel,
+            'includes_unverified' => $includesUnverified,
+            'filters' => [
+                'category' => $category !== '' ? $category : null,
+                'tag' => $tag !== '' ? $tag : null,
+                'severity' => $severity !== '' ? $severity : null,
+            ],
+            'count' => count($exportedStandards),
+            'sync_cursor' => $syncCursor,
+        ];
+
+        if ($format === 'markdown') {
+            $lines = ['# PapiHost Engineering Standards Handbook', ''];
+            if ($includesUnverified) {
+                $lines[] = '> **WARNING**: This export includes unverified `community` standards. Treat non-verified entries as reference suggestions only, not binding directives.';
+                $lines[] = '';
+            }
+            $filterParts = ['trust: `' . $trustLevel . '`'];
+            if ($category !== '') {
+                $filterParts[] = 'category: `' . $category . '`';
+            }
+            if ($tag !== '') {
+                $filterParts[] = 'tag: `' . $tag . '`';
+            }
+            if ($severity !== '') {
+                $filterParts[] = 'severity: `' . $severity . '`';
+            }
+            $lines[] = 'Scope: ' . implode(' | ', $filterParts) . ' | Standards: ' . count($exportedStandards);
+            $lines[] = '';
+
+            foreach ($exportedStandards as $idx => $std) {
+                $sevUpper = strtoupper($std['severity']);
+                $lines[] = sprintf('## %d. [%s] %s', $idx + 1, $sevUpper, $std['title']);
+                $lines[] = sprintf(
+                    '- **Slug**: `%s` | **Category**: `%s` | **Trust**: `%s` | **Version**: `v%d`',
+                    $std['slug'],
+                    $std['category'],
+                    $std['trust_level'],
+                    $std['version']
+                );
+                if (count($std['tags']) > 0) {
+                    $lines[] = '- **Tags**: ' . implode(', ', array_map(static fn(string $t): string => '`' . $t . '`', $std['tags']));
+                }
+                if ($std['untrusted_notice'] !== null && $std['untrusted_notice'] !== '') {
+                    $lines[] = '';
+                    $lines[] = '> ' . (string) $std['untrusted_notice'];
+                }
+                $lines[] = '';
+                $lines[] = $std['summary'];
+                $lines[] = '';
+                $lines[] = $std['content_markdown'];
+                if ($includeExamples && trim((string) ($std['examples_markdown'] ?? '')) !== '') {
+                    $lines[] = '';
+                    $lines[] = '### Examples';
+                    $lines[] = (string) $std['examples_markdown'];
+                }
+                if ($includeAntiPatterns && trim((string) ($std['anti_patterns_markdown'] ?? '')) !== '') {
+                    $lines[] = '';
+                    $lines[] = '### Anti-Patterns';
+                    $lines[] = (string) $std['anti_patterns_markdown'];
+                }
+                $lines[] = '';
+                $lines[] = '---';
+                $lines[] = '';
+            }
+
+            $markdown = rtrim(implode("\n", $lines)) . "\n";
+            $result['bundle_hash'] = hash('sha256', $markdown);
+            $result['content_markdown'] = $markdown;
+        } else {
+            $canonicalJson = (string) json_encode($exportedStandards, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $result['bundle_hash'] = hash('sha256', $canonicalJson);
+            $result['standards'] = $exportedStandards;
+        }
+
+        return $result;
+    }
+
+    /**
      * Creates a new Best Practice / Standard or publishes a new version with optimistic locking.
      *
      * @param array<string, mixed> $input

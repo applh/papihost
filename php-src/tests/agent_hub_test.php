@@ -327,9 +327,41 @@ try {
 }
 assertTrue($badEventTypeRejected, 'Invalid event_type filter must be rejected');
 
-echo "PASS: agent_hub_test.php (13/13 assertions passed)\n";
+// 14. Deterministic Markdown / JSON Standards Bundle Export
+$mdExport1 = $hub->exportStandardsBundle([], ['tier' => 'member', 'actor' => 'member:grace', 'member_id' => 'grace']);
+$mdExport2 = $hub->exportStandardsBundle([], ['tier' => 'member', 'actor' => 'member:grace', 'member_id' => 'grace']);
+assertTrue($mdExport1['format'] === 'markdown' && $mdExport1['trust_level'] === 'verified', 'Export defaults to verified markdown');
+assertTrue($mdExport1['includes_unverified'] === false, 'Default verified export sets includes_unverified=false');
+assertTrue($mdExport1['count'] >= 1, 'Verified export contains at least one verified standard');
+assertTrue(strlen((string) $mdExport1['bundle_hash']) === 64 && $mdExport1['bundle_hash'] === $mdExport2['bundle_hash'], 'Export produces deterministic SHA-256 bundle_hash');
+assertTrue(str_contains((string) $mdExport1['content_markdown'], '# PapiHost Engineering Standards Handbook'), 'Markdown export includes handbook heading');
+assertTrue(!str_contains((string) $mdExport1['content_markdown'], $privSlug), 'Other member export never leaks member_only standards');
+assertTrue(!str_contains((string) $mdExport1['content_markdown'], '> **WARNING**'), 'Verified-only export omits unverified warning banner');
 
+$jsonExport = $hub->exportStandardsBundle(
+    ['format' => 'json', 'trust_level' => 'all', 'include_examples' => false],
+    ['tier' => 'member', 'actor' => 'member:ada', 'member_id' => 'ada']
+);
+assertTrue($jsonExport['format'] === 'json' && $jsonExport['includes_unverified'] === true, 'All-trust JSON export flags includes_unverified=true');
+$sawHydratedPrivate = false;
+foreach ($jsonExport['standards'] as $expStd) {
+    assertTrue(trim((string) ($expStd['content_markdown'] ?? '')) !== '', 'Exported standards hydrate full content_markdown body');
+    assertTrue(!array_key_exists('examples_markdown', $expStd), 'include_examples=false omits examples_markdown');
+    if (($expStd['slug'] ?? '') === $privSlug) {
+        $sawHydratedPrivate = true;
+    }
+}
+assertTrue($sawHydratedPrivate, 'Owner JSON export includes own member_only standard with hydrated body');
 
+$mdAllExport = $hub->exportStandardsBundle(['trust_level' => 'all'], ['tier' => 'admin', 'actor' => 'root_admin']);
+assertTrue(str_contains((string) $mdAllExport['content_markdown'], '> **WARNING**'), 'Non-verified Markdown export includes explicit caution banner');
 
+$badExportFormatRejected = false;
+try {
+    $hub->exportStandardsBundle(['format' => 'yaml']);
+} catch (\InvalidArgumentException $e) {
+    $badExportFormatRejected = str_contains($e->getMessage(), 'format must be');
+}
+assertTrue($badExportFormatRejected, 'Invalid export format must be rejected');
 
-
+echo "PASS: agent_hub_test.php (14/14 assertions passed)\n";

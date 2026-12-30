@@ -94,6 +94,9 @@ const READ_ONLY_TOOL_SUFFIXES = [
   '_check_updates',
   '_tags',
   '_stats',
+  '_digest',
+  '_activity',
+  '_export_bundle',
 ];
 
 const DESTRUCTIVE_TOOL_KEYWORDS = [
@@ -164,6 +167,13 @@ const CAMEL_AND_SHORTHAND_ALIASES: Record<string, string> = {
   mariadbAlias: 'mariadb_alias',
   tablePrefix: 'table_prefix',
   migrateFromSqlite: 'migrate_from_sqlite',
+  updatedSince: 'updated_since',
+  sortBy: 'sort_by',
+  includeRevisions: 'include_revisions',
+  eventType: 'event_type',
+  onboardingOnly: 'onboarding_only',
+  includeExamples: 'include_examples',
+  includeAntiPatterns: 'include_anti_patterns',
 };
 
 function normalizeStringList(

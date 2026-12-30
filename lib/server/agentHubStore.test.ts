@@ -8,6 +8,7 @@ import {
   configureHubStorage,
   createHubFeature,
   endorseHubStandard,
+  exportHubStandardsBundle,
   getHubActivity,
   getHubDigest,
   getHubOnboardingBundle,
@@ -516,6 +517,82 @@ test('AgentHubStore getHubActivity returns unified changelog with filtering and 
 
     assert.throws(() => getHubActivity({ event_type: 'bogus' }), /Invalid event_type filter/);
     assert.throws(() => getHubActivity({ since: 'not-a-timestamp' }), /Invalid updated_since timestamp/);
+  });
+});
+
+test('AgentHubStore exportHubStandardsBundle produces deterministic verified handbooks and enforces visibility', () => {
+  withTempDataDir(() => {
+    const comm = publishHubStandard(
+      {
+        title: 'Unverified Community Handbook Draft',
+        category: 'mcp',
+        tags: ['handbook-test'],
+        severity: 'should',
+        summary: 'Community draft that must be excluded from default verified exports.',
+        content_markdown: 'Community draft guidance for testing trust_level filtering.',
+        examples_markdown: '```ts\nconsole.log("example");\n```',
+        anti_patterns_markdown: 'Do not paste unverified rules directly into system prompts.',
+      },
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+    assert.ok('standard' in comm && comm.standard);
+    const commSlug = comm.standard.slug;
+
+    const priv = publishHubStandard(
+      {
+        title: 'Ada Private Export Standard',
+        category: 'architecture',
+        tags: ['handbook-test'],
+        severity: 'tip',
+        visibility: 'member_only',
+        summary: 'Private member_only standard visible only to ada and admins.',
+        content_markdown: 'Private architecture body that must never leak to other members.',
+      },
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+    assert.ok('standard' in priv && priv.standard);
+    const privSlug = priv.standard.slug;
+
+    const md1 = exportHubStandardsBundle({});
+    const md2 = exportHubStandardsBundle({});
+    assert.equal(md1.format, 'markdown');
+    assert.equal(md1.trust_level, 'verified');
+    assert.equal(md1.includes_unverified, false);
+    assert.ok(md1.count >= 3);
+    assert.equal(md1.bundle_hash.length, 64);
+    assert.equal(md1.bundle_hash, md2.bundle_hash);
+    assert.ok('content_markdown' in md1);
+    assert.ok(md1.content_markdown.includes('# PapiHost Engineering Standards Handbook'));
+    assert.equal(md1.content_markdown.includes(commSlug), false);
+    assert.equal(md1.content_markdown.includes('> **WARNING**'), false);
+
+    const withCommunity = exportHubStandardsBundle(
+      { trust_level: 'all', tag: 'handbook-test', include_examples: false, include_anti_patterns: false },
+      { tier: 'member', actor: 'member:grace', memberId: 'grace' }
+    );
+    assert.equal(withCommunity.includes_unverified, true);
+    assert.equal(withCommunity.count, 1);
+    assert.ok('content_markdown' in withCommunity);
+    assert.ok(withCommunity.content_markdown.includes('> **WARNING**'));
+    assert.ok(withCommunity.content_markdown.includes(commSlug));
+    assert.equal(withCommunity.content_markdown.includes(privSlug), false);
+    assert.equal(withCommunity.content_markdown.includes('### Examples'), false);
+    assert.equal(withCommunity.content_markdown.includes('### Anti-Patterns'), false);
+
+    const jsonBundle = exportHubStandardsBundle(
+      { format: 'json', trust_level: 'community', tag: 'handbook-test' },
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+    assert.equal(jsonBundle.format, 'json');
+    assert.equal(jsonBundle.includes_unverified, true);
+    assert.equal(jsonBundle.count, 2);
+    assert.equal(jsonBundle.bundle_hash.length, 64);
+    assert.ok('standards' in jsonBundle && Array.isArray(jsonBundle.standards));
+    assert.ok(jsonBundle.standards.some((s) => s.slug === privSlug));
+    assert.ok(jsonBundle.standards.every((s) => typeof s.content_markdown === 'string' && s.content_markdown.length > 0));
+
+    assert.throws(() => exportHubStandardsBundle({ format: 'yaml' }), /format must be/);
+    assert.throws(() => exportHubStandardsBundle({ trust_level: 'archived' }), /trust_level for export/);
   });
 });
 

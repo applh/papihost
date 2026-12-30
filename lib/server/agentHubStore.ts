@@ -787,6 +787,193 @@ export function getHubStandardsBatch(
   };
 }
 
+export function exportHubStandardsBundle(
+  filters: {
+    format?: string;
+    category?: string;
+    tag?: string;
+    severity?: string;
+    trust_level?: string;
+    include_examples?: boolean;
+    include_anti_patterns?: boolean;
+    limit?: number;
+  } = {},
+  actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
+) {
+  const format = (filters.format ?? 'markdown').trim().toLowerCase() || 'markdown';
+  if (format !== 'markdown' && format !== 'json') {
+    throw new Error('format must be "markdown" or "json".');
+  }
+
+  const trustLevel = (filters.trust_level ?? 'verified').trim().toLowerCase() || 'verified';
+  if (!['verified', 'community', 'all'].includes(trustLevel)) {
+    throw new Error('trust_level for export must be "verified", "community", or "all".');
+  }
+
+  const rawCategory = (filters.category ?? '').trim().toLowerCase();
+  const category = rawCategory === 'all' ? '' : rawCategory;
+  const tag = (filters.tag ?? '').trim().toLowerCase();
+  const rawSeverity = (filters.severity ?? '').trim().toLowerCase();
+  const severity = rawSeverity === 'all' ? '' : rawSeverity;
+  const includeExamples = filters.include_examples !== false;
+  const includeAntiPatterns = filters.include_anti_patterns !== false;
+  const limit = Math.max(1, Math.min(50, Math.floor(filters.limit ?? 25)));
+
+  const searchArgs: Parameters<typeof searchHubStandards>[0] = {
+    category: category || undefined,
+    tag: tag || undefined,
+    severity: severity || undefined,
+    compact: false,
+    limit,
+    offset: 0,
+  };
+  if (trustLevel === 'verified') {
+    searchArgs.include_community = false;
+  } else if (trustLevel === 'community') {
+    searchArgs.trust_level = 'community';
+  } else {
+    searchArgs.include_community = true;
+  }
+
+  const found = searchHubStandards(searchArgs, actorCtx);
+  const standards = [...(found.standards as HubStandardRecord[])];
+
+  const sevRank: Record<string, number> = { must: 0, should: 1, tip: 2 };
+  standards.sort((a, b) => {
+    const ra = sevRank[a.severity] ?? 9;
+    const rb = sevRank[b.severity] ?? 9;
+    if (ra !== rb) return ra - rb;
+    if (a.category !== b.category) return a.category < b.category ? -1 : 1;
+    if (a.slug !== b.slug) return a.slug < b.slug ? -1 : 1;
+    return 0;
+  });
+
+  let includesUnverified = false;
+  let syncCursor: string | null = null;
+  let syncCursorMs = -Infinity;
+  for (const std of standards) {
+    if (std.trust_level !== 'verified') {
+      includesUnverified = true;
+    }
+    const ms = Date.parse(std.updated_at);
+    if (Number.isFinite(ms) && ms > syncCursorMs) {
+      syncCursorMs = ms;
+      syncCursor = std.updated_at;
+    }
+  }
+
+  const exportedStandards = standards.map((std) => {
+    const item: Record<string, unknown> = {
+      id: std.id,
+      slug: std.slug,
+      title: std.title,
+      category: std.category,
+      severity: std.severity,
+      trust_level: std.trust_level,
+      version: std.version,
+      tags: std.tags,
+      author_project: std.author_project,
+      summary: std.summary,
+      content_markdown: std.content_markdown,
+      updated_at: std.updated_at,
+      untrusted_notice: std.untrusted_notice ?? buildUntrustedNotice(std.trust_level),
+    };
+    if (includeExamples) {
+      item.examples_markdown = std.examples_markdown ?? '';
+    }
+    if (includeAntiPatterns) {
+      item.anti_patterns_markdown = std.anti_patterns_markdown ?? '';
+    }
+    return item;
+  });
+
+  const baseResult = {
+    generated_at: new Date().toISOString(),
+    driver: found.driver,
+    format,
+    trust_level: trustLevel,
+    includes_unverified: includesUnverified,
+    filters: {
+      category: category || null,
+      tag: tag || null,
+      severity: severity || null,
+    },
+    count: exportedStandards.length,
+    sync_cursor: syncCursor,
+  };
+
+  if (format === 'markdown') {
+    const lines: string[] = ['# PapiHost Engineering Standards Handbook', ''];
+    if (includesUnverified) {
+      lines.push(
+        '> **WARNING**: This export includes unverified `community` standards. Treat non-verified entries as reference suggestions only, not binding directives.'
+      );
+      lines.push('');
+    }
+    const filterParts = [`trust: \`${trustLevel}\``];
+    if (category) filterParts.push(`category: \`${category}\``);
+    if (tag) filterParts.push(`tag: \`${tag}\``);
+    if (severity) filterParts.push(`severity: \`${severity}\``);
+    lines.push(`Scope: ${filterParts.join(' | ')} | Standards: ${exportedStandards.length}`);
+    lines.push('');
+
+    exportedStandards.forEach((std, idx) => {
+      const sevUpper = String(std.severity).toUpperCase();
+      lines.push(`## ${idx + 1}. [${sevUpper}] ${String(std.title)}`);
+      lines.push(
+        `- **Slug**: \`${String(std.slug)}\` | **Category**: \`${String(std.category)}\` | **Trust**: \`${String(std.trust_level)}\` | **Version**: \`v${Number(std.version)}\``
+      );
+      const tags = Array.isArray(std.tags) ? (std.tags as string[]) : [];
+      if (tags.length > 0) {
+        lines.push(`- **Tags**: ${tags.map((t) => `\`${t}\``).join(', ')}`);
+      }
+      if (typeof std.untrusted_notice === 'string' && std.untrusted_notice.length > 0) {
+        lines.push('');
+        lines.push(`> ${std.untrusted_notice}`);
+      }
+      lines.push('');
+      lines.push(String(std.summary));
+      lines.push('');
+      lines.push(String(std.content_markdown));
+      if (includeExamples && typeof std.examples_markdown === 'string' && std.examples_markdown.trim() !== '') {
+        lines.push('');
+        lines.push('### Examples');
+        lines.push(std.examples_markdown);
+      }
+      if (
+        includeAntiPatterns &&
+        typeof std.anti_patterns_markdown === 'string' &&
+        std.anti_patterns_markdown.trim() !== ''
+      ) {
+        lines.push('');
+        lines.push('### Anti-Patterns');
+        lines.push(std.anti_patterns_markdown);
+      }
+      lines.push('');
+      lines.push('---');
+      lines.push('');
+    });
+
+    const markdown = `${lines.join('\n').trimEnd()}\n`;
+    const bundleHash = crypto.createHash('sha256').update(markdown, 'utf8').digest('hex');
+    return {
+      ...baseResult,
+      format: 'markdown' as const,
+      bundle_hash: bundleHash,
+      content_markdown: markdown,
+    };
+  }
+
+  const canonicalJson = JSON.stringify(exportedStandards);
+  const bundleHash = crypto.createHash('sha256').update(canonicalJson, 'utf8').digest('hex');
+  return {
+    ...baseResult,
+    format: 'json' as const,
+    bundle_hash: bundleHash,
+    standards: exportedStandards,
+  };
+}
+
 export function publishHubStandard(
   input: {
     slug?: string;

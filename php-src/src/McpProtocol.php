@@ -96,6 +96,11 @@ final class McpProtocol
         'migrateFromSqlite' => 'migrate_from_sqlite',
         'updatedSince' => 'updated_since',
         'sortBy' => 'sort_by',
+        'includeRevisions' => 'include_revisions',
+        'eventType' => 'event_type',
+        'onboardingOnly' => 'onboarding_only',
+        'includeExamples' => 'include_examples',
+        'includeAntiPatterns' => 'include_anti_patterns',
     ];
 
     /**
