@@ -6,6 +6,7 @@ import {
   getHubStandard,
   publishHubStandard,
   reviewHubStandard,
+  reviewHubStandardsBatch,
   searchHubStandards,
 } from '@/lib/server/agentHubStore';
 import { recordActivity } from '@/lib/server/hosts';
@@ -43,6 +44,22 @@ const PatchStandardSchema = z.discriminatedUnion('operation', [
     trust_level: z.enum(['verified', 'community', 'deprecated', 'archived']),
     moderation_notes: z.string().max(1000).optional(),
     supersedes_slug: z.string().max(80).nullable().optional(),
+    dry_run: z.boolean().optional(),
+  }),
+  z.object({
+    operation: z.literal('review_batch'),
+    hostId: z.string().max(64).optional(),
+    items: z
+      .array(
+        z.object({
+          slug: z.string().min(1).max(80),
+          trust_level: z.enum(['verified', 'community', 'deprecated', 'archived']),
+          moderation_notes: z.string().max(1000).optional(),
+          supersedes_slug: z.string().max(80).nullable().optional(),
+        })
+      )
+      .min(1)
+      .max(25),
     dry_run: z.boolean().optional(),
   }),
   z.object({
@@ -209,6 +226,51 @@ export const PATCH = withAdminRoute(async (req) => {
       return NextResponse.json({ ok: true, ...result });
     } catch (err) {
       return jsonError(err instanceof Error ? err.message : 'Failed to review standard.', 400);
+    }
+  }
+
+  if (data.operation === 'review_batch') {
+    if (data.hostId) {
+      const res = await callPhpAgent(
+        data.hostId,
+        'hub.kb.review_batch',
+        {
+          items: data.items,
+          dry_run: data.dry_run,
+        },
+        'console-admin'
+      );
+      if (!res.ok) return jsonError(res.error || 'Failed to batch-review standards.', res.httpStatus || 400);
+      if (!data.dry_run) {
+        recordActivity({
+          actor: 'console-admin',
+          hostId: data.hostId,
+          action: 'hub.kb.review_batch',
+          status: 'ok',
+          detail: `Batch-reviewed ${data.items.length} standard(s) on host ${data.hostId}`,
+        });
+      }
+      return NextResponse.json({ ok: true, ...(res.data as Record<string, unknown>) });
+    }
+    try {
+      const result = reviewHubStandardsBatch(
+        {
+          items: data.items,
+          dry_run: data.dry_run,
+        },
+        { tier: 'root_admin', actor: 'console-admin' }
+      );
+      if (!data.dry_run) {
+        recordActivity({
+          actor: 'console-admin',
+          action: 'hub.kb.review_batch',
+          status: 'ok',
+          detail: `Batch-reviewed ${result.count} standard(s) (${result.error_count} error(s))`,
+        });
+      }
+      return NextResponse.json({ ok: true, ...result });
+    } catch (err) {
+      return jsonError(err instanceof Error ? err.message : 'Failed to batch-review standards.', 400);
     }
   }
 

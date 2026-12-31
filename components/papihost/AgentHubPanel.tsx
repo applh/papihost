@@ -143,7 +143,10 @@ function renderInlineCode(text: string): React.ReactNode[] {
   });
 }
 
-function renderMarkdownBlocks(markdown: string) {
+function renderMarkdownBlocks(markdown?: string | null) {
+  if (!markdown || !markdown.trim()) {
+    return null;
+  }
   const parts = markdown.split(/(```[\s\S]*?```)/g);
   return (
     <div className="space-y-3 text-sm leading-relaxed text-slate-700">
@@ -244,7 +247,13 @@ export default function AgentHubPanel({
     },
     [onTabChange]
   );
-  const [targetScope, setTargetScope] = useState<'control_plane' | 'php_host'>('control_plane');
+  const [scopePreference, setScopePreference] = useState<'auto' | 'control_plane' | 'php_host'>('auto');
+  const targetScope: 'control_plane' | 'php_host' =
+    scopePreference === 'control_plane'
+      ? 'control_plane'
+      : activeHost?.id
+        ? 'php_host'
+        : 'control_plane';
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -253,6 +262,10 @@ export default function AgentHubPanel({
   const [storage, setStorage] = useState<StorageStatusPayload | null>(null);
   const [mariaDbAliases, setMariaDbAliases] = useState<MariaDbAliasOption[]>([]);
   const [standards, setStandards] = useState<HubStandardRecord[]>([]);
+  const [extraTrustState, setExtraTrustState] = useState<{
+    key: string;
+    items: HubStandardRecord[];
+  } | null>(null);
   const [features, setFeatures] = useState<HubFeatureRequestRecord[]>([]);
 
   // Standards filters & selection
@@ -260,8 +273,13 @@ export default function AgentHubPanel({
   const [stdCategory, setStdCategory] = useState<string>('all');
   const [stdTrust, setStdTrust] = useState<string>('all');
   const [selectedStdSlug, setSelectedStdSlug] = useState<string | null>(null);
+  const [selectedStdDetail, setSelectedStdDetail] = useState<HubStandardRecord | null>(null);
+  const [failedDetailSlug, setFailedDetailSlug] = useState<string | null>(null);
   const [selectedStdRevisions, setSelectedStdRevisions] = useState<HubStandardRevision[]>([]);
   const [showPublishForm, setShowPublishForm] = useState(false);
+  const [checkedSlugs, setCheckedSlugs] = useState<string[]>([]);
+  const [batchReviewNotes, setBatchReviewNotes] = useState('');
+  const [batchReviewBusy, setBatchReviewBusy] = useState(false);
 
   // Publish standard form
   const [pubTitle, setPubTitle] = useState('');
@@ -437,10 +455,68 @@ export default function AgentHubPanel({
     };
   }, [applyOverviewPayload, hostQuerySuffix, token]);
 
-  // Load standard revisions when selection changes
-  const selectedStandard = useMemo(
-    () => standards.find((s) => s.slug === selectedStdSlug) ?? null,
-    [standards, selectedStdSlug]
+  // Fetch deprecated/archived standards on demand since default overview fetches verified + community
+  const extraTrustKey =
+    stdTrust === 'deprecated' || stdTrust === 'archived'
+      ? `${targetScope}:${activeHost?.id ?? ''}:${stdTrust}`
+      : null;
+
+  useEffect(() => {
+    if (!extraTrustKey) {
+      return;
+    }
+    let cancelled = false;
+    const qs = new URLSearchParams({ trust_level: stdTrust });
+    if (targetScope === 'php_host' && activeHost?.id) {
+      qs.set('hostId', activeHost.id);
+    }
+    fetch(`/api/hub/standards?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return;
+        const items = data.ok && Array.isArray(data.standards)
+          ? (data.standards as HubStandardRecord[])
+          : [];
+        setExtraTrustState({ key: extraTrustKey, items });
+      })
+      .catch(() => {
+        if (!cancelled) setExtraTrustState({ key: extraTrustKey, items: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [extraTrustKey, stdTrust, targetScope, activeHost?.id, token]);
+
+  const activeStandardsPool = useMemo(
+    () =>
+      extraTrustKey && extraTrustState?.key === extraTrustKey
+        ? extraTrustState.items
+        : extraTrustKey
+          ? []
+          : standards,
+    [extraTrustKey, extraTrustState, standards]
+  );
+
+  // Load full standard content & revisions when selection changes
+  const selectedStandardSummary = useMemo(
+    () => activeStandardsPool.find((s) => s.slug === selectedStdSlug) ?? null,
+    [activeStandardsPool, selectedStdSlug]
+  );
+
+  const selectedStandard = useMemo(() => {
+    if (selectedStdDetail && selectedStdDetail.slug === selectedStdSlug) {
+      return selectedStdDetail;
+    }
+    return selectedStandardSummary;
+  }, [selectedStdDetail, selectedStdSlug, selectedStandardSummary]);
+
+  const selectedStdDetailLoading = Boolean(
+    selectedStdSlug &&
+      selectedStdDetail?.slug !== selectedStdSlug &&
+      failedDetailSlug !== selectedStdSlug &&
+      !selectedStandardSummary?.content_markdown
   );
 
   useEffect(() => {
@@ -457,18 +533,24 @@ export default function AgentHubPanel({
     })
       .then((r) => r.json())
       .then((data) => {
-        if (cancelled || !data.ok) return;
+        if (cancelled) return;
+        if (!data.ok) {
+          setFailedDetailSlug(selectedStdSlug);
+          return;
+        }
         if (Array.isArray(data.revisions)) {
           setSelectedStdRevisions(data.revisions as HubStandardRevision[]);
         }
         const std = data.standard as HubStandardRecord | undefined;
         if (std) {
+          setSelectedStdDetail(std);
+          setFailedDetailSlug(null);
           setReviewTrust(std.trust_level);
           setReviewNotes(std.moderation_notes || '');
         }
       })
       .catch(() => {
-        // Ignore transient detail fetch failure
+        if (!cancelled) setFailedDetailSlug(selectedStdSlug);
       });
     return () => {
       cancelled = true;
@@ -517,16 +599,16 @@ export default function AgentHubPanel({
 
   const filteredStandards = useMemo(() => {
     const q = stdQuery.trim().toLowerCase();
-    return standards.filter((s) => {
+    return activeStandardsPool.filter((s) => {
       if (stdCategory !== 'all' && s.category !== stdCategory) return false;
       if (stdTrust !== 'all' && s.trust_level !== stdTrust) return false;
       if (q) {
-        const hay = `${s.title} ${s.slug} ${s.summary} ${s.tags.join(' ')} ${s.author_project}`.toLowerCase();
+        const hay = `${s.title} ${s.slug} ${s.summary} ${(s.tags || []).join(' ')} ${s.author_project || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [standards, stdQuery, stdCategory, stdTrust]);
+  }, [activeStandardsPool, stdQuery, stdCategory, stdTrust]);
 
   const filteredFeatures = useMemo(() => {
     const q = featQuery.trim().toLowerCase();
@@ -646,9 +728,59 @@ export default function AgentHubPanel({
         return;
       }
       setBanner(`Updated "${selectedStandard.slug}" trust level to ${reviewTrust}.`);
+      setSelectedStdDetail(null);
       await loadHubOverview();
     } finally {
       setStdActionBusy(false);
+    }
+  }
+
+  function toggleCheckedSlug(slug: string) {
+    setCheckedSlugs((prev) =>
+      prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug].slice(0, 25)
+    );
+  }
+
+  async function handleBatchReview(targetTrust: HubTrustLevel) {
+    if (checkedSlugs.length === 0) return;
+    setBatchReviewBusy(true);
+    setError(null);
+    try {
+      const notes = batchReviewNotes.trim();
+      const items = checkedSlugs.slice(0, 25).map((slug) => ({
+        slug,
+        trust_level: targetTrust,
+        ...(notes ? { moderation_notes: notes } : {}),
+      }));
+      const res = await fetch('/api/hub/standards', {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({
+          operation: 'review_batch',
+          ...activeHostIdPayload,
+          items,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setError(data.error || 'Failed to batch-review selected standards.');
+        return;
+      }
+      const appliedCount = typeof data.count === 'number' ? data.count : items.length;
+      const errCount = typeof data.error_count === 'number' ? data.error_count : 0;
+      setCheckedSlugs([]);
+      setBatchReviewNotes('');
+      setSelectedStdDetail(null);
+      setBanner(
+        `Batch moderation complete: updated ${appliedCount} standard${appliedCount === 1 ? '' : 's'} to ${targetTrust}${
+          errCount > 0 ? ` (${errCount} skipped with errors)` : ''
+        }.`
+      );
+      await loadHubOverview();
+    } catch {
+      setError('Network error while batch-reviewing standards.');
+    } finally {
+      setBatchReviewBusy(false);
     }
   }
 
@@ -838,18 +970,11 @@ export default function AgentHubPanel({
             <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
               <button
                 type="button"
-                onClick={() => setTargetScope('control_plane')}
-                className={`px-2.5 py-1.5 rounded-md font-medium transition-colors ${
-                  targetScope === 'control_plane'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Control Plane Hub
-              </button>
-              <button
-                type="button"
-                onClick={() => setTargetScope('php_host')}
+                onClick={() => {
+                  setCheckedSlugs([]);
+                  setSelectedStdDetail(null);
+                  setScopePreference('php_host');
+                }}
                 className={`px-2.5 py-1.5 rounded-md font-medium transition-colors ${
                   targetScope === 'php_host'
                     ? 'bg-slate-900 text-white'
@@ -857,6 +982,21 @@ export default function AgentHubPanel({
                 }`}
               >
                 PHP Host: {activeHost.name}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCheckedSlugs([]);
+                  setSelectedStdDetail(null);
+                  setScopePreference('control_plane');
+                }}
+                className={`px-2.5 py-1.5 rounded-md font-medium transition-colors ${
+                  targetScope === 'control_plane'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Control Plane Hub
               </button>
             </div>
           )}
@@ -875,7 +1015,15 @@ export default function AgentHubPanel({
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('standards');
+            setStdTrust('verified');
+            setShowPublishForm(false);
+          }}
+          className="text-left bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-4 transition-colors"
+        >
           <div className="text-xs font-medium text-slate-500">Verified Standards</div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
@@ -885,17 +1033,38 @@ export default function AgentHubPanel({
               of {storage?.counts.standards_total ?? 0} total
             </span>
           </div>
-        </div>
+        </button>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs font-medium text-slate-500">Community Drafts</div>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('standards');
+            setStdTrust('community');
+            setShowPublishForm(false);
+            const firstPending = standards.find((s) => s.trust_level === 'community');
+            if (firstPending) {
+              setSelectedStdSlug(firstPending.slug);
+            }
+          }}
+          className={`text-left rounded-xl p-4 border transition-colors ${
+            (storage?.counts.standards_community ?? 0) > 0
+              ? 'bg-amber-50/60 border-amber-300 hover:border-amber-400'
+              : 'bg-white border-slate-200 hover:border-slate-300'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-600">Community Drafts</span>
+            {(storage?.counts.standards_community ?? 0) > 0 && (
+              <span className="text-[11px] font-medium text-amber-800">Review →</span>
+            )}
+          </div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
               {storage?.counts.standards_community ?? 0}
             </span>
-            <span className="text-xs text-slate-500">awaiting review</span>
+            <span className="text-xs text-slate-600">awaiting review</span>
           </div>
-        </div>
+        </button>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs font-medium text-slate-500">Open Feature Requests</div>
@@ -1047,9 +1216,72 @@ export default function AgentHubPanel({
             </div>
           </div>
 
+          {/* Batch Moderation Bar */}
+          {(checkedSlugs.length > 0 || (stdTrust === 'community' && filteredStandards.length > 0)) && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 flex-wrap text-xs text-slate-700">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const visibleSlugs = filteredStandards.slice(0, 25).map((s) => s.slug);
+                    const allSelected =
+                      visibleSlugs.length > 0 && visibleSlugs.every((s) => checkedSlugs.includes(s));
+                    setCheckedSlugs(allSelected ? [] : visibleSlugs);
+                  }}
+                  className="h-7 px-2.5 bg-white hover:bg-slate-100 border border-slate-300 rounded-md font-medium text-slate-700"
+                >
+                  {filteredStandards.length > 0 &&
+                  filteredStandards.slice(0, 25).every((s) => checkedSlugs.includes(s.slug))
+                    ? 'Clear selection'
+                    : `Select visible (${Math.min(filteredStandards.length, 25)})`}
+                </button>
+                <span className="font-medium tabular-nums">
+                  {checkedSlugs.length} selected
+                </span>
+              </div>
+
+              {checkedSlugs.length > 0 && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <input
+                    type="text"
+                    value={batchReviewNotes}
+                    onChange={(e) => setBatchReviewNotes(e.target.value)}
+                    placeholder="Moderation note (optional)"
+                    aria-label="Batch moderation note"
+                    className="h-7 px-2.5 text-xs bg-white border border-slate-300 rounded-md w-52"
+                  />
+                  <button
+                    type="button"
+                    disabled={batchReviewBusy}
+                    onClick={() => void handleBatchReview('verified')}
+                    className="h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-md disabled:opacity-50"
+                  >
+                    Approve ({checkedSlugs.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchReviewBusy}
+                    onClick={() => void handleBatchReview('deprecated')}
+                    className="h-7 px-2.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-medium rounded-md disabled:opacity-50"
+                  >
+                    Deprecate
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchReviewBusy}
+                    onClick={() => void handleBatchReview('archived')}
+                    className="h-7 px-2.5 bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium rounded-md disabled:opacity-50"
+                  >
+                    Archive
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Standards List */}
-            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
+            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden max-h-[760px] overflow-y-auto">
               {filteredStandards.length === 0 ? (
                 <div className="p-6 text-sm text-slate-500 text-center">
                   No standards match your current filters.
@@ -1057,44 +1289,63 @@ export default function AgentHubPanel({
               ) : (
                 filteredStandards.map((std) => {
                   const selected = !showPublishForm && std.slug === selectedStdSlug;
+                  const checked = checkedSlugs.includes(std.slug);
                   return (
-                    <button
+                    <div
                       key={std.id}
-                      type="button"
-                      onClick={() => {
-                        setShowPublishForm(false);
-                        setSelectedStdSlug(std.slug);
-                        setSelectedStdRevisions([]);
-                        setReviewTrust(std.trust_level);
-                        setReviewNotes(std.moderation_notes || '');
-                      }}
-                      className={`w-full text-left px-4 py-3.5 transition-colors block ${
+                      className={`flex items-start gap-2.5 px-3.5 py-3.5 transition-colors ${
                         selected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-sm font-semibold text-slate-900 leading-snug">
-                          {std.title}
-                        </span>
-                        <span className="text-xs font-mono text-slate-500 shrink-0 tabular-nums">
-                          v{std.version}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-slate-600 line-clamp-2">{std.summary}</p>
-                      <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500 flex-wrap">
-                        <span className={`font-medium capitalize ${TRUST_COLOR[std.trust_level]}`}>
-                          {std.trust_level}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono text-slate-700">
-                          {SEVERITY_LABEL[std.severity]}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{std.category}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">{std.adopted_count} adopted</span>
-                      </div>
-                    </button>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleCheckedSlug(std.slug)}
+                        aria-label={`Select ${std.title} for batch review`}
+                        className="mt-1 h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowPublishForm(false);
+                          setSelectedStdSlug(std.slug);
+                          setSelectedStdDetail(null);
+                          setSelectedStdRevisions([]);
+                          setReviewTrust(std.trust_level);
+                          setReviewNotes(std.moderation_notes || '');
+                        }}
+                        className="flex-1 min-w-0 text-left block"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-sm font-semibold text-slate-900 leading-snug">
+                            {std.title}
+                          </span>
+                          <span className="text-xs font-mono text-slate-500 shrink-0 tabular-nums">
+                            v{std.version}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-600 line-clamp-2">{std.summary}</p>
+                        <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500 flex-wrap">
+                          <span className={`font-medium capitalize ${TRUST_COLOR[std.trust_level]}`}>
+                            {std.trust_level}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono text-slate-700">
+                            {SEVERITY_LABEL[std.severity]}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{std.category}</span>
+                          {std.author_project && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="truncate max-w-[140px]">{std.author_project}</span>
+                            </>
+                          )}
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">{std.adopted_count} adopted</span>
+                        </div>
+                      </button>
+                    </div>
                   );
                 })
               )}
@@ -1352,7 +1603,13 @@ export default function AgentHubPanel({
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
                       Standard Guidance
                     </h3>
-                    {renderMarkdownBlocks(selectedStandard.content_markdown)}
+                    {selectedStandard.content_markdown ? (
+                      renderMarkdownBlocks(selectedStandard.content_markdown)
+                    ) : selectedStdDetailLoading ? (
+                      <p className="text-xs text-slate-500">Loading full standard guidance...</p>
+                    ) : (
+                      <p className="text-xs text-slate-500">No guidance body available.</p>
+                    )}
                   </div>
 
                   {selectedStandard.examples_markdown && (

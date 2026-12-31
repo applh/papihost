@@ -131,6 +131,54 @@ test('Agent Hub Next.js API routes enforce admin auth, secret scanning, and full
     );
     assert.equal(reviewRes.status, 200);
 
+    const batchReviewDry = await patchStandard(
+      makeReq('http://localhost:3000/api/hub/standards', {
+        method: 'PATCH',
+        token,
+        body: {
+          operation: 'review_batch',
+          dry_run: true,
+          items: [
+            { slug, trust_level: 'deprecated', moderation_notes: 'Batch dry run.' },
+            { slug: 'missing-slug-check', trust_level: 'verified' },
+          ],
+        },
+      })
+    );
+    assert.equal(batchReviewDry.status, 200);
+    const batchReviewDryJson = (await batchReviewDry.json()) as {
+      ok: boolean;
+      dry_run: boolean;
+      count: number;
+      error_count: number;
+    };
+    assert.equal(batchReviewDryJson.ok, true);
+    assert.equal(batchReviewDryJson.dry_run, true);
+    assert.equal(batchReviewDryJson.count, 1);
+    assert.equal(batchReviewDryJson.error_count, 1);
+
+    const batchReviewApply = await patchStandard(
+      makeReq('http://localhost:3000/api/hub/standards', {
+        method: 'PATCH',
+        token,
+        body: {
+          operation: 'review_batch',
+          items: [{ slug, trust_level: 'verified', moderation_notes: 'Batch verified via API.' }],
+        },
+      })
+    );
+    assert.equal(batchReviewApply.status, 200);
+    const batchReviewApplyJson = (await batchReviewApply.json()) as {
+      ok: boolean;
+      dry_run: boolean;
+      count: number;
+      error_count: number;
+    };
+    assert.equal(batchReviewApplyJson.ok, true);
+    assert.equal(batchReviewApplyJson.dry_run, false);
+    assert.equal(batchReviewApplyJson.count, 1);
+    assert.equal(batchReviewApplyJson.error_count, 0);
+
     // 5. Submit feature request, comment, vote, triage, and fetch detail
     const featRes = await postFeature(
       makeReq('http://localhost:3000/api/hub/features', {

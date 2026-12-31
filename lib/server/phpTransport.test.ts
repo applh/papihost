@@ -41,12 +41,13 @@ const EXPECTED_DOMAIN_AND_FORM_MAPPINGS: Readonly<Record<string, string>> = Obje
 
 const SIGNED_API_ONLY_ACTIONS = new Set([
   'agent.upgrade',
+  'agent.rollback',
   'plugins.mcp.tools',
   'plugins.mcp.call',
 ]);
 
-test('ACTION_TO_PHP_MCP_TOOL maps all 127 regular actions (including 25 domains/forms, 19 plugins, 14 MariaDB, 22 v1.4 actions, heartbeat.stats, notfound.stats/compact, and workspace.vfs.write_batch) and excludes signed-API-only actions', () => {
-  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 127);
+test('ACTION_TO_PHP_MCP_TOOL maps all 147 regular actions (including 25 domains/forms, 19 plugins, 14 MariaDB, 20 Agent Hub, 22 v1.4 actions, heartbeat.stats, notfound.stats/compact, and workspace.vfs.write_batch) and excludes signed-API-only actions', () => {
+  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 147);
   assert.equal(getPhpMcpToolName('health'), 'papihost_host_health');
   assert.equal(getPhpMcpToolName('files.list'), 'papihost_list_files');
   assert.equal(getPhpMcpToolName('workspace.vfs.write_batch'), 'papihost_workspace_vfs_write_batch');
@@ -59,7 +60,12 @@ test('ACTION_TO_PHP_MCP_TOOL maps all 127 regular actions (including 25 domains/
   assert.equal(getPhpMcpToolName('heartbeat.stats'), 'papihost_heartbeat_stats');
   assert.equal(getPhpMcpToolName('notfound.stats'), 'papihost_notfound_stats');
   assert.equal(getPhpMcpToolName('notfound.compact'), 'papihost_notfound_compact');
+  assert.equal(getPhpMcpToolName('hub.storage.status'), 'papihost_hub_storage_status');
+  assert.equal(getPhpMcpToolName('hub.kb.search'), 'papihost_kb_search');
+  assert.equal(getPhpMcpToolName('hub.kb.review_batch'), 'papihost_kb_review_batch');
+  assert.equal(getPhpMcpToolName('hub.features.triage'), 'papihost_features_triage');
   assert.equal(getPhpMcpToolName('agent.upgrade'), null);
+  assert.equal(getPhpMcpToolName('agent.rollback'), null);
   assert.equal(getPhpMcpToolName('toString'), null);
 
   for (const [action, expectedTool] of Object.entries(EXPECTED_DOMAIN_AND_FORM_MAPPINGS)) {
