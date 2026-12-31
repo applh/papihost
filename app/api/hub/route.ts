@@ -1,4 +1,10 @@
 import { NextResponse } from 'next/server';
+import {
+  buildFallbackHubStorageStatus,
+  type HubDigestSummaryInput,
+  type HubFeatureRequestRecord,
+  type HubStandardRecord,
+} from '@/lib/agentHub';
 import { jsonError, withAdminRoute } from '@/lib/server/apiMiddleware';
 import {
   getHubOnboardingBundle,
@@ -48,18 +54,33 @@ export const GET = withAdminRoute(async (req) => {
       callPhpAgent(hostId, 'hub.kb.tags', {}, 'console-admin'),
     ]);
 
-    if (!storageRes.ok || !standardsRes.ok || !featuresRes.ok) {
+    if (!standardsRes.ok || !featuresRes.ok) {
       return jsonError(
-        storageRes.error || standardsRes.error || featuresRes.error || 'Failed to query remote PHP Agent Hub.',
-        storageRes.httpStatus || 502
+        standardsRes.error || featuresRes.error || 'Failed to query remote PHP Agent Hub.',
+        standardsRes.httpStatus || featuresRes.httpStatus || 502
       );
+    }
+
+    let storagePayload: unknown = storageRes.ok ? storageRes.data : null;
+    if (!storageRes.ok) {
+      const digestRes = await callPhpAgent(hostId, 'hub.digest', { limit: 1 }, 'console-admin');
+      const standardsList =
+        ((standardsRes.data as { standards?: HubStandardRecord[] } | undefined)?.standards) ?? [];
+      const featuresList =
+        ((featuresRes.data as { feature_requests?: HubFeatureRequestRecord[] } | undefined)
+          ?.feature_requests) ?? [];
+      storagePayload = buildFallbackHubStorageStatus({
+        digest: digestRes.ok ? (digestRes.data as HubDigestSummaryInput) : null,
+        standards: standardsList,
+        features: featuresList,
+      });
     }
 
     return NextResponse.json({
       ok: true,
       source: 'php_host',
       hostId,
-      storage: storageRes.data,
+      storage: storagePayload,
       standards: standardsRes.data,
       features: featuresRes.data,
       tags: tagsRes.ok ? tagsRes.data : { categories: {}, tags: {} },

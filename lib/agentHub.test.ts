@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildFallbackHubStorageStatus,
   buildUntrustedNotice,
   computeStandardSearchScore,
   isValidHubSlug,
@@ -138,3 +139,55 @@ test('computeStandardSearchScore ranks verified matching titles highest and excl
   assert.ok(verifiedHit > communityHit);
   assert.equal(miss, -1);
 });
+
+test('buildFallbackHubStorageStatus derives counts from hub.digest and list totals when storage status is restricted', () => {
+  const fromDigest = buildFallbackHubStorageStatus({
+    digest: {
+      driver: 'mariadb',
+      counts: {
+        standards_verified: 41,
+        standards_community: 3,
+        features_open: 2,
+        features_shipped: 11,
+      },
+    },
+    standards: [{ trust_level: 'verified' }],
+    features: [
+      { status: 'submitted', votes_count: 5, comments_count: 2 },
+      { status: 'shipped', votes_count: 4, comments_count: 1 },
+    ],
+  });
+
+  assert.equal(fromDigest.driver, 'mariadb');
+  assert.equal(fromDigest.fts_engine, 'mariadb_fulltext');
+  assert.equal(fromDigest.storage_status_restricted, true);
+  assert.equal(fromDigest.counts.standards_verified, 41);
+  assert.equal(fromDigest.counts.standards_community, 3);
+  assert.equal(fromDigest.counts.standards_total, 44);
+  assert.equal(fromDigest.counts.features_open, 2);
+  assert.equal(fromDigest.counts.features_total, 13);
+  assert.equal(fromDigest.counts.feature_votes_total, 9);
+  assert.equal(fromDigest.counts.feature_comments_total, 3);
+
+  const fromListsOnly = buildFallbackHubStorageStatus({
+    digest: null,
+    standards: [
+      { trust_level: 'verified' },
+      { trust_level: 'community' },
+      { trust_level: 'community' },
+    ],
+    features: [
+      { status: 'planned', votes_count: 2, comments_count: 0 },
+      { status: 'declined', votes_count: 1, comments_count: 1 },
+    ],
+  });
+
+  assert.equal(fromListsOnly.driver, 'sqlite');
+  assert.equal(fromListsOnly.counts.standards_verified, 1);
+  assert.equal(fromListsOnly.counts.standards_community, 2);
+  assert.equal(fromListsOnly.counts.standards_total, 3);
+  assert.equal(fromListsOnly.counts.features_open, 1);
+  assert.equal(fromListsOnly.counts.features_total, 2);
+  assert.equal(fromListsOnly.counts.feature_votes_total, 3);
+});
+

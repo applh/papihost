@@ -460,3 +460,118 @@ export function computeStandardSearchScore(
 
   return matchedTerms > 0 ? score : -1;
 }
+
+export interface HubStorageStatusSnapshot {
+  enabled: boolean;
+  driver: HubStorageDriver;
+  sqlite_path: string;
+  mariadb_alias: string | null;
+  table_prefix: string;
+  fts_engine: string;
+  require_approval: boolean;
+  allow_collaborative_edits: boolean;
+  updated_at: string | null;
+  updated_by: string | null;
+  storage_status_restricted?: boolean;
+  counts: {
+    standards_total: number;
+    standards_verified: number;
+    standards_community: number;
+    revisions_total: number;
+    features_total: number;
+    features_open: number;
+    feature_votes_total: number;
+    feature_comments_total: number;
+  };
+}
+
+export interface HubDigestSummaryInput {
+  driver?: string;
+  counts?: {
+    standards_verified?: number;
+    standards_community?: number;
+    features_open?: number;
+    features_shipped?: number;
+  };
+  pending_review?: {
+    community_standards?: number;
+    submitted_features?: number;
+  };
+}
+
+const OPEN_FEATURE_STATUSES = new Set<HubFeatureStatus>([
+  'submitted',
+  'triaged',
+  'planned',
+  'in_progress',
+]);
+
+export function buildFallbackHubStorageStatus(params: {
+  digest?: HubDigestSummaryInput | null;
+  standards?: Array<Pick<HubStandardRecord, 'trust_level'>>;
+  features?: Array<Pick<HubFeatureRequestRecord, 'status' | 'votes_count' | 'comments_count'>>;
+}): HubStorageStatusSnapshot {
+  const driver: HubStorageDriver = params.digest?.driver === 'mariadb' ? 'mariadb' : 'sqlite';
+  const standardsList = params.standards ?? [];
+  const featuresList = params.features ?? [];
+
+  const standardsVerified =
+    typeof params.digest?.counts?.standards_verified === 'number'
+      ? params.digest.counts.standards_verified
+      : standardsList.filter((s) => s.trust_level === 'verified').length;
+
+  const standardsCommunity =
+    typeof params.digest?.counts?.standards_community === 'number'
+      ? params.digest.counts.standards_community
+      : typeof params.digest?.pending_review?.community_standards === 'number'
+        ? params.digest.pending_review.community_standards
+        : standardsList.filter((s) => s.trust_level === 'community').length;
+
+  const standardsTotal = Math.max(standardsVerified + standardsCommunity, standardsList.length);
+
+  const featuresOpen =
+    typeof params.digest?.counts?.features_open === 'number'
+      ? params.digest.counts.features_open
+      : featuresList.filter((f) => OPEN_FEATURE_STATUSES.has(f.status)).length;
+
+  const featuresShipped =
+    typeof params.digest?.counts?.features_shipped === 'number'
+      ? params.digest.counts.features_shipped
+      : featuresList.filter((f) => f.status === 'shipped').length;
+
+  const featuresTotal = Math.max(featuresOpen + featuresShipped, featuresList.length);
+
+  const featureVotesTotal = featuresList.reduce(
+    (sum, f) => sum + (typeof f.votes_count === 'number' ? f.votes_count : 0),
+    0
+  );
+  const featureCommentsTotal = featuresList.reduce(
+    (sum, f) => sum + (typeof f.comments_count === 'number' ? f.comments_count : 0),
+    0
+  );
+
+  return {
+    enabled: true,
+    driver,
+    sqlite_path: '',
+    mariadb_alias: null,
+    table_prefix: 'hub_',
+    fts_engine: driver === 'mariadb' ? 'mariadb_fulltext' : 'fts5',
+    require_approval: false,
+    allow_collaborative_edits: true,
+    updated_at: null,
+    updated_by: null,
+    storage_status_restricted: true,
+    counts: {
+      standards_total: standardsTotal,
+      standards_verified: standardsVerified,
+      standards_community: standardsCommunity,
+      revisions_total: 0,
+      features_total: featuresTotal,
+      features_open: featuresOpen,
+      feature_votes_total: featureVotesTotal,
+      feature_comments_total: featureCommentsTotal,
+    },
+  };
+}
+

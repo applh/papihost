@@ -52,6 +52,7 @@ interface StorageStatusPayload {
   allow_collaborative_edits: boolean;
   updated_at: string | null;
   updated_by: string | null;
+  storage_status_restricted?: boolean;
   counts: {
     standards_total: number;
     standards_verified: number;
@@ -266,6 +267,7 @@ export default function AgentHubPanel({
     key: string;
     items: HubStandardRecord[];
   } | null>(null);
+  const [extraTrustRefreshTick, setExtraTrustRefreshTick] = useState(0);
   const [features, setFeatures] = useState<HubFeatureRequestRecord[]>([]);
 
   // Standards filters & selection
@@ -421,6 +423,7 @@ export default function AgentHubPanel({
         return;
       }
       applyOverviewPayload(data);
+      setExtraTrustRefreshTick((tick) => tick + 1);
     } catch {
       setError('Network error while contacting the Agent Hub API.');
     } finally {
@@ -455,10 +458,10 @@ export default function AgentHubPanel({
     };
   }, [applyOverviewPayload, hostQuerySuffix, token]);
 
-  // Fetch deprecated/archived standards on demand since default overview fetches verified + community
+  // Fetch community/deprecated/archived standards on demand so moderation queues are never truncated past 100 items
   const extraTrustKey =
-    stdTrust === 'deprecated' || stdTrust === 'archived'
-      ? `${targetScope}:${activeHost?.id ?? ''}:${stdTrust}`
+    stdTrust === 'community' || stdTrust === 'deprecated' || stdTrust === 'archived'
+      ? `${targetScope}:${activeHost?.id ?? ''}:${stdTrust}:${extraTrustRefreshTick}`
       : null;
 
   useEffect(() => {
@@ -480,6 +483,11 @@ export default function AgentHubPanel({
           ? (data.standards as HubStandardRecord[])
           : [];
         setExtraTrustState({ key: extraTrustKey, items });
+        if (stdTrust === 'community' && items.length > 0) {
+          setSelectedStdSlug((curr) =>
+            curr && items.some((s) => s.slug === curr) ? curr : items[0].slug
+          );
+        }
       })
       .catch(() => {
         if (!cancelled) setExtraTrustState({ key: extraTrustKey, items: [] });
@@ -488,6 +496,8 @@ export default function AgentHubPanel({
       cancelled = true;
     };
   }, [extraTrustKey, stdTrust, targetScope, activeHost?.id, token]);
+
+  const extraTrustLoading = Boolean(extraTrustKey && extraTrustState?.key !== extraTrustKey);
 
   const activeStandardsPool = useMemo(
     () =>
@@ -1040,6 +1050,8 @@ export default function AgentHubPanel({
           onClick={() => {
             setActiveTab('standards');
             setStdTrust('community');
+            setStdCategory('all');
+            setStdQuery('');
             setShowPublishForm(false);
             const firstPending = standards.find((s) => s.trust_level === 'community');
             if (firstPending) {
@@ -1049,13 +1061,17 @@ export default function AgentHubPanel({
           className={`text-left rounded-xl p-4 border transition-colors ${
             (storage?.counts.standards_community ?? 0) > 0
               ? 'bg-amber-50/60 border-amber-300 hover:border-amber-400'
-              : 'bg-white border-slate-200 hover:border-slate-300'
+              : activeTab === 'standards' && stdTrust === 'community'
+                ? 'bg-slate-50 border-blue-400 ring-1 ring-blue-200'
+                : 'bg-white border-slate-200 hover:border-slate-300'
           }`}
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-600">Community Drafts</span>
-            {(storage?.counts.standards_community ?? 0) > 0 && (
+            {(storage?.counts.standards_community ?? 0) > 0 ? (
               <span className="text-[11px] font-medium text-amber-800">Review →</span>
+            ) : (
+              <span className="text-[11px] font-medium text-emerald-700">Queue clear</span>
             )}
           </div>
           <div className="mt-1.5 flex items-baseline gap-2">
@@ -1282,10 +1298,50 @@ export default function AgentHubPanel({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Standards List */}
             <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden max-h-[760px] overflow-y-auto">
-              {filteredStandards.length === 0 ? (
+              {extraTrustLoading ? (
                 <div className="p-6 text-sm text-slate-500 text-center">
-                  No standards match your current filters.
+                  Loading {stdTrust} standards…
                 </div>
+              ) : filteredStandards.length === 0 ? (
+                stdTrust === 'community' && !stdQuery.trim() && stdCategory === 'all' ? (
+                  <div className="p-6 text-center space-y-2.5">
+                    <CheckCircle2 className="w-6 h-6 text-emerald-600 mx-auto" />
+                    <div className="text-sm font-semibold text-slate-900">
+                      No community drafts awaiting moderation
+                    </div>
+                    <p className="text-xs text-slate-600 max-w-xs mx-auto leading-relaxed">
+                      {(storage?.counts.standards_verified ?? 0) > 0
+                        ? `All ${storage?.counts.standards_verified ?? 0} active standards are already verified.`
+                        : 'There are currently no pending community drafts in this hub.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setStdTrust('all')}
+                      className="mt-1 h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-700"
+                    >
+                      Show all standards
+                    </button>
+                  </div>
+                ) : (
+                  <div className="p-6 text-center space-y-2">
+                    <div className="text-sm text-slate-500">
+                      No standards match your current filters.
+                    </div>
+                    {(stdTrust !== 'all' || stdCategory !== 'all' || stdQuery.trim() !== '') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStdTrust('all');
+                          setStdCategory('all');
+                          setStdQuery('');
+                        }}
+                        className="h-8 px-3 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-700"
+                      >
+                        Reset filters
+                      </button>
+                    )}
+                  </div>
+                )
               ) : (
                 filteredStandards.map((std) => {
                   const selected = !showPublishForm && std.slug === selectedStdSlug;
