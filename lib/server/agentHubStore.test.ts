@@ -18,6 +18,7 @@ import {
   getHubStorageStatus,
   publishHubStandard,
   reviewHubStandard,
+  reviewHubStandardsBatch,
   searchHubFeatures,
   searchHubStandards,
   triageHubFeature,
@@ -717,6 +718,155 @@ test('AgentHubStore getHubProjectAdoptionStatus tracks compliance, stale revisio
     );
   });
 });
+
+test('AgentHubStore reviewHubStandardsBatch validates, isolates per-item errors, scans secrets, supports dry_run, and applies atomically', () => {
+  withTempDataDir(() => {
+    const draft1 = publishHubStandard(
+      {
+        title: 'Batch Moderation Standard One',
+        category: 'operations',
+        tags: ['batch-mod'],
+        severity: 'should',
+        summary: 'First community draft queued for batch moderation testing.',
+        content_markdown: 'Always run dry_run before promoting multiple community drafts.',
+      },
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+    assert.ok('standard' in draft1 && draft1.standard);
+
+    const draft2 = publishHubStandard(
+      {
+        title: 'Batch Moderation Standard Two',
+        category: 'security',
+        tags: ['batch-mod'],
+        severity: 'must',
+        summary: 'Second community draft queued for batch deprecation testing.',
+        content_markdown: 'Legacy pattern to be deprecated in favor of standard one.',
+      },
+      { tier: 'member', actor: 'member:ada', memberId: 'ada' }
+    );
+    assert.ok('standard' in draft2 && draft2.standard);
+
+    // Single review also blocks secrets in moderation_notes
+    assert.throws(
+      () =>
+        reviewHubStandard(
+          {
+            slug: draft1.standard.slug,
+            trust_level: 'verified',
+            moderation_notes: 'Leaky note sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
+          },
+          { tier: 'admin', actor: 'php-mcp-admin:agent' }
+        ),
+      /secret|credential|blocked/i
+    );
+
+    // Dry-run preview with 2 valid + 4 invalid items does not mutate state
+    const preview = reviewHubStandardsBatch(
+      {
+        dry_run: true,
+        items: [
+          {
+            slug: draft1.standard.slug,
+            trustLevel: 'verified',
+            moderationNotes: 'Approved in batch dry-run.',
+          },
+          {
+            slug: draft2.standard.slug,
+            trust_level: 'deprecated',
+            supersedesSlug: draft1.standard.slug,
+            moderation_notes: 'Superseded by draft1.',
+          },
+          {
+            slug: draft1.standard.slug,
+            trust_level: 'archived',
+          },
+          {
+            slug: 'does-not-exist-slug',
+            trust_level: 'verified',
+          },
+          {
+            slug: draft2.standard.slug,
+            trust_level: 'verified',
+            moderation_notes: 'Do not leak ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890',
+          },
+          {
+            slug: draft2.standard.slug,
+            trust_level: 'invalid_level',
+          },
+        ],
+      },
+      { tier: 'admin', actor: 'php-mcp-admin:agent' }
+    );
+
+    assert.equal(preview.dry_run, true);
+    assert.equal(preview.count, 2);
+    assert.equal(preview.error_count, 4);
+    assert.equal(preview.results[0].slug, draft1.standard.slug);
+    assert.equal(preview.results[0].previous_trust_level, 'community');
+    assert.equal(preview.results[0].trust_level, 'verified');
+    assert.equal(preview.results[1].supersedes_slug, draft1.standard.slug);
+    assert.ok(preview.errors.some((e) => e.index === 2 && /Duplicate/i.test(e.error)));
+    assert.ok(preview.errors.some((e) => e.index === 3 && /not found/i.test(e.error)));
+    assert.ok(preview.errors.some((e) => e.index === 4 && /secret|credential|blocked/i.test(e.error)));
+    assert.ok(preview.errors.some((e) => e.index === 5 && /trust_level must be/i.test(e.error)));
+
+    // Verify dry_run made zero persistent changes
+    const unchanged1 = getHubStandard(draft1.standard.slug, false, { tier: 'admin', actor: 'php-mcp-admin:agent' });
+    assert.equal(unchanged1.standard.trust_level, 'community');
+
+    // Apply batch moderation live
+    const applied = reviewHubStandardsBatch(
+      {
+        dry_run: false,
+        items: [
+          {
+            slug: draft1.standard.slug,
+            trust_level: 'verified',
+            moderation_notes: 'Batch verified.',
+          },
+          {
+            slug: draft2.standard.slug,
+            trust_level: 'deprecated',
+            supersedes_slug: draft1.standard.slug,
+            moderation_notes: 'Replaced by standard one.',
+          },
+          {
+            slug: 'missing-standard',
+            trust_level: 'archived',
+          },
+        ],
+      },
+      { tier: 'admin', actor: 'php-mcp-admin:agent' }
+    );
+
+    assert.equal(applied.dry_run, false);
+    assert.equal(applied.count, 2);
+    assert.equal(applied.error_count, 1);
+    assert.equal(applied.results[0].trust_level, 'verified');
+    if (!applied.dry_run) {
+      assert.equal(applied.results[0].verified_by, 'php-mcp-admin:agent');
+    }
+
+    const after1 = getHubStandard(draft1.standard.slug, false, { tier: 'admin', actor: 'php-mcp-admin:agent' });
+    const after2 = getHubStandard(draft2.standard.slug, false, { tier: 'admin', actor: 'php-mcp-admin:agent' });
+    assert.equal(after1.standard.trust_level, 'verified');
+    assert.equal(after1.standard.untrusted_notice, null);
+    assert.equal(after1.standard.moderation_notes, 'Batch verified.');
+    assert.equal(after2.standard.trust_level, 'deprecated');
+    assert.equal(after2.standard.supersedes_slug, draft1.standard.slug);
+
+    assert.throws(() => reviewHubStandardsBatch({ items: [] }), /1 to 25/);
+    assert.throws(
+      () =>
+        reviewHubStandardsBatch({
+          items: Array.from({ length: 26 }, (_, i) => ({ slug: `s-${i}`, trust_level: 'verified' })),
+        }),
+      /1 to 25/
+    );
+  });
+});
+
 
 
 

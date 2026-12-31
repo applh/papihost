@@ -381,4 +381,45 @@ try {
 }
 assertTrue($badProjectRejected, 'Empty project_name must be rejected');
 
-echo "PASS: agent_hub_test.php (15/15 assertions passed)\n";
+// 16. Batch standard moderation (dry_run, secret scan, per-item error isolation, transactional apply)
+$batchDraft = $hub->publishStandard(
+    [
+        'title' => 'Batch Review PHP Test Draft',
+        'category' => 'operations',
+        'severity' => 'should',
+        'summary' => 'Community draft used to verify reviewStandardsBatch in PHP.',
+        'content_markdown' => 'Preview batch moderation changes with dry_run before applying.',
+    ],
+    ['tier' => 'member', 'actor' => 'member:grace', 'member_id' => 'grace']
+);
+$batchDraftSlug = (string) $batchDraft['standard']['slug'];
+
+$batchPreview = $hub->reviewStandardsBatch(
+    [
+        'dry_run' => true,
+        'items' => [
+            ['slug' => $batchDraftSlug, 'trust_level' => 'verified', 'moderation_notes' => 'Looks good.'],
+            ['slug' => $batchDraftSlug, 'trust_level' => 'archived'],
+            ['slug' => 'non-existent-std', 'trust_level' => 'verified'],
+            ['slug' => $batchDraftSlug, 'trust_level' => 'verified', 'moderation_notes' => 'Secret sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456'],
+        ],
+    ],
+    ['tier' => 'admin', 'actor' => 'root_admin']
+);
+assertTrue($batchPreview['dry_run'] === true && $batchPreview['count'] === 1 && $batchPreview['error_count'] === 3, 'Batch review dry_run isolates duplicate, missing, and secret-bearing items');
+
+$batchApply = $hub->reviewStandardsBatch(
+    [
+        'dry_run' => false,
+        'items' => [
+            ['slug' => $batchDraftSlug, 'trust_level' => 'verified', 'moderation_notes' => 'Batch verified in PHP test.'],
+        ],
+    ],
+    ['tier' => 'admin', 'actor' => 'root_admin']
+);
+assertTrue($batchApply['dry_run'] === false && $batchApply['count'] === 1 && $batchApply['error_count'] === 0, 'Batch review applies valid item transactionally');
+$verifiedAfterBatch = $hub->getStandard($batchDraftSlug, false, ['tier' => 'admin', 'actor' => 'root_admin']);
+assertTrue($verifiedAfterBatch['standard']['trust_level'] === 'verified', 'Standard trust_level updated to verified after reviewStandardsBatch');
+
+echo "PASS: agent_hub_test.php (16/16 assertions passed)\n";
+

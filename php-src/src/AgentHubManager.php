@@ -1706,6 +1706,9 @@ final class AgentHubManager
         }
 
         $notes = substr(trim((string) ($input['moderation_notes'] ?? '')), 0, 1000);
+        if ($notes !== '') {
+            $this->assertNoSecrets(['moderation_notes' => $notes]);
+        }
         $supersedesSlug = isset($input['supersedes_slug']) && is_string($input['supersedes_slug']) && trim($input['supersedes_slug']) !== ''
             ? strtolower(trim($input['supersedes_slug']))
             : null;
@@ -1744,6 +1747,206 @@ final class AgentHubManager
         ]);
 
         return $this->getStandard((string) $std['slug'], true, $actorCtx);
+    }
+
+    /**
+     * Moderates 1-25 standards in a single call with upfront per-item validation,
+     * secret scanning, dry_run support, and transactional apply.
+     *
+     * @param array<string, mixed> $input
+     * @param array<string, mixed> $actorCtx
+     * @return array<string, mixed>
+     */
+    public function reviewStandardsBatch(array $input, array $actorCtx = []): array
+    {
+        $this->assertEnabled();
+        $rawItems = $input['items'] ?? null;
+        if (!is_array($rawItems) || count($rawItems) === 0 || count($rawItems) > 25) {
+            throw new \InvalidArgumentException('items must be an array of 1 to 25 review objects.');
+        }
+
+        $dryRun = (bool) ($input['dry_run'] ?? false);
+        $actor = (string) ($actorCtx['actor'] ?? 'admin');
+        $now = gmdate('c');
+
+        $planned = [];
+        $errors = [];
+        $seenStandardIds = [];
+
+        foreach (array_values($rawItems) as $idx => $rawItem) {
+            if (!is_array($rawItem)) {
+                $errors[] = [
+                    'index' => $idx,
+                    'slug' => '',
+                    'error' => 'Each review item must be an object.',
+                ];
+                continue;
+            }
+
+            $slugOrId = trim((string) ($rawItem['slug'] ?? $rawItem['id'] ?? ''));
+            if ($slugOrId === '') {
+                $errors[] = [
+                    'index' => $idx,
+                    'slug' => '',
+                    'error' => 'slug or id is required.',
+                ];
+                continue;
+            }
+
+            $trustLevel = strtolower(trim((string) ($rawItem['trust_level'] ?? $rawItem['trustLevel'] ?? '')));
+            if (!in_array($trustLevel, self::TRUST_LEVELS, true)) {
+                $errors[] = [
+                    'index' => $idx,
+                    'slug' => $slugOrId,
+                    'error' => 'trust_level must be community, verified, deprecated, or archived.',
+                ];
+                continue;
+            }
+
+            $rawNotes = (string) ($rawItem['moderation_notes'] ?? $rawItem['moderationNotes'] ?? '');
+            $notes = substr(trim($rawNotes), 0, 1000);
+            if ($notes !== '') {
+                try {
+                    $this->assertNoSecrets(['moderation_notes' => $notes]);
+                } catch (\Throwable $secErr) {
+                    $errors[] = [
+                        'index' => $idx,
+                        'slug' => $slugOrId,
+                        'error' => $secErr->getMessage(),
+                    ];
+                    continue;
+                }
+            }
+
+            $rawSupersedes = $rawItem['supersedes_slug'] ?? $rawItem['supersedesSlug'] ?? null;
+            $supersedesSlug = is_string($rawSupersedes) && trim($rawSupersedes) !== ''
+                ? strtolower(trim($rawSupersedes))
+                : null;
+            if ($supersedesSlug !== null && preg_match(self::SLUG_REGEX, $supersedesSlug) !== 1) {
+                $errors[] = [
+                    'index' => $idx,
+                    'slug' => $slugOrId,
+                    'error' => 'Invalid supersedes_slug.',
+                ];
+                continue;
+            }
+
+            try {
+                $found = $this->getStandard($slugOrId, false, $actorCtx);
+            } catch (\Throwable $notFoundErr) {
+                $errors[] = [
+                    'index' => $idx,
+                    'slug' => $slugOrId,
+                    'error' => $notFoundErr->getMessage(),
+                ];
+                continue;
+            }
+
+            $std = $found['standard'];
+            $stdId = (string) $std['id'];
+            if (isset($seenStandardIds[$stdId])) {
+                $errors[] = [
+                    'index' => $idx,
+                    'slug' => (string) $std['slug'],
+                    'error' => 'Duplicate standard in batch; include each standard at most once.',
+                ];
+                continue;
+            }
+            $seenStandardIds[$stdId] = true;
+
+            $planned[] = [
+                'index' => $idx,
+                'standard' => $std,
+                'trust_level' => $trustLevel,
+                'moderation_notes' => $notes,
+                'supersedes_slug' => $supersedesSlug,
+            ];
+        }
+
+        if ($dryRun) {
+            $preview = array_map(static function (array $p): array {
+                $std = $p['standard'];
+                return [
+                    'index' => $p['index'],
+                    'id' => (string) $std['id'],
+                    'slug' => (string) $std['slug'],
+                    'previous_trust_level' => (string) $std['trust_level'],
+                    'trust_level' => (string) $p['trust_level'],
+                    'moderation_notes' => (string) $p['moderation_notes'],
+                    'supersedes_slug' => $p['supersedes_slug'] ?? ($std['supersedes_slug'] ?? null),
+                ];
+            }, $planned);
+
+            return [
+                'dry_run' => true,
+                'count' => count($preview),
+                'error_count' => count($errors),
+                'results' => $preview,
+                'errors' => $errors,
+            ];
+        }
+
+        $results = [];
+        if (count($planned) > 0) {
+            $pdo = $this->connect();
+            $tStd = $this->tbl('standards');
+            $upd = $pdo->prepare(
+                "UPDATE {$tStd} SET trust_level = ?, moderation_notes = ?, supersedes_slug = COALESCE(?, supersedes_slug), "
+                . "verified_by = ?, verified_at = ?, updated_at = ? WHERE id = ?"
+            );
+
+            $inTx = $pdo->inTransaction();
+            if (!$inTx) {
+                $pdo->beginTransaction();
+            }
+            try {
+                foreach ($planned as $p) {
+                    $std = $p['standard'];
+                    $trustLevel = (string) $p['trust_level'];
+                    $verifiedBy = $trustLevel === 'verified' ? $actor : ($std['verified_by'] ?? null);
+                    $verifiedAt = $trustLevel === 'verified' ? $now : ($std['verified_at'] ?? null);
+
+                    $upd->execute([
+                        $trustLevel,
+                        (string) $p['moderation_notes'],
+                        $p['supersedes_slug'],
+                        $verifiedBy,
+                        $verifiedAt,
+                        $now,
+                        (string) $std['id'],
+                    ]);
+
+                    $results[] = [
+                        'index' => $p['index'],
+                        'id' => (string) $std['id'],
+                        'slug' => (string) $std['slug'],
+                        'previous_trust_level' => (string) $std['trust_level'],
+                        'trust_level' => $trustLevel,
+                        'moderation_notes' => (string) $p['moderation_notes'],
+                        'supersedes_slug' => $p['supersedes_slug'] ?? ($std['supersedes_slug'] ?? null),
+                        'verified_by' => $verifiedBy,
+                        'verified_at' => $verifiedAt,
+                        'updated_at' => $now,
+                    ];
+                }
+                if (!$inTx) {
+                    $pdo->commit();
+                }
+            } catch (\Throwable $txErr) {
+                if (!$inTx && $pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                throw $txErr;
+            }
+        }
+
+        return [
+            'dry_run' => false,
+            'count' => count($results),
+            'error_count' => count($errors),
+            'results' => $results,
+            'errors' => $errors,
+        ];
     }
 
     /**

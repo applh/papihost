@@ -55,6 +55,19 @@ test('enforceMcpTokenPolicy blocks expired, read_only writes, disallowed DBs/VFS
     enforceMcpTokenPolicy(roPolicy, 'papihost_workspace_kv_set', { key: 'a', value: 1, dry_run: true }).ok,
     true
   );
+  assert.equal(
+    enforceMcpTokenPolicy(roPolicy, 'papihost_kb_review_batch', {
+      items: [{ slug: 'demo', trust_level: 'verified' }],
+    }).ok,
+    false
+  );
+  assert.equal(
+    enforceMcpTokenPolicy(roPolicy, 'papihost_kb_review_batch', {
+      items: [{ slug: 'demo', trust_level: 'verified' }],
+      dry_run: true,
+    }).ok,
+    true
+  );
 
   const expiredPolicy = { expires_at: '2020-01-01T00:00:00.000Z' };
   const expCheck = enforceMcpTokenPolicy(expiredPolicy, 'papihost_whoami', {});
@@ -180,6 +193,26 @@ test('normalizeMcpArgs maps camelCase and shorthand aliases without overriding e
   assert.equal(upgradeArgs.health_check_url, 'https://applh.com/api/health');
   assert.equal(upgradeArgs.health_check_status, 200);
   assert.equal(upgradeArgs.allow_agent_upgrade, true);
+
+  const reviewBatchArgs = normalizeMcpArgs(
+    {
+      dryRun: true,
+      items: [
+        {
+          slug: 'demo-std',
+          trustLevel: 'verified',
+          moderationNotes: 'Approved.',
+          supersedesSlug: 'old-std',
+        },
+      ],
+    },
+    'papihost_kb_review_batch'
+  );
+  assert.equal(reviewBatchArgs.dry_run, true);
+  assert.ok(Array.isArray(reviewBatchArgs.items) && reviewBatchArgs.items.length === 1);
+  assert.equal((reviewBatchArgs.items as Array<Record<string, unknown>>)[0].trust_level, 'verified');
+  assert.equal((reviewBatchArgs.items as Array<Record<string, unknown>>)[0].moderation_notes, 'Approved.');
+  assert.equal((reviewBatchArgs.items as Array<Record<string, unknown>>)[0].supersedes_slug, 'old-std');
 });
 
 test('toolSuccess, toolError, classifyError, inferToolAnnotations, and buildWellKnownManifest return expected shapes', () => {

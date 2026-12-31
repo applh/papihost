@@ -1541,6 +1541,9 @@ export function reviewHubStandard(
   if (!std) throw new Error(`Standard "${input.slug}" not found.`);
 
   const notes = (input.moderation_notes ?? '').trim().slice(0, 1000);
+  if (notes) {
+    assertNoSecrets({ moderation_notes: notes });
+  }
   const supersedesSlug = input.supersedes_slug?.trim()
     ? input.supersedes_slug.trim().toLowerCase()
     : null;
@@ -1565,6 +1568,185 @@ export function reviewHubStandard(
   saveState(state);
 
   return getHubStandard(std.slug, true, actorCtx);
+}
+
+export function reviewHubStandardsBatch(
+  input: {
+    items: Array<Record<string, unknown>>;
+    dry_run?: boolean;
+  },
+  actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
+) {
+  if (!Array.isArray(input.items) || input.items.length === 0 || input.items.length > 25) {
+    throw new Error('items must be an array of 1 to 25 review objects.');
+  }
+
+  const state = loadState();
+  const dryRun = Boolean(input.dry_run);
+  const now = new Date().toISOString();
+
+  interface PlannedReview {
+    index: number;
+    standard: HubStandardRecord;
+    trust_level: HubTrustLevel;
+    moderation_notes: string;
+    supersedes_slug: string | null;
+  }
+
+  const planned: PlannedReview[] = [];
+  const errors: Array<{ index: number; slug: string; error: string }> = [];
+  const seenStandardIds = new Set<string>();
+  const validTrustLevels = new Set<HubTrustLevel>(['verified', 'community', 'deprecated', 'archived']);
+
+  input.items.forEach((rawItem, idx) => {
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      errors.push({ index: idx, slug: '', error: 'Each review item must be an object.' });
+      return;
+    }
+
+    const rawSlug =
+      typeof rawItem.slug === 'string'
+        ? rawItem.slug.trim()
+        : typeof rawItem.id === 'string'
+          ? rawItem.id.trim()
+          : '';
+    if (!rawSlug) {
+      errors.push({ index: idx, slug: '', error: 'slug or id is required.' });
+      return;
+    }
+
+    const rawTrust =
+      typeof rawItem.trust_level === 'string'
+        ? rawItem.trust_level
+        : typeof rawItem.trustLevel === 'string'
+          ? rawItem.trustLevel
+          : '';
+    const trustLevel = rawTrust.trim().toLowerCase() as HubTrustLevel;
+    if (!validTrustLevels.has(trustLevel)) {
+      errors.push({
+        index: idx,
+        slug: rawSlug,
+        error: 'trust_level must be community, verified, deprecated, or archived.',
+      });
+      return;
+    }
+
+    const rawNotes =
+      typeof rawItem.moderation_notes === 'string'
+        ? rawItem.moderation_notes
+        : typeof rawItem.moderationNotes === 'string'
+          ? rawItem.moderationNotes
+          : '';
+    const notes = rawNotes.trim().slice(0, 1000);
+    if (notes) {
+      try {
+        assertNoSecrets({ moderation_notes: notes });
+      } catch (err) {
+        errors.push({
+          index: idx,
+          slug: rawSlug,
+          error: err instanceof Error ? err.message : 'Secret detected in moderation_notes.',
+        });
+        return;
+      }
+    }
+
+    const rawSupersedes =
+      typeof rawItem.supersedes_slug === 'string'
+        ? rawItem.supersedes_slug
+        : typeof rawItem.supersedesSlug === 'string'
+          ? rawItem.supersedesSlug
+          : '';
+    const supersedesSlug = rawSupersedes.trim() ? rawSupersedes.trim().toLowerCase() : null;
+    if (supersedesSlug && !isValidHubSlug(supersedesSlug)) {
+      errors.push({ index: idx, slug: rawSlug, error: 'Invalid supersedes_slug.' });
+      return;
+    }
+
+    const key = rawSlug.toLowerCase();
+    const std = state.standards.find((s) => s.slug === key || s.id.toLowerCase() === key);
+    if (!std) {
+      errors.push({ index: idx, slug: rawSlug, error: `Standard "${rawSlug}" not found.` });
+      return;
+    }
+
+    if (seenStandardIds.has(std.id)) {
+      errors.push({
+        index: idx,
+        slug: std.slug,
+        error: 'Duplicate standard in batch; include each standard at most once.',
+      });
+      return;
+    }
+    seenStandardIds.add(std.id);
+
+    planned.push({
+      index: idx,
+      standard: std,
+      trust_level: trustLevel,
+      moderation_notes: notes,
+      supersedes_slug: supersedesSlug,
+    });
+  });
+
+  if (dryRun) {
+    const preview = planned.map((p) => ({
+      index: p.index,
+      id: p.standard.id,
+      slug: p.standard.slug,
+      previous_trust_level: p.standard.trust_level,
+      trust_level: p.trust_level,
+      moderation_notes: p.moderation_notes,
+      supersedes_slug: p.supersedes_slug ?? p.standard.supersedes_slug ?? null,
+    }));
+    return {
+      dry_run: true as const,
+      count: preview.length,
+      error_count: errors.length,
+      results: preview,
+      errors,
+    };
+  }
+
+  const results = planned.map((p) => {
+    const prevTrust = p.standard.trust_level;
+    p.standard.trust_level = p.trust_level;
+    p.standard.moderation_notes = p.moderation_notes;
+    if (p.supersedes_slug) {
+      p.standard.supersedes_slug = p.supersedes_slug;
+    }
+    if (p.trust_level === 'verified') {
+      p.standard.verified_by = actorCtx.actor;
+      p.standard.verified_at = now;
+    }
+    p.standard.untrusted_notice = buildUntrustedNotice(p.standard.trust_level);
+    p.standard.updated_at = now;
+
+    return {
+      index: p.index,
+      id: p.standard.id,
+      slug: p.standard.slug,
+      previous_trust_level: prevTrust,
+      trust_level: p.standard.trust_level,
+      moderation_notes: p.standard.moderation_notes,
+      supersedes_slug: p.standard.supersedes_slug ?? null,
+      verified_by: p.standard.verified_by ?? null,
+      verified_at: p.standard.verified_at ?? null,
+      updated_at: now,
+    };
+  });
+
+  if (results.length > 0) {
+    saveState(state);
+  }
+
+  return {
+    dry_run: false as const,
+    count: results.length,
+    error_count: errors.length,
+    results,
+    errors,
+  };
 }
 
 export function getHubOnboardingBundle(

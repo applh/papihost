@@ -420,7 +420,7 @@ test('generateConfigPhpContent and buildPhpSrcZip emit custom forms.email_aliase
   assert.ok(cfg.includes("'url' => 'https://hooks.slack.example/services/a/b/c',"));
 });
 
-test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 150-tool parity with php-src/src/McpServer.php', () => {
+test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 151-tool parity with php-src/src/McpServer.php', () => {
   const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
   assert.ok(mcpServerPhp);
 
@@ -430,8 +430,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 150-tool parity with php-sr
   );
   const docToolNames = PHP_MCP_TOOLS.map((t) => t.name);
 
-  assert.equal(phpToolNames.length, 150, `Expected 150 tools in McpServer.php, found ${phpToolNames.length}`);
-  assert.equal(docToolNames.length, 150, `Expected 150 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
+  assert.equal(phpToolNames.length, 151, `Expected 151 tools in McpServer.php, found ${phpToolNames.length}`);
+  assert.equal(docToolNames.length, 151, `Expected 151 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
 
   const docSet = new Set(docToolNames);
   const phpSet = new Set(phpToolNames);
@@ -443,6 +443,7 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 150-tool parity with php-sr
   assert.ok(phpSet.has('papihost_workspace_vfs_write_batch'), 'Expected papihost_workspace_vfs_write_batch in PHP McpServer.php');
   assert.ok(phpSet.has('papihost_agent_upgrade'), 'Expected papihost_agent_upgrade in PHP McpServer.php');
   assert.ok(phpSet.has('papihost_agent_rollback'), 'Expected papihost_agent_rollback in PHP McpServer.php');
+  assert.ok(phpSet.has('papihost_kb_review_batch'), 'Expected papihost_kb_review_batch in PHP McpServer.php');
   assert.equal(
     PHP_MCP_TOOLS.filter((t) => t.category === 'domains').length,
     16,
@@ -455,8 +456,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 150-tool parity with php-sr
   );
   assert.equal(
     PHP_MCP_TOOLS.filter((t) => t.category === 'hub').length,
-    19,
-    'Expected 19 documented Shared Agent Hub tools'
+    20,
+    'Expected 20 documented Shared Agent Hub tools'
   );
 
   const wsPhp = readPhpSrcFile('src/WorkspaceManager.php');
@@ -467,6 +468,7 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 150-tool parity with php-sr
   assert.ok(wsPhp.content.includes('function upsertVfsMetaBatch('), 'WorkspaceManager.php must batch sidecar metadata updates');
   assert.ok(appPhp && appPhp.content.includes("'workspace.vfs.write_batch'"), 'Application.php must route workspace.vfs.write_batch');
   assert.ok(appPhp.content.includes("'agent.rollback'"), 'Application.php must route agent.rollback');
+  assert.ok(appPhp.content.includes("'hub.kb.review_batch'"), 'Application.php must route hub.kb.review_batch');
   assert.ok(deployerPhp && deployerPhp.content.includes('TOKEN_PARSE'), 'Deployer.php must validate PHP syntax via TOKEN_PARSE before self-upgrade');
   assert.ok(deployerPhp.content.includes('function rollbackAgent('), 'Deployer.php must implement rollbackAgent');
   assert.ok(mcpServerPhp.content.includes('function canUpgradeAgent('), 'McpServer.php must gate agent self-upgrade tools via canUpgradeAgent');
@@ -475,6 +477,7 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 150-tool parity with php-sr
   const hubPhp = readPhpSrcFile('src/AgentHubManager.php');
   assert.ok(hubPhp, 'src/AgentHubManager.php must exist');
   assert.ok(hubPhp.content.includes('declare(strict_types=1);'), 'AgentHubManager.php must declare strict_types');
+  assert.ok(hubPhp.content.includes('function reviewStandardsBatch('), 'AgentHubManager.php must implement reviewStandardsBatch');
   const upgradePaths = new Set(buildAgentUpgradeFiles().map((f) => f.path));
   assert.ok(upgradePaths.has('src/AgentHubManager.php'), 'AgentHubManager.php must be packaged in agent upgrades');
 });

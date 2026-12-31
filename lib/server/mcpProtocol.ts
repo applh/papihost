@@ -182,6 +182,8 @@ const CAMEL_AND_SHORTHAND_ALIASES: Record<string, string> = {
   clearOpcache: 'clear_opcache',
   healthCheckUrl: 'health_check_url',
   healthCheckStatus: 'health_check_status',
+  moderationNotes: 'moderation_notes',
+  supersedesSlug: 'supersedes_slug',
 };
 
 function normalizeStringList(
@@ -459,6 +461,22 @@ export function normalizeMcpArgs(
         return copy;
       });
     }
+  }
+  if (_toolName === 'papihost_kb_review_batch' && Array.isArray(normalized.items)) {
+    normalized.items = normalized.items.map((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+      const copy: Record<string, unknown> = { ...(entry as Record<string, unknown>) };
+      if ('trustLevel' in copy && !('trust_level' in copy)) {
+        copy.trust_level = copy.trustLevel;
+      }
+      if ('moderationNotes' in copy && !('moderation_notes' in copy)) {
+        copy.moderation_notes = copy.moderationNotes;
+      }
+      if ('supersedesSlug' in copy && !('supersedes_slug' in copy)) {
+        copy.supersedes_slug = copy.supersedesSlug;
+      }
+      return copy;
+    });
   }
   return normalized;
 }

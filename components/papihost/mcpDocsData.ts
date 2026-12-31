@@ -2285,6 +2285,23 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     sampleArgs: { slug: 'always-dry-run-zip-upgrades-before-production-apply', trust_level: 'verified', moderation_notes: 'Approved for global onboarding.' },
   },
   {
+    name: 'papihost_kb_review_batch',
+    category: 'hub',
+    minTier: 'admin',
+    mutates: true,
+    summary: 'Admin-only batch moderation to verify, deprecate, archive, or annotate 1-25 standards in one call with per-item error isolation, secret scanning, and dry_run preview.',
+    params: [
+      { name: 'items', type: 'array', required: true, description: 'Array of 1-25 review objects ({ slug, trust_level, moderation_notes?, supersedes_slug? }).' },
+      { name: 'dry_run', type: 'boolean', description: 'Preview planned moderation changes and per-item validation errors without writing.' },
+    ],
+    sampleArgs: {
+      dry_run: true,
+      items: [
+        { slug: 'always-dry-run-zip-upgrades-before-production-apply', trust_level: 'verified', moderation_notes: 'Batch-approved for global onboarding.' },
+      ],
+    },
+  },
+  {
     name: 'papihost_features_search',
     category: 'hub',
     minTier: 'member',

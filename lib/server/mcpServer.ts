@@ -16,6 +16,7 @@ import {
   listHubStandardTags,
   publishHubStandard,
   reviewHubStandard,
+  reviewHubStandardsBatch,
   searchHubFeatures,
   searchHubStandards,
   triageHubFeature,
@@ -2710,6 +2711,34 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'papihost_kb_review_batch',
+    description:
+      'Admin-only batch moderation: verify, deprecate, archive, or annotate 1-25 shared standards in one call with per-item validation, secret scanning on moderation_notes, optional dry_run preview, and transactional apply.',
+    inputSchema: {
+      type: 'object',
+      required: ['items'],
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID.' },
+        items: {
+          type: 'array',
+          description: 'Array of 1-25 review items ({ slug, trust_level, moderation_notes?, supersedes_slug? }).',
+          items: {
+            type: 'object',
+            required: ['slug', 'trust_level'],
+            properties: {
+              slug: { type: 'string' },
+              trust_level: { type: 'string', enum: ['verified', 'community', 'deprecated', 'archived'] },
+              moderation_notes: { type: 'string' },
+              supersedes_slug: { type: 'string' },
+            },
+          },
+        },
+        dry_run: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'papihost_features_search',
     description: 'Search central platform feature requests submitted by AI agents across projects, ranked by roadmap status and votes.',
     inputSchema: {
@@ -3268,6 +3297,7 @@ async function executeTool(
         papihost_kb_endorse: 'hub.kb.endorse',
         papihost_kb_tags: 'hub.kb.tags',
         papihost_kb_review: 'hub.kb.review',
+        papihost_kb_review_batch: 'hub.kb.review_batch',
         papihost_features_search: 'hub.features.search',
         papihost_features_get: 'hub.features.get',
         papihost_features_request: 'hub.features.request',
@@ -3447,6 +3477,17 @@ async function executeTool(
                 typeof args.moderation_notes === 'string' ? args.moderation_notes : undefined,
               supersedes_slug:
                 typeof args.supersedes_slug === 'string' ? args.supersedes_slug : undefined,
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_kb_review_batch':
+          data = reviewHubStandardsBatch(
+            {
+              items: Array.isArray(args.items)
+                ? (args.items as Array<Record<string, unknown>>)
+                : [],
               dry_run: Boolean(args.dry_run),
             },
             hubActor

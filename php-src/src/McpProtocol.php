@@ -108,6 +108,8 @@ final class McpProtocol
         'clearOpcache' => 'clear_opcache',
         'healthCheckUrl' => 'health_check_url',
         'healthCheckStatus' => 'health_check_status',
+        'moderationNotes' => 'moderation_notes',
+        'supersedesSlug' => 'supersedes_slug',
     ];
 
     /**
@@ -391,6 +393,24 @@ final class McpProtocol
                 }
                 $normalized['files'] = $normalizedFiles;
             }
+        }
+        if ($toolName === 'papihost_kb_review_batch' && isset($normalized['items']) && is_array($normalized['items'])) {
+            $normalizedItems = [];
+            foreach ($normalized['items'] as $entry) {
+                if (is_array($entry)) {
+                    if (array_key_exists('trustLevel', $entry) && !array_key_exists('trust_level', $entry)) {
+                        $entry['trust_level'] = $entry['trustLevel'];
+                    }
+                    if (array_key_exists('moderationNotes', $entry) && !array_key_exists('moderation_notes', $entry)) {
+                        $entry['moderation_notes'] = $entry['moderationNotes'];
+                    }
+                    if (array_key_exists('supersedesSlug', $entry) && !array_key_exists('supersedes_slug', $entry)) {
+                        $entry['supersedes_slug'] = $entry['supersedesSlug'];
+                    }
+                }
+                $normalizedItems[] = $entry;
+            }
+            $normalized['items'] = $normalizedItems;
         }
         return $normalized;
     }

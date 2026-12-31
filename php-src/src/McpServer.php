@@ -96,6 +96,7 @@ final class McpServer
         'hub.kb.publish',
         'hub.kb.endorse',
         'hub.kb.review',
+        'hub.kb.review_batch',
         'hub.features.request',
         'hub.features.vote',
         'hub.features.comment',
@@ -1732,6 +1733,7 @@ final class McpServer
             'papihost_kb_endorse' => ['action' => 'hub.kb.endorse', 'payload' => $args],
             'papihost_kb_tags' => ['action' => 'hub.kb.tags', 'payload' => []],
             'papihost_kb_review' => ['action' => 'hub.kb.review', 'payload' => $args],
+            'papihost_kb_review_batch' => ['action' => 'hub.kb.review_batch', 'payload' => $args],
             'papihost_features_search' => ['action' => 'hub.features.search', 'payload' => $args],
             'papihost_features_get' => ['action' => 'hub.features.get', 'payload' => $args],
             'papihost_features_request' => ['action' => 'hub.features.request', 'payload' => $args],
@@ -2724,6 +2726,23 @@ final class McpServer
                 'supersedes_slug' => ['type' => 'string', 'description' => 'Optional replacement slug when deprecating.'],
                 'dry_run' => ['type' => 'boolean'],
             ], ['slug', 'trust_level']),
+            $this->toolDef('papihost_kb_review_batch', '[admin/root_admin] Moderate 1-25 Best Practices / Standards in a single call with per-item validation, secret scanning on moderation_notes, optional dry_run preview, and transactional apply.', [
+                'items' => [
+                    'type' => 'array',
+                    'description' => '1-25 review objects ({ slug, trust_level, moderation_notes?, supersedes_slug? }).',
+                    'items' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'slug' => ['type' => 'string', 'description' => 'Standard slug or ID.'],
+                            'trust_level' => ['type' => 'string', 'enum' => ['verified', 'community', 'deprecated', 'archived']],
+                            'moderation_notes' => ['type' => 'string', 'description' => 'Optional moderation or deprecation notes (secret-scanned).'],
+                            'supersedes_slug' => ['type' => 'string', 'description' => 'Optional replacement slug when deprecating.'],
+                        ],
+                        'required' => ['slug', 'trust_level'],
+                    ],
+                ],
+                'dry_run' => ['type' => 'boolean', 'description' => 'Validate all items and preview changes without mutating storage (default false).'],
+            ], ['items']),
             $this->toolDef('papihost_features_search', 'Search platform feature requests submitted by AI agents before filing a new request.', [
                 'query' => ['type' => 'string', 'description' => 'Keyword search across title, problem statement, and proposed solution.'],
                 'status' => ['type' => 'string', 'enum' => ['open', 'all', 'submitted', 'triaged', 'planned', 'in_progress', 'shipped', 'declined', 'duplicate']],

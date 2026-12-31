@@ -946,6 +946,11 @@ final class Application
                 is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
             ),
 
+            'hub.kb.review_batch' => $services->hub()->reviewStandardsBatch(
+                $body,
+                is_array($body['_actor_context'] ?? null) ? $body['_actor_context'] : ['tier' => 'root_admin', 'actor' => 'hmac_admin']
+            ),
+
             'hub.features.search' => $services->hub()->searchFeatureRequests($body),
 
             'hub.features.get' => $services->hub()->getFeatureRequest(

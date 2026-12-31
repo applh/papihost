@@ -101,8 +101,8 @@ const MARIADB_WORKSPACE_TOOLS = [
   'papihost_workspace_mariadb_batch',
 ] as const;
 
-test('admin scope lists all 137 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 14 Agent Hub, heartbeat stats, 404 monitor, and atomic batch VFS write tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
-  assert.equal(MCP_TOOLS.length, 137);
+test('admin scope lists all 143 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 20 Agent Hub, heartbeat stats, 404 monitor, and atomic batch VFS write tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
+  assert.equal(MCP_TOOLS.length, 143);
   assert.equal(MCP_PROMPTS.length, 10);
 
   const toolsRes = await handleMcpJsonRpc(
@@ -118,7 +118,7 @@ test('admin scope lists all 137 MCP tools (including 25 domain/form, 21 plugin, 
       outputSchema?: { type: string };
     }>;
   }).tools;
-  assert.equal(tools.length, 137);
+  assert.equal(tools.length, 143);
   assert.ok(tools.every((t) => Boolean(t.annotations) && t.outputSchema?.type === 'object'));
 
   const toolNames = new Set(tools.map((t) => t.name));
@@ -255,13 +255,15 @@ test('admin scope lists all 137 MCP tools (including 25 domain/form, 21 plugin, 
 
 test('member scope restricts tools, resources, and prompts strictly to member workspace & shared Agent Hub (blocks admin domain/form/plugin/MariaDB/hub-admin tools)', async () => {
   const noEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_NO_EMAIL).map((t) => t.name);
-  assert.equal(noEmailTools.length, 47);
+  assert.equal(noEmailTools.length, 52);
   assert.ok(
     noEmailTools.every(
       (name) =>
         name === 'papihost_get_member' ||
         name === 'papihost_whoami' ||
         name === 'papihost_server_status' ||
+        name === 'papihost_hub_digest' ||
+        name === 'papihost_hub_activity' ||
         name.startsWith('papihost_workspace_') ||
         name.startsWith('papihost_kb_') ||
         name.startsWith('papihost_features_')
@@ -276,6 +278,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.ok(noEmailTools.includes('papihost_kb_search'));
   assert.ok(noEmailTools.includes('papihost_features_request'));
   assert.equal(noEmailTools.includes('papihost_kb_review'), false);
+  assert.equal(noEmailTools.includes('papihost_kb_review_batch'), false);
   assert.equal(noEmailTools.includes('papihost_features_triage'), false);
   assert.equal(noEmailTools.includes('papihost_hub_storage_status'), false);
   assert.equal(noEmailTools.includes('papihost_hub_storage_configure'), false);
@@ -285,7 +288,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.equal(noEmailTools.includes('papihost_create_member'), false);
 
   const withEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_WITH_EMAIL).map((t) => t.name);
-  assert.equal(withEmailTools.length, 49);
+  assert.equal(withEmailTools.length, 54);
   assert.ok(withEmailTools.includes('papihost_send_email'));
   assert.ok(withEmailTools.includes('papihost_email_status'));
 
@@ -1422,6 +1425,48 @@ test('Agent Hub MCP tools, onboarding resource, and prompts enforce member/admin
   const blockedResult = blockedAdminHub?.result as { isError: boolean };
   assert.equal(blockedResult.isError, true);
 
+  const blockedBatchReview = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'hub-deny-review-batch',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_kb_review_batch',
+        arguments: {
+          dry_run: true,
+          items: [{ slug: 'ionos-nfs-safe-sqlite-delete-mode', trust_level: 'verified' }],
+        },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  assert.equal((blockedBatchReview?.result as { isError: boolean }).isError, true);
+
+  const adminBatchReviewDryRun = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'hub-admin-review-batch',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_kb_review_batch',
+        arguments: {
+          dryRun: true,
+          items: [{ slug: 'non-existent-std', trustLevel: 'verified' }],
+        },
+      },
+    },
+    'test-admin',
+    ADMIN_SCOPE
+  );
+  assert.ok(adminBatchReviewDryRun && !adminBatchReviewDryRun.error);
+  const batchDryPayload = (
+    adminBatchReviewDryRun.result as { isError: boolean; structuredContent: { dry_run: boolean; error_count: number } }
+  );
+  assert.equal(batchDryPayload.isError, false);
+  assert.equal(batchDryPayload.structuredContent.dry_run, true);
+  assert.equal(batchDryPayload.structuredContent.error_count, 1);
+
   const promptRes = await handleMcpJsonRpc(
     {
       jsonrpc: '2.0',
@@ -1439,7 +1484,7 @@ test('Agent Hub MCP tools, onboarding resource, and prompts enforce member/admin
   const msg = (
     promptRes.result as { messages: Array<{ content: { text: string } }> }
   ).messages[0].content.text;
-  assert.ok(msg.includes('papihost://standards/onboarding'));
+  assert.ok(msg.includes('papihost_hub_digest'));
 });
 
 test('papihost_workspace_vfs_write_batch is exposed to member tokens and enforces allowed_vfs_prefixes and read_only policies', async () => {
