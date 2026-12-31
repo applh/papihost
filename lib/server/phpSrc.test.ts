@@ -420,9 +420,19 @@ test('generateConfigPhpContent and buildPhpSrcZip emit custom forms.email_aliase
   assert.ok(cfg.includes("'url' => 'https://hooks.slack.example/services/a/b/c',"));
 });
 
-test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 152-tool parity with php-src/src/McpServer.php', () => {
+test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 153-tool parity with php-src/src/McpServer.php', () => {
   const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
   assert.ok(mcpServerPhp);
+  const validatorPhp = readPhpSrcFile('src/Core/BinaryUploadValidator.php');
+  assert.ok(validatorPhp, 'Expected php-src/src/Core/BinaryUploadValidator.php to exist');
+  assert.ok(validatorPhp.content.includes('EXECUTABLE_REJECTED'));
+  assert.ok(validatorPhp.content.includes('ACTIVE_CONTENT_BLOCKED'));
+  assert.ok(validatorPhp.content.includes('MIME_MISMATCH'));
+
+  const frontControllerPhp = readPhpSrcFile('src/FrontController.php');
+  assert.ok(frontControllerPhp);
+  assert.ok(frontControllerPhp.content.includes("'/vfs/upload'"));
+  assert.ok(frontControllerPhp.content.includes('WORKSPACE_UPLOAD_ROUTE_REGEX'));
 
   const phpToolNames = Array.from(
     mcpServerPhp.content.matchAll(/\$this->toolDef\(\s*'([^']+)'/g),
@@ -430,8 +440,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 152-tool parity with php-sr
   );
   const docToolNames = PHP_MCP_TOOLS.map((t) => t.name);
 
-  assert.equal(phpToolNames.length, 152, `Expected 152 tools in McpServer.php, found ${phpToolNames.length}`);
-  assert.equal(docToolNames.length, 152, `Expected 152 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
+  assert.equal(phpToolNames.length, 153, `Expected 153 tools in McpServer.php, found ${phpToolNames.length}`);
+  assert.equal(docToolNames.length, 153, `Expected 153 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
 
   const docSet = new Set(docToolNames);
   const phpSet = new Set(phpToolNames);
@@ -441,6 +451,7 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 152-tool parity with php-sr
   assert.deepEqual(missingInDocs, [], `Tools missing in mcpDocsData.ts: ${missingInDocs.join(', ')}`);
   assert.deepEqual(extraInDocs, [], `Extra tools in mcpDocsData.ts: ${extraInDocs.join(', ')}`);
   assert.ok(phpSet.has('papihost_workspace_vfs_write_batch'), 'Expected papihost_workspace_vfs_write_batch in PHP McpServer.php');
+  assert.ok(phpSet.has('papihost_workspace_vfs_presign_upload'), 'Expected papihost_workspace_vfs_presign_upload in PHP McpServer.php');
   assert.ok(phpSet.has('papihost_workspace_schedule_replay'), 'Expected papihost_workspace_schedule_replay in PHP McpServer.php');
   assert.ok(phpSet.has('papihost_agent_upgrade'), 'Expected papihost_agent_upgrade in PHP McpServer.php');
   assert.ok(phpSet.has('papihost_agent_rollback'), 'Expected papihost_agent_rollback in PHP McpServer.php');

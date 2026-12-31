@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace PapiHost;
 
 use PapiHost\Cache\CacheStore;
+use PapiHost\Core\BinaryUploadValidator;
 use PapiHost\Core\SqlGuard;
 use PDO;
 use ZipArchive;
@@ -1618,6 +1619,470 @@ final class WorkspaceManager
     }
 
     /**
+     * Generates a short-lived HMAC-SHA256 presigned streaming upload URL for a workspace VFS path.
+     *
+     * @param array<string, mixed> $options
+     * @return array<string, mixed>
+     */
+    public function presignVfsUpload(string $memberId, string $virtualPath, array $options = []): array
+    {
+        $this->assertWritable();
+        $cleanPath = $this->normalizeVirtualPath($virtualPath, false);
+
+        // Preflight path extension against blocked executable/active web formats before minting a URL
+        $extPreflight = BinaryUploadValidator::inspect('', $cleanPath, null);
+        if (!$extPreflight['ok'] && ($extPreflight['code'] ?? '') !== 'MIME_MISMATCH') {
+            throw new McpException(
+                (string) ($extPreflight['code'] ?? McpException::VALIDATION_ERROR),
+                (string) ($extPreflight['error'] ?? 'Target upload path is not allowed.'),
+                ['path' => $cleanPath],
+                (int) ($extPreflight['http_status'] ?? 415)
+            );
+        }
+
+        $ttl = max(30, min(86400, (int) ($options['expires_in_seconds'] ?? 900)));
+        $expTs = time() + $ttl;
+        $secret = (string) ($this->config['hmac_secret'] ?? '');
+        if ($secret === '' || str_starts_with($secret, 'REPLACE_WITH_')) {
+            throw new McpException(McpException::INTERNAL_ERROR, 'Agent hmac_secret is not configured for presigned uploads.');
+        }
+
+        $maxLimit = $this->maxSingleFileBytes();
+        $requestedMax = isset($options['max_bytes']) && is_numeric($options['max_bytes'])
+            ? (int) $options['max_bytes']
+            : $maxLimit;
+        $maxBytes = max(1, min($maxLimit, $requestedMax));
+
+        $expectedSha256 = strtolower(trim((string) ($options['expected_sha256'] ?? $options['sha256'] ?? '')));
+        if ($expectedSha256 !== '' && preg_match('/^[a-f0-9]{64}$/', $expectedSha256) !== 1) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'expected_sha256 must be a 64-character lowercase hex SHA-256 digest.', [], 400);
+        }
+
+        $overwrite = array_key_exists('overwrite', $options) ? (bool) $options['overwrite'] : true;
+        $overwriteFlag = $overwrite ? '1' : '0';
+
+        $normalizedMember = strtolower(trim($memberId));
+        $canonical = "vfs-upload\n{$normalizedMember}\n{$cleanPath}\n{$expTs}\n{$maxBytes}\n{$expectedSha256}\n{$overwriteFlag}";
+        $sig = hash_hmac('sha256', $canonical, $secret);
+
+        $queryParams = [
+            'path' => $cleanPath,
+            'exp' => (string) $expTs,
+            'max_bytes' => (string) $maxBytes,
+            'overwrite' => $overwriteFlag,
+        ];
+        if ($expectedSha256 !== '') {
+            $queryParams['sha256'] = $expectedSha256;
+        }
+        $queryParams['sig'] = $sig;
+
+        $relativeUrl = '/workspace/' . rawurlencode($normalizedMember) . '/upload?' . http_build_query($queryParams, '', '&', PHP_QUERY_RFC3986);
+        $scheme = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off') ? 'https' : 'http';
+        if (!empty($_SERVER['HTTP_X_FORWARDED_PROTO'])) {
+            $proto = strtolower(trim(explode(',', (string) $_SERVER['HTTP_X_FORWARDED_PROTO'])[0]));
+            if ($proto === 'https' || $proto === 'http') {
+                $scheme = $proto;
+            }
+        }
+        $host = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
+        $fullUrl = $host !== '' ? ($scheme . '://' . $host . $relativeUrl) : $relativeUrl;
+
+        return [
+            'member_id' => $normalizedMember,
+            'path' => $cleanPath,
+            'method' => 'PUT',
+            'allowed_methods' => ['PUT', 'POST'],
+            'max_bytes' => $maxBytes,
+            'expected_sha256' => $expectedSha256 !== '' ? $expectedSha256 : null,
+            'overwrite' => $overwrite,
+            'expires_in_seconds' => $ttl,
+            'expires_at' => gmdate('c', $expTs),
+            'relative_url' => $relativeUrl,
+            'url' => $fullUrl,
+        ];
+    }
+
+    /**
+     * Streams a raw binary upload directly to a confined 0600 staging temp file while computing
+     * SHA-256 on the fly, validating first-512-byte magic bytes (blocking executables, active
+     * HTML/SVG/JS, and binary MIME mismatches with HTTP 415), enforcing per-file and workspace
+     * quotas mid-stream, committing atomically to content-addressed blob storage + workspace.zip,
+     * and deterministically cleaning up staging files on every exit path.
+     *
+     * @param resource $inputStream
+     * @param array<string, mixed> $options
+     * @return array<string, mixed>
+     */
+    public function streamUploadVfsFile(
+        string $memberId,
+        string $virtualPath,
+        mixed $inputStream,
+        int $quotaBytes,
+        array $options = []
+    ): array {
+        $this->assertWritable();
+        $this->assertZipAvailable();
+
+        if (!is_resource($inputStream)) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'Upload input stream is unavailable.', [], 400);
+        }
+
+        $cleanPath = $this->normalizeVirtualPath($virtualPath, false);
+        $declaredContentType = isset($options['content_type']) && is_string($options['content_type'])
+            ? trim($options['content_type'])
+            : null;
+        $expectedSha256 = strtolower(trim((string) ($options['expected_sha256'] ?? $options['sha256'] ?? '')));
+        if ($expectedSha256 !== '' && preg_match('/^[a-f0-9]{64}$/', $expectedSha256) !== 1) {
+            throw new McpException(
+                McpException::VALIDATION_ERROR,
+                'expected_sha256 must be a 64-character lowercase hex SHA-256 digest.',
+                ['path' => $cleanPath],
+                400
+            );
+        }
+
+        $overwrite = array_key_exists('overwrite', $options) ? (bool) $options['overwrite'] : true;
+        $ttlSeconds = isset($options['ttl_seconds']) && is_numeric($options['ttl_seconds'])
+            ? (int) $options['ttl_seconds']
+            : null;
+        if ($ttlSeconds !== null && ($ttlSeconds < 1 || $ttlSeconds > 31536000)) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'ttl_seconds must be between 1 and 31536000.', [], 400);
+        }
+        $expiresAt = $ttlSeconds !== null ? time() + $ttlSeconds : null;
+
+        $tags = $this->normalizeUploadTags($options['tags'] ?? []);
+
+        $maxLimit = $this->maxSingleFileBytes();
+        $requestedMax = isset($options['max_bytes']) && is_numeric($options['max_bytes'])
+            ? (int) $options['max_bytes']
+            : $maxLimit;
+        $effectiveMaxFileBytes = max(1, min($maxLimit, $requestedMax));
+
+        $declaredLength = isset($options['content_length']) && is_numeric($options['content_length'])
+            ? (int) $options['content_length']
+            : null;
+        if ($declaredLength !== null && $declaredLength > $effectiveMaxFileBytes) {
+            throw new McpException(
+                'PAYLOAD_TOO_LARGE',
+                sprintf('Upload Content-Length (%d bytes) exceeds maximum file limit (%d bytes).', $declaredLength, $effectiveMaxFileBytes),
+                ['content_length' => $declaredLength, 'max_bytes' => $effectiveMaxFileBytes, 'path' => $cleanPath],
+                413
+            );
+        }
+
+        $this->provisionWorkspace($memberId);
+        $dirs = $this->resolveMemberDirs($memberId);
+        $usagePre = $this->getUsageMetrics($memberId, $quotaBytes);
+
+        // Mid-stream quota ceiling: never allow a single stream to exceed remaining workspace quota
+        $streamQuotaCeiling = $quotaBytes > 0
+            ? max(0, $quotaBytes - ($overwrite ? (int) $usagePre['db_bytes'] : (int) $usagePre['total_bytes']))
+            : PHP_INT_MAX;
+        if ($declaredLength !== null && $quotaBytes > 0 && $declaredLength > $streamQuotaCeiling) {
+            throw new McpException(
+                'INSUFFICIENT_STORAGE',
+                'Upload exceeds member workspace storage quota.',
+                ['content_length' => $declaredLength, 'quota_bytes' => $quotaBytes, 'used_bytes' => (int) $usagePre['total_bytes']],
+                507
+            );
+        }
+
+        $vfsReal = realpath($dirs['vfs']);
+        if ($vfsReal === false) {
+            throw new McpException(McpException::INTERNAL_ERROR, 'Unable to resolve member VFS directory.', [], 500);
+        }
+
+        $stagingDir = $vfsReal . DIRECTORY_SEPARATOR . '.staging';
+        $blobsRoot = $vfsReal . DIRECTORY_SEPARATOR . 'blobs';
+        if (!is_dir($stagingDir) && !@mkdir($stagingDir, 0700, true) && !is_dir($stagingDir)) {
+            throw new McpException(McpException::INTERNAL_ERROR, 'Unable to create VFS staging directory.', [], 500);
+        }
+        if (!is_dir($blobsRoot) && !@mkdir($blobsRoot, 0700, true) && !is_dir($blobsRoot)) {
+            throw new McpException(McpException::INTERNAL_ERROR, 'Unable to create VFS blob storage directory.', [], 500);
+        }
+
+        $stagingReal = realpath($stagingDir);
+        if ($stagingReal === false || !str_starts_with($stagingReal, $vfsReal . DIRECTORY_SEPARATOR)) {
+            throw new McpException(McpException::INTERNAL_ERROR, 'VFS staging directory confinement check failed.', [], 500);
+        }
+
+        $tmpName = 'upload_' . bin2hex(random_bytes(12)) . '.tmp';
+        $tmpPath = $stagingReal . DIRECTORY_SEPARATOR . $tmpName;
+        $fp = @fopen($tmpPath, 'xb');
+        if ($fp === false) {
+            throw new McpException(McpException::INTERNAL_ERROR, 'Unable to allocate private staging temp file.', [], 500);
+        }
+        @chmod($tmpPath, 0600);
+
+        $committed = false;
+        try {
+            $hashCtx = hash_init('sha256');
+            $headBuf = '';
+            $headerChecked = false;
+            $inspection = null;
+            $bytesWritten = 0;
+
+            while (!feof($inputStream)) {
+                $chunk = fread($inputStream, 65536);
+                if ($chunk === false) {
+                    throw new McpException(McpException::INTERNAL_ERROR, 'Failed reading upload stream.', [], 500);
+                }
+                $chunkLen = strlen($chunk);
+                if ($chunkLen === 0) {
+                    continue;
+                }
+
+                if (!$headerChecked) {
+                    $needed = BinaryUploadValidator::SNIFF_BYTES - strlen($headBuf);
+                    if ($needed > 0) {
+                        $headBuf .= substr($chunk, 0, $needed);
+                    }
+                    if (strlen($headBuf) >= BinaryUploadValidator::SNIFF_BYTES) {
+                        $inspection = BinaryUploadValidator::inspect($headBuf, $cleanPath, $declaredContentType);
+                        $headerChecked = true;
+                        if (!$inspection['ok']) {
+                            throw new McpException(
+                                (string) ($inspection['code'] ?? 'MIME_MISMATCH'),
+                                (string) ($inspection['error'] ?? 'Upload rejected by magic-byte validator.'),
+                                [
+                                    'path' => $cleanPath,
+                                    'detected_mime' => $inspection['detected_mime'] ?? null,
+                                ],
+                                (int) ($inspection['http_status'] ?? 415)
+                            );
+                        }
+                    }
+                }
+
+                $bytesWritten += $chunkLen;
+                if ($bytesWritten > $effectiveMaxFileBytes) {
+                    throw new McpException(
+                        'PAYLOAD_TOO_LARGE',
+                        sprintf('Upload exceeded maximum file size limit (%d bytes) mid-stream.', $effectiveMaxFileBytes),
+                        ['bytes_received' => $bytesWritten, 'max_bytes' => $effectiveMaxFileBytes, 'path' => $cleanPath],
+                        413
+                    );
+                }
+
+                if ($quotaBytes > 0 && $bytesWritten > $streamQuotaCeiling) {
+                    throw new McpException(
+                        'INSUFFICIENT_STORAGE',
+                        'Upload exceeded member workspace storage quota mid-stream.',
+                        ['bytes_received' => $bytesWritten, 'quota_bytes' => $quotaBytes, 'path' => $cleanPath],
+                        507
+                    );
+                }
+
+                hash_update($hashCtx, $chunk);
+
+                $offset = 0;
+                while ($offset < $chunkLen) {
+                    $written = fwrite($fp, $offset === 0 ? $chunk : substr($chunk, $offset));
+                    if ($written === false || $written === 0) {
+                        throw new McpException(McpException::INTERNAL_ERROR, 'Failed writing chunk to staging file.', [], 500);
+                    }
+                    $offset += $written;
+                }
+            }
+
+            fclose($fp);
+            $fp = null;
+
+            if (!$headerChecked) {
+                $inspection = BinaryUploadValidator::inspect($headBuf, $cleanPath, $declaredContentType);
+                if (!$inspection['ok']) {
+                    throw new McpException(
+                        (string) ($inspection['code'] ?? 'MIME_MISMATCH'),
+                        (string) ($inspection['error'] ?? 'Upload rejected by magic-byte validator.'),
+                        [
+                            'path' => $cleanPath,
+                            'detected_mime' => $inspection['detected_mime'] ?? null,
+                        ],
+                        (int) ($inspection['http_status'] ?? 415)
+                    );
+                }
+            }
+
+            $sha256 = hash_final($hashCtx);
+            if ($expectedSha256 !== '' && !hash_equals($expectedSha256, $sha256)) {
+                throw new McpException(
+                    'CHECKSUM_MISMATCH',
+                    'Uploaded file SHA-256 does not match expected_sha256.',
+                    [
+                        'path' => $cleanPath,
+                        'expected_sha256' => $expectedSha256,
+                        'actual_sha256' => $sha256,
+                    ],
+                    400
+                );
+            }
+
+            $effectiveMime = (string) ($inspection['effective_mime'] ?? $this->guessMimeType($cleanPath));
+            $detectedMime = $inspection['detected_mime'] ?? null;
+
+            return $this->withVfsLock($dirs['lock'], function () use (
+                $dirs,
+                $blobsRoot,
+                $tmpPath,
+                &$committed,
+                $memberId,
+                $cleanPath,
+                $bytesWritten,
+                $sha256,
+                $effectiveMime,
+                $detectedMime,
+                $tags,
+                $overwrite,
+                $expiresAt,
+                $quotaBytes
+            ): array {
+                $this->pruneExpiredVfsEntries($dirs);
+                $usageBefore = $this->getUsageMetrics($memberId, $quotaBytes);
+
+                $zip = new ZipArchive();
+                if ($zip->open($dirs['zip'], ZipArchive::CREATE) !== true) {
+                    throw new McpException(McpException::INTERNAL_ERROR, 'Unable to open member workspace ZIP archive.', [], 500);
+                }
+
+                $zipClosed = false;
+                try {
+                    $existingStat = $zip->statName($cleanPath);
+                    $isExisting = is_array($existingStat);
+                    $existingSize = $isExisting ? (int) ($existingStat['size'] ?? 0) : 0;
+
+                    if ($isExisting && !$overwrite) {
+                        throw new McpException(
+                            McpException::CONFLICT,
+                            "File '{$cleanPath}' already exists and overwrite=false.",
+                            ['path' => $cleanPath],
+                            409
+                        );
+                    }
+
+                    if (!$isExisting && (int) $usageBefore['vfs_entries'] >= $this->maxVfsEntries()) {
+                        throw new McpException(
+                            'INSUFFICIENT_STORAGE',
+                            sprintf('Workspace VFS entry limit (%d files) reached.', $this->maxVfsEntries()),
+                            ['max_vfs_entries' => $this->maxVfsEntries()],
+                            507
+                        );
+                    }
+
+                    $projectedBytes = (int) $usageBefore['total_bytes'] - $existingSize + $bytesWritten;
+                    if ($quotaBytes > 0 && $projectedBytes > $quotaBytes) {
+                        throw new McpException(
+                            'INSUFFICIENT_STORAGE',
+                            'Member workspace storage quota exceeded. Free space or increase quota first.',
+                            [
+                                'projected_bytes' => $projectedBytes,
+                                'quota_bytes' => $quotaBytes,
+                                'size' => $bytesWritten,
+                            ],
+                            507
+                        );
+                    }
+
+                    // Commit atomically into content-addressed blob storage (deduplicated by SHA-256)
+                    $shard1 = substr($sha256, 0, 2);
+                    $shard2 = substr($sha256, 2, 2);
+                    $blobDir = $blobsRoot . DIRECTORY_SEPARATOR . $shard1 . DIRECTORY_SEPARATOR . $shard2;
+                    if (!is_dir($blobDir) && !@mkdir($blobDir, 0700, true) && !is_dir($blobDir)) {
+                        throw new McpException(McpException::INTERNAL_ERROR, 'Unable to create CAS blob shard directory.', [], 500);
+                    }
+                    $blobPath = $blobDir . DIRECTORY_SEPARATOR . $sha256;
+                    $deduplicated = false;
+                    if (is_file($blobPath)) {
+                        $deduplicated = true;
+                    } else {
+                        if (!@rename($tmpPath, $blobPath)) {
+                            throw new McpException(McpException::INTERNAL_ERROR, 'Failed to atomically commit uploaded blob.', [], 500);
+                        }
+                        @chmod($blobPath, 0600);
+                        $committed = true;
+                    }
+
+                    // Stream directly from CAS blob on disk into workspace.zip without loading file into RAM
+                    if ($isExisting) {
+                        $zip->deleteName($cleanPath);
+                    }
+                    if (!$zip->addFile($blobPath, $cleanPath)) {
+                        throw new McpException(McpException::INTERNAL_ERROR, 'Failed to add uploaded file to workspace.zip.', [], 500);
+                    }
+                    if (defined('ZipArchive::CM_STORE') && BinaryUploadValidator::isCheckedBinaryMime($effectiveMime)) {
+                        @$zip->setCompressionName($cleanPath, ZipArchive::CM_STORE);
+                    }
+                    if (!$zip->close()) {
+                        throw new McpException(McpException::INTERNAL_ERROR, 'Failed to flush workspace.zip archive after upload.', [], 500);
+                    }
+                    $zipClosed = true;
+                } finally {
+                    if (!$zipClosed) {
+                        @$zip->close();
+                    }
+                }
+
+                $this->upsertVfsMeta($dirs, $cleanPath, $bytesWritten, $sha256, $effectiveMime, $expiresAt, $tags, $sha256);
+                $this->invalidateWorkspaceCache($memberId);
+
+                $normalizedMember = strtolower(trim($memberId));
+                $encodedPath = implode('/', array_map('rawurlencode', explode('/', $cleanPath)));
+
+                return [
+                    'member_id' => $normalizedMember,
+                    'path' => $cleanPath,
+                    'size' => $bytesWritten,
+                    'sha256' => $sha256,
+                    'mime_type' => $effectiveMime,
+                    'detected_mime' => $detectedMime,
+                    'tags' => $tags,
+                    'deduplicated' => $deduplicated,
+                    'blob_ref' => "blobs/{$shard1}/{$shard2}/{$sha256}",
+                    'replaced' => $isExisting,
+                    'expires_at' => $expiresAt !== null ? gmdate('c', $expiresAt) : null,
+                    'download_url' => '/workspace/' . rawurlencode($normalizedMember) . '/files/' . $encodedPath,
+                    'quota' => $this->getUsageMetrics($memberId, $quotaBytes),
+                ];
+            });
+        } finally {
+            if (is_resource($fp)) {
+                @fclose($fp);
+            }
+            if (!$committed && is_file($tmpPath)) {
+                @unlink($tmpPath);
+            }
+        }
+    }
+
+    /**
+     * Normalizes optional upload metadata tags (comma-separated string or array).
+     *
+     * @return string[]
+     */
+    private function normalizeUploadTags(mixed $raw): array
+    {
+        $items = is_array($raw)
+            ? $raw
+            : (is_string($raw) && trim($raw) !== '' ? explode(',', $raw) : []);
+        $seen = [];
+        $out = [];
+        foreach ($items as $item) {
+            if (!is_string($item)) {
+                continue;
+            }
+            $tag = strtolower(trim((string) preg_replace('/[^a-zA-Z0-9._-]+/', '-', $item)));
+            $tag = trim($tag, '-');
+            if (strlen($tag) >= 2 && strlen($tag) <= 32 && !isset($seen[$tag])) {
+                $seen[$tag] = true;
+                $out[] = $tag;
+                if (count($out) >= 12) {
+                    break;
+                }
+            }
+        }
+        return $out;
+    }
+
+    /**
      * Deletes a file or virtual folder prefix inside workspace.zip.
      *
      * @return array<string, mixed>
@@ -2272,9 +2737,22 @@ final class WorkspaceManager
                 mime_type TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                expires_at INTEGER NULL
+                expires_at INTEGER NULL,
+                tags_json TEXT NULL,
+                blob_sha256 TEXT NULL
             )'
         );
+        $cols = [];
+        $colRows = $pdo->query('PRAGMA table_info(vfs_meta)')->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($colRows as $colRow) {
+            $cols[(string) ($colRow['name'] ?? '')] = true;
+        }
+        if (!isset($cols['tags_json'])) {
+            $pdo->exec('ALTER TABLE vfs_meta ADD COLUMN tags_json TEXT NULL');
+        }
+        if (!isset($cols['blob_sha256'])) {
+            $pdo->exec('ALTER TABLE vfs_meta ADD COLUMN blob_sha256 TEXT NULL');
+        }
         return $pdo;
     }
 
@@ -2302,6 +2780,7 @@ final class WorkspaceManager
 
     /**
      * @param array{root: string, db: string, vfs: string, zip: string, lock: string} $dirs
+     * @param string[]|null $tags
      */
     private function upsertVfsMeta(
         array $dirs,
@@ -2309,7 +2788,9 @@ final class WorkspaceManager
         int $sizeBytes,
         string $sha256,
         string $mimeType,
-        ?int $expiresAt
+        ?int $expiresAt,
+        ?array $tags = null,
+        ?string $blobSha256 = null
     ): void {
         try {
             $pdo = $this->openVfsMetaDb($dirs);
@@ -2317,17 +2798,22 @@ final class WorkspaceManager
                 return;
             }
             $nowIso = gmdate('c');
+            $tagsJson = $tags !== null && count($tags) > 0
+                ? (string) json_encode(array_values($tags), JSON_UNESCAPED_SLASHES)
+                : null;
             $stmt = $pdo->prepare(
-                'INSERT INTO vfs_meta (path, size_bytes, sha256, mime_type, created_at, updated_at, expires_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                'INSERT INTO vfs_meta (path, size_bytes, sha256, mime_type, created_at, updated_at, expires_at, tags_json, blob_sha256)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(path) DO UPDATE SET
                    size_bytes = excluded.size_bytes,
                    sha256 = excluded.sha256,
                    mime_type = excluded.mime_type,
                    updated_at = excluded.updated_at,
-                   expires_at = excluded.expires_at'
+                   expires_at = excluded.expires_at,
+                   tags_json = COALESCE(excluded.tags_json, vfs_meta.tags_json),
+                   blob_sha256 = COALESCE(excluded.blob_sha256, vfs_meta.blob_sha256)'
             );
-            $stmt->execute([$path, $sizeBytes, $sha256, $mimeType, $nowIso, $nowIso, $expiresAt]);
+            $stmt->execute([$path, $sizeBytes, $sha256, $mimeType, $nowIso, $nowIso, $expiresAt, $tagsJson, $blobSha256]);
         } catch (\Throwable) {
             // Best-effort sidecar update
         }

@@ -521,7 +521,22 @@ final class Application
                 static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->presignVfsDownload(
                     $memberId,
                     (string) ($body['path'] ?? ''),
-                    (int) ($body['expires_in_seconds'] ?? 900)
+                    (int) ($body['expires_in_seconds'] ?? $body['ttl_seconds'] ?? 900)
+                )
+            ),
+
+            'workspace.vfs.presign_upload' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->presignVfsUpload(
+                    $memberId,
+                    (string) ($body['path'] ?? ''),
+                    [
+                        'expires_in_seconds' => (int) ($body['expires_in_seconds'] ?? $body['ttl_seconds'] ?? 900),
+                        'max_bytes' => $body['max_bytes'] ?? null,
+                        'expected_sha256' => $body['expected_sha256'] ?? $body['sha256'] ?? '',
+                        'overwrite' => array_key_exists('overwrite', $body) ? (bool) $body['overwrite'] : true,
+                    ]
                 )
             ),
 

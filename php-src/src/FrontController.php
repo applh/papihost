@@ -43,6 +43,7 @@ final class FrontController
 {
     private const STREAM_CHUNK_BYTES = 65536; // 64 KB
     private const WORKSPACE_FILE_ROUTE_REGEX = '#^/workspace/([^/]+)/files/(.+)$#';
+    private const WORKSPACE_UPLOAD_ROUTE_REGEX = '#^/workspace/([^/]+)/upload$#';
     private const PLUGIN_ROUTE_REGEX = '#^/_plugins/([a-z0-9][a-z0-9_-]{1,63})(/.*)?$#';
 
     /** @var array<string, mixed>|null */
@@ -121,9 +122,17 @@ final class FrontController
             (new SeoControl($config))->sendSitemapXml($domainCfg, $reqHost, $seoRuntime);
         }
 
-        // 2. Stage-1 private workspace delivery: /workspace/{member_id}/files/{entry_path}
+        // 2. Stage-1 private workspace delivery & streaming binary upload:
+        //    /workspace/{member_id}/files/{entry_path}, /workspace/{member_id}/upload, /vfs/upload
         if ($isManagement && $route['type'] === 'workspace_file') {
             $this->handleWorkspaceFile((string) $route['member_id'], (string) $route['entry_path'], $srv);
+        }
+
+        if ($isManagement && $route['type'] === 'vfs_upload') {
+            $this->handleVfsUpload(
+                isset($route['member_id']) && is_string($route['member_id']) ? $route['member_id'] : null,
+                $srv
+            );
         }
 
         // 2b. Standalone zero-dependency PHP Form Builder Webapp on management_hosts (/forms-builder)
@@ -263,6 +272,20 @@ final class FrontController
 
         if ($explicitSeo === 'sitemap' || $path === '/sitemap.xml') {
             return ['type' => 'sitemap'];
+        }
+
+        if ($explicitRoute === 'vfs-upload' || $path === '/vfs/upload') {
+            return [
+                'type' => 'vfs_upload',
+                'member_id' => null,
+            ];
+        }
+
+        if (preg_match(self::WORKSPACE_UPLOAD_ROUTE_REGEX, $path, $uploadMatches) === 1) {
+            return [
+                'type' => 'vfs_upload',
+                'member_id' => rawurldecode($uploadMatches[1]),
+            ];
         }
 
         $workspaceMatch = self::matchWorkspaceFileRoute($path);
@@ -570,6 +593,432 @@ final class FrontController
         $canonical = "vfs-download\n{$normalizedMember}\n{$normalizedPath}\n{$expTs}";
         $expected = hash_hmac('sha256', $canonical, $secret);
         return hash_equals($expected, $sig);
+    }
+
+    /**
+     * Evaluates an authenticated streaming binary VFS upload (`POST`/`PUT /vfs/upload` or
+     * `/workspace/{member_id}/upload`) without emitting HTTP headers or exiting.
+     *
+     * @param array<string, mixed>|null $server
+     * @param array<string, mixed>|null $query
+     * @param resource|null $inputStream Optional stream override for deterministic CLI tests.
+     * @return array{status: int, headers: array<string, string>, body: array<string, mixed>}
+     */
+    public function prepareVfsUploadResponse(
+        ?string $routeMemberId = null,
+        ?array $server = null,
+        ?array $query = null,
+        mixed $inputStream = null
+    ): array {
+        $srv = $server ?? $this->serverOverride ?? $_SERVER;
+        $qry = $query ?? $this->queryOverride ?? $_GET;
+        $method = strtoupper(trim((string) ($srv['REQUEST_METHOD'] ?? 'POST')));
+
+        if ($method !== 'POST' && $method !== 'PUT') {
+            return [
+                'status' => 405,
+                'headers' => ['Allow' => 'POST, PUT'],
+                'body' => [
+                    'ok' => false,
+                    'code' => 'METHOD_NOT_ALLOWED',
+                    'error' => 'Only POST and PUT are supported for streaming VFS uploads.',
+                ],
+            ];
+        }
+
+        $config = $this->loadRuntimeConfig();
+        if ($config === null) {
+            return [
+                'status' => 503,
+                'headers' => [],
+                'body' => [
+                    'ok' => false,
+                    'code' => 'SERVICE_UNAVAILABLE',
+                    'error' => 'Agent configuration is unavailable.',
+                ],
+            ];
+        }
+
+        $security = new Security($config);
+        if ($security->isReadOnly()) {
+            return [
+                'status' => 403,
+                'headers' => [],
+                'body' => [
+                    'ok' => false,
+                    'code' => 'HOST_READ_ONLY',
+                    'error' => 'Host is in read_only mode. Workspace uploads are disabled.',
+                ],
+            ];
+        }
+
+        $requestedMember = trim((string) (
+            $routeMemberId
+            ?? $qry['workspace']
+            ?? $qry['member_id']
+            ?? $srv['HTTP_X_VFS_WORKSPACE']
+            ?? $srv['HTTP_X_WORKSPACE_ID']
+            ?? ''
+        ));
+        $virtualPath = trim((string) (
+            $qry['path']
+            ?? $srv['HTTP_X_VFS_PATH']
+            ?? ''
+        ));
+        $expectedSha256 = trim((string) (
+            $qry['expected_sha256']
+            ?? $qry['sha256']
+            ?? $srv['HTTP_X_VFS_SHA256']
+            ?? ''
+        ));
+        $rawTags = $qry['tags'] ?? $srv['HTTP_X_VFS_TAGS'] ?? '';
+        $rawOverwrite = $qry['overwrite'] ?? $srv['HTTP_X_VFS_OVERWRITE'] ?? null;
+        $overwrite = true;
+        if ($rawOverwrite !== null && $rawOverwrite !== '') {
+            $lowerOw = strtolower(trim((string) $rawOverwrite));
+            $overwrite = !in_array($lowerOw, ['0', 'false', 'no'], true);
+        }
+        $rawTtl = $qry['ttl_seconds'] ?? $srv['HTTP_X_VFS_TTL'] ?? null;
+        $rawMaxBytes = $qry['max_bytes'] ?? null;
+        $contentType = trim((string) ($srv['CONTENT_TYPE'] ?? $srv['HTTP_CONTENT_TYPE'] ?? ''));
+        $contentLengthRaw = $srv['CONTENT_LENGTH'] ?? $srv['HTTP_CONTENT_LENGTH'] ?? null;
+        $contentLength = is_numeric($contentLengthRaw) ? (int) $contentLengthRaw : null;
+
+        $actor = 'vfs-upload';
+        $memberId = $requestedMember;
+        $signedMaxBytes = null;
+
+        $hasPresignParams = isset($qry['exp'], $qry['sig'])
+            && trim((string) $qry['exp']) !== ''
+            && trim((string) $qry['sig']) !== '';
+
+        if ($hasPresignParams) {
+            $presigned = $this->verifyPresignedWorkspaceUpload($config, $requestedMember, $virtualPath, $qry);
+            if ($presigned === null) {
+                $security->writeAuditLog('vfs.upload', 'denied', ['reason' => 'invalid_presign']);
+                return [
+                    'status' => 403,
+                    'headers' => [],
+                    'body' => [
+                        'ok' => false,
+                        'code' => 'FORBIDDEN',
+                        'error' => 'Invalid or expired presigned VFS upload signature.',
+                    ],
+                ];
+            }
+            $memberId = $presigned['member_id'];
+            $virtualPath = $presigned['path'];
+            $signedMaxBytes = $presigned['max_bytes'];
+            $expectedSha256 = $presigned['expected_sha256'];
+            $overwrite = $presigned['overwrite'];
+            $actor = 'presigned-upload:' . $memberId;
+        } else {
+            $auth = $security->authenticateMcpRequest();
+            if (!$auth['ok']) {
+                $status = (int) ($auth['status'] ?? 401);
+                $code = $status === 429 ? 'RATE_LIMITED' : ($status === 403 ? 'FORBIDDEN' : 'UNAUTHORIZED');
+                $security->writeAuditLog('vfs.upload', 'denied', ['status' => $status, 'reason' => $code]);
+                return [
+                    'status' => $status,
+                    'headers' => [],
+                    'body' => [
+                        'ok' => false,
+                        'code' => $code,
+                        'error' => (string) ($auth['error'] ?? 'Authentication required.'),
+                    ],
+                ];
+            }
+
+            $actor = (string) ($auth['actor'] ?? 'mcp');
+            $policy = is_array($auth['policy'] ?? null) ? $auth['policy'] : null;
+            if ($policy !== null && ($policy['read_only'] ?? false) === true) {
+                $security->writeAuditLog('vfs.upload', 'denied', ['actor' => $actor, 'reason' => 'read_only_token']);
+                return [
+                    'status' => 403,
+                    'headers' => [],
+                    'body' => [
+                        'ok' => false,
+                        'code' => 'READ_ONLY_TOKEN',
+                        'error' => 'Access denied: read-only token cannot perform streaming VFS uploads.',
+                    ],
+                ];
+            }
+
+            $tier = (string) ($auth['tier'] ?? 'member');
+            if ($tier === 'member') {
+                $tokenMemberId = strtolower(trim((string) ($auth['scope']['member_id'] ?? '')));
+                if ($tokenMemberId === '') {
+                    return [
+                        'status' => 403,
+                        'headers' => [],
+                        'body' => [
+                            'ok' => false,
+                            'code' => 'FORBIDDEN',
+                            'error' => 'Member token is not bound to a valid workspace.',
+                        ],
+                    ];
+                }
+                if ($memberId !== '' && strtolower($memberId) !== $tokenMemberId) {
+                    $security->writeAuditLog('vfs.upload', 'denied', ['actor' => $actor, 'reason' => 'cross_member_upload']);
+                    return [
+                        'status' => 403,
+                        'headers' => [],
+                        'body' => [
+                            'ok' => false,
+                            'code' => 'FORBIDDEN',
+                            'error' => 'Member token cannot upload to another member workspace.',
+                        ],
+                    ];
+                }
+                $memberId = $tokenMemberId;
+            } elseif ($memberId === '') {
+                return [
+                    'status' => 400,
+                    'headers' => [],
+                    'body' => [
+                        'ok' => false,
+                        'code' => 'VALIDATION_ERROR',
+                        'error' => 'Target workspace / member_id is required (pass ?workspace=<id>, /workspace/<id>/upload, or X-Vfs-Workspace header).',
+                    ],
+                ];
+            }
+
+            if ($virtualPath === '') {
+                return [
+                    'status' => 400,
+                    'headers' => [],
+                    'body' => [
+                        'ok' => false,
+                        'code' => 'VALIDATION_ERROR',
+                        'error' => 'Target VFS path is required (pass ?path=... or X-Vfs-Path header).',
+                    ],
+                ];
+            }
+
+            try {
+                McpProtocol::enforceTokenPolicy(
+                    $policy,
+                    'papihost_workspace_vfs_write',
+                    ['path' => $virtualPath],
+                    true
+                );
+            } catch (McpException $e) {
+                $security->writeAuditLog('vfs.upload', 'denied', ['actor' => $actor, 'reason' => $e->getErrorCode()]);
+                return [
+                    'status' => $e->getHttpStatus(),
+                    'headers' => [],
+                    'body' => [
+                        'ok' => false,
+                        'code' => $e->getErrorCode(),
+                        'error' => $e->getMessage(),
+                        'details' => $e->getDetails(),
+                    ],
+                ];
+            }
+        }
+
+        if ($virtualPath === '') {
+            return [
+                'status' => 400,
+                'headers' => [],
+                'body' => [
+                    'ok' => false,
+                    'code' => 'VALIDATION_ERROR',
+                    'error' => 'Target VFS path is required.',
+                ],
+            ];
+        }
+
+        $openedLocalStream = false;
+        $stream = $inputStream;
+        if (!is_resource($stream)) {
+            $stream = @fopen('php://input', 'rb');
+            if ($stream === false) {
+                return [
+                    'status' => 500,
+                    'headers' => [],
+                    'body' => [
+                        'ok' => false,
+                        'code' => 'INTERNAL_ERROR',
+                        'error' => 'Unable to open HTTP request body stream.',
+                    ],
+                ];
+            }
+            $openedLocalStream = true;
+        }
+
+        try {
+            $members = new MemberManager($security, $config);
+            $member = $members->assertActiveMember($memberId);
+            $cacheStore = new CacheStore(CacheConfig::fromArray($config));
+            $workspaces = new WorkspaceManager($security, $config, $cacheStore);
+
+            $uploadOpts = [
+                'content_type' => $contentType !== '' ? $contentType : null,
+                'content_length' => $contentLength,
+                'expected_sha256' => $expectedSha256,
+                'tags' => $rawTags,
+                'overwrite' => $overwrite,
+            ];
+            if ($rawTtl !== null && $rawTtl !== '' && is_numeric($rawTtl)) {
+                $uploadOpts['ttl_seconds'] = (int) $rawTtl;
+            }
+            if ($signedMaxBytes !== null) {
+                $uploadOpts['max_bytes'] = $signedMaxBytes;
+            } elseif ($rawMaxBytes !== null && $rawMaxBytes !== '' && is_numeric($rawMaxBytes)) {
+                $uploadOpts['max_bytes'] = (int) $rawMaxBytes;
+            }
+
+            $data = $workspaces->streamUploadVfsFile(
+                (string) $member['id'],
+                $virtualPath,
+                $stream,
+                (int) $member['quota_bytes'],
+                $uploadOpts
+            );
+
+            $security->writeAuditLog('vfs.upload', 'ok', [
+                'actor' => $actor,
+                'member_id' => $data['member_id'],
+                'path' => $data['path'],
+                'size' => $data['size'],
+                'sha256' => $data['sha256'],
+                'mime_type' => $data['mime_type'],
+            ]);
+
+            return [
+                'status' => !empty($data['replaced']) ? 200 : 201,
+                'headers' => [],
+                'body' => [
+                    'ok' => true,
+                    'data' => $data,
+                ],
+            ];
+        } catch (McpException $e) {
+            $security->writeAuditLog('vfs.upload', 'rejected', [
+                'actor' => $actor,
+                'code' => $e->getErrorCode(),
+                'status' => $e->getHttpStatus(),
+                'message' => $e->getMessage(),
+            ]);
+            return [
+                'status' => $e->getHttpStatus(),
+                'headers' => [],
+                'body' => [
+                    'ok' => false,
+                    'code' => $e->getErrorCode(),
+                    'error' => $e->getMessage(),
+                    'details' => $e->getDetails(),
+                ],
+            ];
+        } catch (\InvalidArgumentException $e) {
+            $security->writeAuditLog('vfs.upload', 'bad_request', ['actor' => $actor, 'message' => $e->getMessage()]);
+            return [
+                'status' => 400,
+                'headers' => [],
+                'body' => [
+                    'ok' => false,
+                    'code' => 'VALIDATION_ERROR',
+                    'error' => $e->getMessage(),
+                ],
+            ];
+        } catch (\Throwable $e) {
+            $security->writeAuditLog('vfs.upload', 'error', ['actor' => $actor, 'message' => $e->getMessage()]);
+            return [
+                'status' => 500,
+                'headers' => [],
+                'body' => [
+                    'ok' => false,
+                    'code' => 'INTERNAL_ERROR',
+                    'error' => $e->getMessage(),
+                ],
+            ];
+        } finally {
+            if ($openedLocalStream && is_resource($stream)) {
+                @fclose($stream);
+            }
+        }
+    }
+
+    /**
+     * Emits the JSON response for streaming binary VFS uploads.
+     *
+     * @param array<string, mixed> $srv
+     */
+    private function handleVfsUpload(?string $routeMemberId, array $srv): never
+    {
+        $res = $this->prepareVfsUploadResponse($routeMemberId, $srv, $this->queryOverride ?? $_GET, null);
+        http_response_code($res['status']);
+        header('Content-Type: application/json; charset=utf-8');
+        header('X-Content-Type-Options: nosniff');
+        header('X-Frame-Options: DENY');
+        header('Referrer-Policy: no-referrer');
+        header('Cache-Control: no-store, max-age=0');
+        foreach ($res['headers'] as $name => $value) {
+            header($name . ': ' . $value);
+        }
+        echo json_encode($res['body'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    /**
+     * Verifies a short-lived HMAC-SHA256 presigned workspace VFS upload query
+     * (`?path=...&exp=...&max_bytes=...&overwrite=...[&sha256=...]&sig=...`).
+     *
+     * @param array<string, mixed> $config
+     * @param array<string, mixed> $query
+     * @return array{member_id: string, path: string, max_bytes: int, expected_sha256: string, overwrite: bool}|null
+     */
+    private function verifyPresignedWorkspaceUpload(
+        array $config,
+        string $memberId,
+        string $virtualPath,
+        array $query
+    ): ?array {
+        $exp = isset($query['exp']) ? trim((string) $query['exp']) : '';
+        $sig = isset($query['sig']) ? strtolower(trim((string) $query['sig'])) : '';
+        $maxBytesRaw = isset($query['max_bytes']) ? trim((string) $query['max_bytes']) : '';
+        $overwriteFlag = isset($query['overwrite']) ? trim((string) $query['overwrite']) : '1';
+        $expectedSha256 = isset($query['sha256']) ? strtolower(trim((string) $query['sha256'])) : '';
+
+        if ($exp === '' || $sig === '' || !ctype_digit($exp) || !ctype_digit($maxBytesRaw)) {
+            return null;
+        }
+        if ($overwriteFlag !== '0' && $overwriteFlag !== '1') {
+            return null;
+        }
+        $expTs = (int) $exp;
+        if ($expTs < time() || $expTs > time() + 86400 * 2) {
+            return null;
+        }
+        $maxBytes = (int) $maxBytesRaw;
+        if ($maxBytes < 1) {
+            return null;
+        }
+        $secret = (string) ($config['hmac_secret'] ?? '');
+        if ($secret === '' || str_starts_with($secret, 'REPLACE_WITH_')) {
+            return null;
+        }
+
+        $normalizedMember = strtolower(trim($memberId));
+        $normalizedPath = ltrim(str_replace('\\', '/', trim($virtualPath)), '/');
+        if ($normalizedMember === '' || $normalizedPath === '') {
+            return null;
+        }
+
+        $canonical = "vfs-upload\n{$normalizedMember}\n{$normalizedPath}\n{$expTs}\n{$maxBytes}\n{$expectedSha256}\n{$overwriteFlag}";
+        $expected = hash_hmac('sha256', $canonical, $secret);
+        if (!hash_equals($expected, $sig)) {
+            return null;
+        }
+
+        return [
+            'member_id' => $normalizedMember,
+            'path' => $normalizedPath,
+            'max_bytes' => $maxBytes,
+            'expected_sha256' => $expectedSha256,
+            'overwrite' => $overwriteFlag === '1',
+        ];
     }
 
     /**

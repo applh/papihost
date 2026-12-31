@@ -88,6 +88,7 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'workspace.vfs.move',
   'workspace.vfs.search',
   'workspace.vfs.presign_download',
+  'workspace.vfs.presign_upload',
   'workspace.kv.get',
   'workspace.kv.set',
   'workspace.kv.incr',

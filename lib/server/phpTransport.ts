@@ -81,6 +81,7 @@ export const ACTION_TO_PHP_MCP_TOOL: Readonly<Record<string, string>> = Object.f
   'workspace.vfs.move': 'papihost_workspace_vfs_move',
   'workspace.vfs.search': 'papihost_workspace_vfs_search',
   'workspace.vfs.presign_download': 'papihost_workspace_vfs_presign_download',
+  'workspace.vfs.presign_upload': 'papihost_workspace_vfs_presign_upload',
   'workspace.kv.get': 'papihost_workspace_kv_get',
   'workspace.kv.set': 'papihost_workspace_kv_set',
   'workspace.kv.incr': 'papihost_workspace_kv_incr',

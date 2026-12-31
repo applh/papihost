@@ -2024,6 +2024,23 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     ],
     sampleArgs: { member_id: 'ada-dev', path: 'exports/report.pdf', ttl_seconds: 900 },
   },
+  {
+    name: 'papihost_workspace_vfs_presign_upload',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Generate a short-lived HMAC-signed HTTPS streaming binary upload URL (PUT/POST /workspace/{member_id}/upload) with magic-byte validation, active-content blocking, and mid-stream quota enforcement.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'path', type: 'string', required: true, description: 'Target virtual file path inside workspace.zip.' },
+      { name: 'expires_in_seconds', type: 'number', description: 'Signature validity in seconds (30 to 86400, default 900).' },
+      { name: 'max_bytes', type: 'number', description: 'Optional max upload size in bytes.' },
+      { name: 'expected_sha256', type: 'string', description: 'Optional expected 64-char hex SHA-256 checksum.' },
+      { name: 'overwrite', type: 'boolean', description: 'Allow replacing an existing file at path (default true).' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', path: 'media/banner.png', expires_in_seconds: 900, max_bytes: 5242880 },
+  },
   // KV Store
   {
     name: 'papihost_workspace_kv_get',

@@ -1116,6 +1116,26 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'papihost_workspace_vfs_presign_upload',
+    description:
+      'Mint a short-lived HMAC-SHA256 presigned streaming binary upload URL (PUT/POST /workspace/{member_id}/upload) with magic-byte validation, active-content blocking, mid-stream quota enforcement, and optional SHA-256 verification.',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        path: { type: 'string', description: 'Target virtual file path inside workspace.zip.' },
+        expires_in_seconds: { type: 'integer', minimum: 30, maximum: 86400, description: 'Signature validity in seconds (default 900).' },
+        ttl_seconds: { type: 'integer', minimum: 30, maximum: 86400, description: 'Alias for expires_in_seconds.' },
+        max_bytes: { type: 'integer', minimum: 1, description: 'Optional maximum allowed upload size in bytes.' },
+        expected_sha256: { type: 'string', description: 'Optional 64-character lowercase hex SHA-256 digest.' },
+        overwrite: { type: 'boolean', description: 'Allow replacing an existing file at path (default true).' },
+      },
+      additionalProperties: false,
+    },
+  },
 
   // --- Member Virtual Workspace: Key-Value Store (KV) ---
   {
@@ -2968,6 +2988,7 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_workspace_vfs_move',
   'papihost_workspace_vfs_search',
   'papihost_workspace_vfs_presign_download',
+  'papihost_workspace_vfs_presign_upload',
   'papihost_workspace_kv_get',
   'papihost_workspace_kv_set',
   'papihost_workspace_kv_incr',
@@ -4085,6 +4106,22 @@ async function executeTool(
           member_id: memberId,
           path: typeof args.path === 'string' ? args.path : '',
           ttl_seconds: typeof args.ttl_seconds === 'number' ? args.ttl_seconds : 300,
+        },
+      },
+      papihost_workspace_vfs_presign_upload: {
+        action: 'workspace.vfs.presign_upload',
+        payload: {
+          member_id: memberId,
+          path: typeof args.path === 'string' ? args.path : '',
+          expires_in_seconds:
+            typeof args.expires_in_seconds === 'number'
+              ? args.expires_in_seconds
+              : typeof args.ttl_seconds === 'number'
+                ? args.ttl_seconds
+                : 900,
+          ...(typeof args.max_bytes === 'number' ? { max_bytes: args.max_bytes } : {}),
+          ...(typeof args.expected_sha256 === 'string' ? { expected_sha256: args.expected_sha256 } : {}),
+          ...(typeof args.overwrite === 'boolean' ? { overwrite: args.overwrite } : {}),
         },
       },
       papihost_workspace_kv_get: {

@@ -101,8 +101,8 @@ const MARIADB_WORKSPACE_TOOLS = [
   'papihost_workspace_mariadb_batch',
 ] as const;
 
-test('admin scope lists all 144 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 20 Agent Hub, heartbeat stats, 404 monitor, atomic batch VFS write, and schedule replay tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
-  assert.equal(MCP_TOOLS.length, 144);
+test('admin scope lists all 145 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 20 Agent Hub, heartbeat stats, 404 monitor, atomic batch VFS write, presigned VFS upload, and schedule replay tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
+  assert.equal(MCP_TOOLS.length, 145);
   assert.equal(MCP_PROMPTS.length, 10);
 
   const toolsRes = await handleMcpJsonRpc(
@@ -118,7 +118,7 @@ test('admin scope lists all 144 MCP tools (including 25 domain/form, 21 plugin, 
       outputSchema?: { type: string };
     }>;
   }).tools;
-  assert.equal(tools.length, 144);
+  assert.equal(tools.length, 145);
   assert.ok(tools.every((t) => Boolean(t.annotations) && t.outputSchema?.type === 'object'));
 
   const toolNames = new Set(tools.map((t) => t.name));
@@ -162,6 +162,7 @@ test('admin scope lists all 144 MCP tools (including 25 domain/form, 21 plugin, 
     'papihost_workspace_vfs_move',
     'papihost_workspace_vfs_search',
     'papihost_workspace_vfs_presign_download',
+    'papihost_workspace_vfs_presign_upload',
     'papihost_workspace_kv_get',
     'papihost_workspace_kv_set',
     'papihost_workspace_kv_incr',
@@ -256,7 +257,7 @@ test('admin scope lists all 144 MCP tools (including 25 domain/form, 21 plugin, 
 
 test('member scope restricts tools, resources, and prompts strictly to member workspace & shared Agent Hub (blocks admin domain/form/plugin/MariaDB/hub-admin tools)', async () => {
   const noEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_NO_EMAIL).map((t) => t.name);
-  assert.equal(noEmailTools.length, 53);
+  assert.equal(noEmailTools.length, 54);
   assert.ok(
     noEmailTools.every(
       (name) =>
@@ -271,6 +272,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
     )
   );
   assert.ok(noEmailTools.includes('papihost_workspace_vfs_write_batch'));
+  assert.ok(noEmailTools.includes('papihost_workspace_vfs_presign_upload'));
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_list'));
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_query'));
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_batch'));
@@ -290,7 +292,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.equal(noEmailTools.includes('papihost_create_member'), false);
 
   const withEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_WITH_EMAIL).map((t) => t.name);
-  assert.equal(withEmailTools.length, 55);
+  assert.equal(withEmailTools.length, 56);
   assert.ok(withEmailTools.includes('papihost_send_email'));
   assert.ok(withEmailTools.includes('papihost_email_status'));
 
@@ -1655,6 +1657,98 @@ test('workspace schedule tools forward idempotency_key, status filter, reset_dea
     run_immediately: false,
     dry_run: true,
   });
+});
+
+test('papihost_workspace_vfs_presign_upload forwards camelCase options and enforces read_only + allowed_vfs_prefixes policies', async () => {
+  const calls: Array<{ action: string; payload: Record<string, unknown> }> = [];
+  const invokeAgent = async (
+    _hostId: string,
+    action: string,
+    payload: Record<string, unknown> = {}
+  ) => {
+    calls.push({ action, payload });
+    return {
+      ok: true,
+      action,
+      httpStatus: 200,
+      latencyMs: 2,
+      transport: 'mcp' as const,
+      data: {
+        member_id: payload.member_id,
+        path: payload.path,
+        method: 'PUT',
+        relative_url: '/workspace/mem_alice/upload?path=media%2Fhero.png&exp=9999999999&sig=abc',
+      },
+    };
+  };
+
+  const okRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'vfs-presign-up-ok',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_vfs_presign_upload',
+        arguments: {
+          path: 'media/hero.png',
+          expiresInSeconds: 600,
+          maxBytes: 1048576,
+          expectedSha256: 'a'.repeat(64),
+          overwrite: false,
+        },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { invokeAgent, policy: { allowed_vfs_prefixes: ['media/'] } }
+  );
+
+  assert.equal((okRes as { result?: { isError?: boolean } }).result?.isError, false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, 'workspace.vfs.presign_upload');
+  assert.deepEqual(calls[0].payload, {
+    member_id: 'mem_alice',
+    path: 'media/hero.png',
+    expires_in_seconds: 600,
+    max_bytes: 1048576,
+    expected_sha256: 'a'.repeat(64),
+    overwrite: false,
+  });
+
+  // Read-only token must be blocked from minting presigned upload URLs
+  const roRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'vfs-presign-up-ro',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_vfs_presign_upload',
+        arguments: { path: 'media/hero.png' },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { invokeAgent, policy: { read_only: true } }
+  );
+  assert.equal((roRes as { result?: { isError?: boolean } }).result?.isError, true);
+
+  // Prefix outside allowed_vfs_prefixes must be blocked
+  const prefixRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'vfs-presign-up-prefix',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_vfs_presign_upload',
+        arguments: { path: 'secrets/private.png' },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { invokeAgent, policy: { allowed_vfs_prefixes: ['media/'] } }
+  );
+  assert.equal((prefixRes as { result?: { isError?: boolean } }).result?.isError, true);
+  assert.equal(calls.length, 1);
 });
 
 
