@@ -91,6 +91,7 @@ export const ACTION_TO_PHP_MCP_TOOL: Readonly<Record<string, string>> = Object.f
   'workspace.schedule.delete': 'papihost_workspace_schedule_delete',
   'workspace.schedule.runs': 'papihost_workspace_schedule_runs',
   'workspace.schedule.run_now': 'papihost_workspace_schedule_run_now',
+  'workspace.schedule.replay': 'papihost_workspace_schedule_replay',
   'workspace.webhook.send': 'papihost_workspace_webhook_send',
   'domains.list': 'papihost_domains_list',
   'domains.get': 'papihost_domains_get',

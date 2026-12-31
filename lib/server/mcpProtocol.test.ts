@@ -68,6 +68,19 @@ test('enforceMcpTokenPolicy blocks expired, read_only writes, disallowed DBs/VFS
     }).ok,
     true
   );
+  assert.equal(
+    enforceMcpTokenPolicy(roPolicy, 'papihost_workspace_schedule_replay', {
+      schedule_id: 'sch_1',
+    }).ok,
+    false
+  );
+  assert.equal(
+    enforceMcpTokenPolicy(roPolicy, 'papihost_workspace_schedule_replay', {
+      schedule_id: 'sch_1',
+      dry_run: true,
+    }).ok,
+    true
+  );
 
   const expiredPolicy = { expires_at: '2020-01-01T00:00:00.000Z' };
   const expCheck = enforceMcpTokenPolicy(expiredPolicy, 'papihost_whoami', {});
@@ -213,6 +226,22 @@ test('normalizeMcpArgs maps camelCase and shorthand aliases without overriding e
   assert.equal((reviewBatchArgs.items as Array<Record<string, unknown>>)[0].trust_level, 'verified');
   assert.equal((reviewBatchArgs.items as Array<Record<string, unknown>>)[0].moderation_notes, 'Approved.');
   assert.equal((reviewBatchArgs.items as Array<Record<string, unknown>>)[0].supersedes_slug, 'old-std');
+
+  const scheduleReplayArgs = normalizeMcpArgs(
+    {
+      scheduleId: 'sch_dead_1',
+      resetDeadLetter: true,
+      runImmediately: true,
+      idempotencyKey: 'sync-hourly-v1',
+      dryRun: true,
+    },
+    'papihost_workspace_schedule_replay'
+  );
+  assert.equal(scheduleReplayArgs.schedule_id, 'sch_dead_1');
+  assert.equal(scheduleReplayArgs.reset_dead_letter, true);
+  assert.equal(scheduleReplayArgs.run_immediately, true);
+  assert.equal(scheduleReplayArgs.idempotency_key, 'sync-hourly-v1');
+  assert.equal(scheduleReplayArgs.dry_run, true);
 });
 
 test('toolSuccess, toolError, classifyError, inferToolAnnotations, and buildWellKnownManifest return expected shapes', () => {

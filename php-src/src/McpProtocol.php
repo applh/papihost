@@ -110,6 +110,8 @@ final class McpProtocol
         'healthCheckStatus' => 'health_check_status',
         'moderationNotes' => 'moderation_notes',
         'supersedesSlug' => 'supersedes_slug',
+        'resetDeadLetter' => 'reset_dead_letter',
+        'runImmediately' => 'run_immediately',
     ];
 
     /**

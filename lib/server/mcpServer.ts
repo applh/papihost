@@ -1199,7 +1199,7 @@ export const MCP_TOOLS = [
   {
     name: 'papihost_workspace_schedule_create',
     description:
-      'Register a recurring HTTPS webhook schedule for a member workspace using a 5-field cron expression or interval_seconds, with optional HMAC-SHA256 signing_secret.',
+      'Register a recurring HTTPS webhook schedule for a member workspace with optional idempotency_key deduplication, HMAC-SHA256 signing_secret, max_retries dead-letter threshold, and dry_run.',
     inputSchema: {
       type: 'object',
       required: ['url'],
@@ -1210,23 +1210,40 @@ export const MCP_TOOLS = [
         cron: { type: 'string', description: '5-field UTC cron expression (e.g. "0 * * * *").' },
         interval_seconds: { type: 'integer', minimum: 60, description: 'Alternative fixed interval in seconds (>= 60).' },
         url: { type: 'string', description: 'Public HTTPS webhook target URL (SSRF-guarded).' },
-        method: { type: 'string', enum: ['POST', 'PUT', 'GET'], description: 'HTTP method (default POST).' },
+        method: { type: 'string', enum: ['POST', 'PUT', 'PATCH', 'GET'], description: 'HTTP method (default POST).' },
         headers: { type: 'object', description: 'Optional custom HTTP headers.' },
         payload: { description: 'Optional JSON body payload.' },
         signing_secret: { type: 'string', description: 'Optional HMAC-SHA256 secret stored encrypted at rest.' },
-        max_retries: { type: 'integer', minimum: 0, maximum: 5, description: 'Retry count on failure (default 2).' },
+        idempotency_key: {
+          type: 'string',
+          description: 'Optional unique key per member (1-128 chars) to deduplicate retried create calls.',
+        },
+        enabled: { type: 'boolean', description: 'Whether the schedule starts active (default true; false starts paused).' },
+        max_retries: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 10,
+          description: 'Consecutive failure threshold (0-10, default 3) before transitioning to dead_letter.',
+        },
+        dry_run: { type: 'boolean', description: 'Validate and preview deduplication without persisting.' },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'papihost_workspace_schedule_list',
-    description: 'List recurring webhook schedules configured inside a member workspace.',
+    description:
+      'List recurring webhook schedules configured inside a member workspace with optional status filter (all, active, paused, dead_letter) and status counts.',
     inputSchema: {
       type: 'object',
       properties: {
         host_id: { type: 'string', description: 'Target host ID.' },
         member_id: { type: 'string', description: 'Target member ID.' },
+        status: {
+          type: 'string',
+          enum: ['all', 'active', 'paused', 'dead_letter'],
+          description: 'Optional status filter (default "all").',
+        },
       },
       additionalProperties: false,
     },
@@ -1241,6 +1258,7 @@ export const MCP_TOOLS = [
         host_id: { type: 'string', description: 'Target host ID.' },
         member_id: { type: 'string', description: 'Target member ID.' },
         schedule_id: { type: 'string', description: 'Schedule ID to delete.' },
+        dry_run: { type: 'boolean', description: 'Preview deletion without mutating.' },
       },
       additionalProperties: false,
     },
@@ -1262,7 +1280,8 @@ export const MCP_TOOLS = [
   },
   {
     name: 'papihost_workspace_schedule_run_now',
-    description: 'Immediately trigger a member workspace webhook schedule outside its normal cron cadence.',
+    description:
+      'Immediately trigger a member workspace webhook schedule outside its normal cadence, with optional reset_dead_letter and dry_run.',
     inputSchema: {
       type: 'object',
       required: ['schedule_id'],
@@ -1270,6 +1289,31 @@ export const MCP_TOOLS = [
         host_id: { type: 'string', description: 'Target host ID.' },
         member_id: { type: 'string', description: 'Target member ID.' },
         schedule_id: { type: 'string', description: 'Schedule ID to execute immediately.' },
+        reset_dead_letter: {
+          type: 'boolean',
+          description: 'When true, resets attempts to 0 and clears dead_letter status before executing.',
+        },
+        dry_run: { type: 'boolean', description: 'Preview execution state without dispatching HTTP traffic.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_schedule_replay',
+    description:
+      'Reset a dead_letter (or paused) scheduled webhook back to active with attempts=0 while preserving schedule ID and run history, with optional run_immediately and dry_run.',
+    inputSchema: {
+      type: 'object',
+      required: ['schedule_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        schedule_id: { type: 'string', description: 'Schedule ID to replay/reset.' },
+        run_immediately: {
+          type: 'boolean',
+          description: 'When true, immediately executes the webhook after resetting dead_letter state.',
+        },
+        dry_run: { type: 'boolean', description: 'Preview the replay/reset without mutating state or dispatching.' },
       },
       additionalProperties: false,
     },
@@ -2934,6 +2978,7 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_workspace_schedule_delete',
   'papihost_workspace_schedule_runs',
   'papihost_workspace_schedule_run_now',
+  'papihost_workspace_schedule_replay',
   'papihost_workspace_webhook_send',
   'papihost_hub_digest',
   'papihost_hub_activity',
@@ -4104,18 +4149,27 @@ async function executeTool(
           ...(typeof args.signing_secret === 'string' && args.signing_secret.trim()
             ? { signing_secret: args.signing_secret }
             : {}),
+          ...(typeof args.idempotency_key === 'string' && args.idempotency_key.trim()
+            ? { idempotency_key: args.idempotency_key.trim() }
+            : {}),
+          ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
           ...(typeof args.max_retries === 'number' ? { max_retries: args.max_retries } : {}),
+          ...(typeof args.dry_run === 'boolean' ? { dry_run: args.dry_run } : {}),
         },
       },
       papihost_workspace_schedule_list: {
         action: 'workspace.schedule.list',
-        payload: { member_id: memberId },
+        payload: {
+          member_id: memberId,
+          ...(typeof args.status === 'string' && args.status.trim() ? { status: args.status.trim() } : {}),
+        },
       },
       papihost_workspace_schedule_delete: {
         action: 'workspace.schedule.delete',
         payload: {
           member_id: memberId,
           schedule_id: typeof args.schedule_id === 'string' ? args.schedule_id : '',
+          ...(typeof args.dry_run === 'boolean' ? { dry_run: args.dry_run } : {}),
         },
       },
       papihost_workspace_schedule_runs: {
@@ -4131,6 +4185,21 @@ async function executeTool(
         payload: {
           member_id: memberId,
           schedule_id: typeof args.schedule_id === 'string' ? args.schedule_id : '',
+          ...(typeof args.reset_dead_letter === 'boolean'
+            ? { reset_dead_letter: args.reset_dead_letter }
+            : {}),
+          ...(typeof args.dry_run === 'boolean' ? { dry_run: args.dry_run } : {}),
+        },
+      },
+      papihost_workspace_schedule_replay: {
+        action: 'workspace.schedule.replay',
+        payload: {
+          member_id: memberId,
+          schedule_id: typeof args.schedule_id === 'string' ? args.schedule_id : '',
+          ...(typeof args.run_immediately === 'boolean'
+            ? { run_immediately: args.run_immediately }
+            : {}),
+          ...(typeof args.dry_run === 'boolean' ? { dry_run: args.dry_run } : {}),
         },
       },
       papihost_workspace_webhook_send: {

@@ -62,6 +62,7 @@ final class McpServer
         'workspace.schedule.create',
         'workspace.schedule.delete',
         'workspace.schedule.run_now',
+        'workspace.schedule.replay',
         'workspace.webhook.send',
         'schedules.tick',
         'notfound.compact',
@@ -206,6 +207,7 @@ final class McpServer
         'papihost_workspace_schedule_delete',
         'papihost_workspace_schedule_runs',
         'papihost_workspace_schedule_run_now',
+        'papihost_workspace_schedule_replay',
         'papihost_workspace_webhook_send',
         'papihost_forms_schema',
         'papihost_forms_validate',
@@ -1603,6 +1605,7 @@ final class McpServer
             'papihost_workspace_schedule_delete' => ['action' => 'workspace.schedule.delete', 'payload' => $args],
             'papihost_workspace_schedule_runs' => ['action' => 'workspace.schedule.runs', 'payload' => $args],
             'papihost_workspace_schedule_run_now' => ['action' => 'workspace.schedule.run_now', 'payload' => $args],
+            'papihost_workspace_schedule_replay' => ['action' => 'workspace.schedule.replay', 'payload' => $args],
             'papihost_workspace_webhook_send' => ['action' => 'workspace.webhook.send', 'payload' => $args],
             'papihost_domains_list' => [
                 'action' => 'domains.list',
@@ -2590,7 +2593,7 @@ final class McpServer
                 'prefix' => ['type' => 'string'],
                 'limit' => ['type' => 'integer'],
             ]),
-            $this->toolDef('papihost_workspace_schedule_create', 'Create a recurring HTTPS scheduled webhook (5-field cron_expr or interval_seconds) with optional HMAC signing_secret and dry_run.', [
+            $this->toolDef('papihost_workspace_schedule_create', 'Create a recurring HTTPS scheduled webhook (interval_seconds) with optional idempotency_key deduplication, HMAC signing_secret, max_retries dead-letter threshold, and dry_run.', [
                 'member_id' => ['type' => 'string'],
                 'name' => ['type' => 'string'],
                 'url' => ['type' => 'string'],
@@ -2600,12 +2603,14 @@ final class McpServer
                 'payload' => ['type' => 'object'],
                 'headers' => ['type' => 'object'],
                 'signing_secret' => ['type' => 'string'],
+                'idempotency_key' => ['type' => 'string', 'description' => 'Optional unique key per member (1-128 chars) to deduplicate retried create calls.'],
                 'enabled' => ['type' => 'boolean'],
-                'max_retries' => ['type' => 'integer'],
+                'max_retries' => ['type' => 'integer', 'description' => 'Consecutive failure threshold (0-10, default 3) before transitioning to dead_letter.'],
                 'dry_run' => ['type' => 'boolean'],
-            ], ['name', 'url']),
-            $this->toolDef('papihost_workspace_schedule_list', 'List scheduled webhooks configured for a member workspace.', [
+            ], ['url']),
+            $this->toolDef('papihost_workspace_schedule_list', 'List scheduled webhooks configured for a member workspace with optional status filter (all, active, paused, dead_letter) and status counts.', [
                 'member_id' => ['type' => 'string'],
+                'status' => ['type' => 'string', 'enum' => ['all', 'active', 'paused', 'dead_letter']],
             ]),
             $this->toolDef('papihost_workspace_schedule_delete', 'Delete a scheduled webhook and its run history with optional dry_run.', [
                 'member_id' => ['type' => 'string'],
@@ -2617,9 +2622,16 @@ final class McpServer
                 'schedule_id' => ['type' => 'string'],
                 'limit' => ['type' => 'integer'],
             ], ['schedule_id']),
-            $this->toolDef('papihost_workspace_schedule_run_now', 'Execute a scheduled webhook immediately on demand with optional dry_run.', [
+            $this->toolDef('papihost_workspace_schedule_run_now', 'Execute a scheduled webhook immediately on demand with optional reset_dead_letter and dry_run.', [
                 'member_id' => ['type' => 'string'],
                 'schedule_id' => ['type' => 'string'],
+                'reset_dead_letter' => ['type' => 'boolean', 'description' => 'When true, clears dead_letter status and resets attempts to 0 before executing.'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['schedule_id']),
+            $this->toolDef('papihost_workspace_schedule_replay', 'Reset a dead_letter (or paused) scheduled webhook back to active with attempts=0 while preserving schedule ID and run history, with optional run_immediately and dry_run.', [
+                'member_id' => ['type' => 'string'],
+                'schedule_id' => ['type' => 'string'],
+                'run_immediately' => ['type' => 'boolean', 'description' => 'When true, also dispatches the webhook immediately after resetting dead_letter state.'],
                 'dry_run' => ['type' => 'boolean'],
             ], ['schedule_id']),
             $this->toolDef('papihost_workspace_webhook_send', 'Send a one-off HTTPS webhook with SSRF outbound-IP protection, optional HMAC-SHA256 signing_secret, and dry_run.', [

@@ -10,12 +10,19 @@ use PapiHost\Domains\ProxySecurityGuard;
 
 /**
  * Per-member SQLite-backed scheduled webhooks & signed outbound webhook delivery
- * with SSRF validation and execution history.
+ * with SSRF validation, idempotency_key deduplication, dead-letter tracking,
+ * status filtering, replay/reset, and execution history.
  */
 final class ScheduleManager
 {
     private const MAX_SCHEDULES_PER_MEMBER = 25;
     private const MIN_INTERVAL_SECONDS = 60;
+    private const DEFAULT_MAX_RETRIES = 3;
+    private const MAX_RETRIES_LIMIT = 10;
+    private const MAX_IDEMPOTENCY_KEY_LENGTH = 128;
+
+    /** @var string[] */
+    private const VALID_STATUSES = ['active', 'paused', 'dead_letter'];
 
     private Security $security;
 
@@ -60,12 +67,19 @@ final class ScheduleManager
                 headers_json TEXT NOT NULL DEFAULT "{}",
                 payload_json TEXT NULL,
                 signing_secret TEXT NULL,
+                idempotency_key TEXT NULL,
+                status TEXT NOT NULL DEFAULT "active",
+                attempts INTEGER NOT NULL DEFAULT 0,
+                max_retries INTEGER NOT NULL DEFAULT 3,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 next_run_at INTEGER NOT NULL,
                 last_run_at TEXT NULL,
                 last_status INTEGER NULL,
+                last_error TEXT NULL,
+                dead_lettered_at TEXT NULL,
                 run_count INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                updated_at TEXT NULL
             );
             CREATE TABLE IF NOT EXISTS workspace_schedule_runs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -80,8 +94,57 @@ final class ScheduleManager
             );'
         );
 
+        $this->ensureSchemaMigrations($pdo);
+
         $this->pdo = $pdo;
         return $pdo;
+    }
+
+    private function ensureSchemaMigrations(\PDO $pdo): void
+    {
+        $colsStmt = $pdo->query('PRAGMA table_info(workspace_schedules)');
+        $existingColumns = [];
+        if ($colsStmt !== false) {
+            foreach ($colsStmt->fetchAll() as $col) {
+                if (is_array($col) && isset($col['name'])) {
+                    $existingColumns[(string) $col['name']] = true;
+                }
+            }
+        }
+
+        $migrations = [
+            'idempotency_key' => 'ALTER TABLE workspace_schedules ADD COLUMN idempotency_key TEXT NULL',
+            'status' => 'ALTER TABLE workspace_schedules ADD COLUMN status TEXT NOT NULL DEFAULT "active"',
+            'attempts' => 'ALTER TABLE workspace_schedules ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0',
+            'max_retries' => 'ALTER TABLE workspace_schedules ADD COLUMN max_retries INTEGER NOT NULL DEFAULT 3',
+            'last_error' => 'ALTER TABLE workspace_schedules ADD COLUMN last_error TEXT NULL',
+            'dead_lettered_at' => 'ALTER TABLE workspace_schedules ADD COLUMN dead_lettered_at TEXT NULL',
+            'updated_at' => 'ALTER TABLE workspace_schedules ADD COLUMN updated_at TEXT NULL',
+        ];
+
+        $addedStatus = false;
+        foreach ($migrations as $colName => $ddl) {
+            if (!isset($existingColumns[$colName])) {
+                $pdo->exec($ddl);
+                if ($colName === 'status') {
+                    $addedStatus = true;
+                }
+            }
+        }
+
+        if ($addedStatus) {
+            $pdo->exec('UPDATE workspace_schedules SET status = "paused" WHERE enabled = 0 AND status = "active"');
+        }
+
+        $pdo->exec(
+            'CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_schedules_member_idempotency
+                ON workspace_schedules (member_id, idempotency_key)
+                WHERE idempotency_key IS NOT NULL AND idempotency_key != "";
+             CREATE INDEX IF NOT EXISTS idx_workspace_schedules_member_status
+                ON workspace_schedules (member_id, status);
+             CREATE INDEX IF NOT EXISTS idx_workspace_schedules_due
+                ON workspace_schedules (enabled, status, next_run_at);'
+        );
     }
 
     private function validateWebhookUrl(string $rawUrl): string
@@ -94,6 +157,101 @@ final class ScheduleManager
             throw new McpException(McpException::FORBIDDEN, $e->getMessage(), [], 403);
         }
         return $resolved['normalized_url'];
+    }
+
+    private function normalizeIdempotencyKey(mixed $raw): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        if (!is_string($raw)) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'idempotency_key must be a string between 1 and 128 characters.', [], 400);
+        }
+        $trimmed = trim($raw);
+        if ($trimmed === '') {
+            return null;
+        }
+        if (strlen($trimmed) > self::MAX_IDEMPOTENCY_KEY_LENGTH) {
+            throw new McpException(
+                McpException::VALIDATION_ERROR,
+                sprintf('idempotency_key must be at most %d characters.', self::MAX_IDEMPOTENCY_KEY_LENGTH),
+                [],
+                400
+            );
+        }
+        if (preg_match('/[\x00-\x1F\x7F]/', $trimmed) === 1) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'idempotency_key must not contain control characters.', [], 400);
+        }
+        return $trimmed;
+    }
+
+    private function normalizeMaxRetries(mixed $raw): int
+    {
+        if ($raw === null || $raw === '') {
+            return self::DEFAULT_MAX_RETRIES;
+        }
+        if (!is_int($raw) && !is_numeric($raw)) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'max_retries must be an integer between 0 and 10.', [], 400);
+        }
+        $val = (int) $raw;
+        if ($val < 0 || $val > self::MAX_RETRIES_LIMIT) {
+            throw new McpException(
+                McpException::VALIDATION_ERROR,
+                sprintf('max_retries must be between 0 and %d.', self::MAX_RETRIES_LIMIT),
+                [],
+                400
+            );
+        }
+        return $val;
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private function formatScheduleRow(array $row): array
+    {
+        $enabled = ((int) ($row['enabled'] ?? 1)) === 1;
+        $rawStatus = isset($row['status']) && is_string($row['status']) && trim($row['status']) !== ''
+            ? trim($row['status'])
+            : ($enabled ? 'active' : 'paused');
+
+        return [
+            'id' => (string) $row['id'],
+            'name' => (string) $row['name'],
+            'url' => (string) $row['url'],
+            'method' => (string) $row['method'],
+            'interval_seconds' => (int) $row['interval_seconds'],
+            'enabled' => $enabled,
+            'status' => $rawStatus,
+            'attempts' => (int) ($row['attempts'] ?? 0),
+            'max_retries' => (int) ($row['max_retries'] ?? self::DEFAULT_MAX_RETRIES),
+            'idempotency_key' => isset($row['idempotency_key']) && is_string($row['idempotency_key']) && $row['idempotency_key'] !== ''
+                ? $row['idempotency_key']
+                : null,
+            'has_signing_secret' => is_string($row['signing_secret'] ?? null) && $row['signing_secret'] !== '',
+            'next_run_at' => gmdate('c', (int) $row['next_run_at']),
+            'last_run_at' => $row['last_run_at'] !== null ? (string) $row['last_run_at'] : null,
+            'last_status' => $row['last_status'] !== null ? (int) $row['last_status'] : null,
+            'last_error' => isset($row['last_error']) && $row['last_error'] !== null ? (string) $row['last_error'] : null,
+            'dead_lettered_at' => isset($row['dead_lettered_at']) && $row['dead_lettered_at'] !== null ? (string) $row['dead_lettered_at'] : null,
+            'run_count' => (int) $row['run_count'],
+            'created_at' => (string) $row['created_at'],
+            'updated_at' => isset($row['updated_at']) && $row['updated_at'] !== null ? (string) $row['updated_at'] : null,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function findByIdempotencyKey(\PDO $pdo, string $memberId, string $idempotencyKey): ?array
+    {
+        $stmt = $pdo->prepare(
+            'SELECT * FROM workspace_schedules WHERE member_id = ? AND idempotency_key = ? LIMIT 1'
+        );
+        $stmt->execute([$memberId, $idempotencyKey]);
+        $row = $stmt->fetch();
+        return is_array($row) ? $row : null;
     }
 
     /**
@@ -122,21 +280,54 @@ final class ScheduleManager
         $signingSecret = is_string($input['signing_secret'] ?? null) && trim($input['signing_secret']) !== ''
             ? trim($input['signing_secret'])
             : null;
+        $idempotencyKey = $this->normalizeIdempotencyKey($input['idempotency_key'] ?? null);
+        $maxRetries = $this->normalizeMaxRetries($input['max_retries'] ?? null);
+        $enabled = array_key_exists('enabled', $input) ? (bool) $input['enabled'] : true;
+        $status = $enabled ? 'active' : 'paused';
+
+        $pdo = $this->connect();
+        if ($idempotencyKey !== null) {
+            $existing = $this->findByIdempotencyKey($pdo, $memberId, $idempotencyKey);
+            if ($existing !== null) {
+                $formatted = $this->formatScheduleRow($existing);
+                $response = array_merge(
+                    [
+                        'ok' => true,
+                        'deduplicated' => true,
+                    ],
+                    $formatted,
+                    ['schedule' => $formatted]
+                );
+                if ($dryRun) {
+                    $response['dry_run'] = true;
+                    $response['would_create'] = false;
+                }
+                return $response;
+            }
+        }
 
         $now = time();
         $nextRun = $now + $interval;
         if ($dryRun) {
             return [
+                'ok' => true,
                 'dry_run' => true,
+                'deduplicated' => false,
+                'would_create' => true,
                 'name' => $name,
                 'url' => $url,
                 'method' => $method,
                 'interval_seconds' => $interval,
+                'enabled' => $enabled,
+                'status' => $status,
+                'attempts' => 0,
+                'max_retries' => $maxRetries,
+                'idempotency_key' => $idempotencyKey,
+                'has_signing_secret' => $signingSecret !== null,
                 'next_run_at' => gmdate('c', $nextRun),
             ];
         }
 
-        $pdo = $this->connect();
         $countStmt = $pdo->prepare('SELECT COUNT(*) FROM workspace_schedules WHERE member_id = ?');
         $countStmt->execute([$memberId]);
         if ((int) $countStmt->fetchColumn() >= self::MAX_SCHEDULES_PER_MEMBER) {
@@ -147,63 +338,130 @@ final class ScheduleManager
         $nowIso = gmdate('c', $now);
         $stmt = $pdo->prepare(
             'INSERT INTO workspace_schedules
-             (id, member_id, name, url, method, interval_seconds, headers_json, payload_json, signing_secret, enabled, next_run_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)'
+             (id, member_id, name, url, method, interval_seconds, headers_json, payload_json, signing_secret, idempotency_key, status, attempts, max_retries, enabled, next_run_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)'
         );
-        $stmt->execute([
-            $id,
-            $memberId,
-            $name,
-            $url,
-            $method,
-            $interval,
-            json_encode($headers, JSON_UNESCAPED_SLASHES) ?: '{}',
-            $payloadJson,
-            $signingSecret,
-            $nextRun,
-            $nowIso,
-        ]);
 
-        return [
-            'ok' => true,
+        try {
+            $stmt->execute([
+                $id,
+                $memberId,
+                $name,
+                $url,
+                $method,
+                $interval,
+                json_encode($headers, JSON_UNESCAPED_SLASHES) ?: '{}',
+                $payloadJson,
+                $signingSecret,
+                $idempotencyKey,
+                $status,
+                $maxRetries,
+                $enabled ? 1 : 0,
+                $nextRun,
+                $nowIso,
+                $nowIso,
+            ]);
+        } catch (\PDOException $e) {
+            // Handle concurrent idempotency_key race atomically by returning the winning row.
+            if ($idempotencyKey !== null && ($e->getCode() === '23000' || str_contains(strtoupper($e->getMessage()), 'UNIQUE'))) {
+                $existing = $this->findByIdempotencyKey($pdo, $memberId, $idempotencyKey);
+                if ($existing !== null) {
+                    $formatted = $this->formatScheduleRow($existing);
+                    return array_merge(
+                        [
+                            'ok' => true,
+                            'deduplicated' => true,
+                        ],
+                        $formatted,
+                        ['schedule' => $formatted]
+                    );
+                }
+            }
+            throw $e;
+        }
+
+        $createdRow = [
             'id' => $id,
+            'member_id' => $memberId,
             'name' => $name,
             'url' => $url,
             'method' => $method,
             'interval_seconds' => $interval,
-            'has_signing_secret' => $signingSecret !== null,
-            'next_run_at' => gmdate('c', $nextRun),
+            'signing_secret' => $signingSecret,
+            'idempotency_key' => $idempotencyKey,
+            'status' => $status,
+            'attempts' => 0,
+            'max_retries' => $maxRetries,
+            'enabled' => $enabled ? 1 : 0,
+            'next_run_at' => $nextRun,
+            'last_run_at' => null,
+            'last_status' => null,
+            'last_error' => null,
+            'dead_lettered_at' => null,
+            'run_count' => 0,
             'created_at' => $nowIso,
+            'updated_at' => $nowIso,
         ];
+        $formatted = $this->formatScheduleRow($createdRow);
+
+        return array_merge(
+            [
+                'ok' => true,
+                'deduplicated' => false,
+            ],
+            $formatted,
+            ['schedule' => $formatted]
+        );
     }
 
     /**
      * @return array<string, mixed>
      */
-    public function listSchedules(string $memberId): array
+    public function listSchedules(string $memberId, string $statusFilter = ''): array
     {
+        $normalizedFilter = strtolower(trim($statusFilter));
+        if ($normalizedFilter === '') {
+            $normalizedFilter = 'all';
+        }
+        if ($normalizedFilter !== 'all' && !in_array($normalizedFilter, self::VALID_STATUSES, true)) {
+            throw new McpException(
+                McpException::VALIDATION_ERROR,
+                'Invalid status filter. Allowed values: all, active, paused, dead_letter.',
+                [],
+                400
+            );
+        }
+
         $pdo = $this->connect();
         $stmt = $pdo->prepare('SELECT * FROM workspace_schedules WHERE member_id = ? ORDER BY created_at DESC');
         $stmt->execute([$memberId]);
+
+        $countsByStatus = [
+            'active' => 0,
+            'paused' => 0,
+            'dead_letter' => 0,
+        ];
         $schedules = [];
         foreach ($stmt->fetchAll() as $row) {
-            $schedules[] = [
-                'id' => (string) $row['id'],
-                'name' => (string) $row['name'],
-                'url' => (string) $row['url'],
-                'method' => (string) $row['method'],
-                'interval_seconds' => (int) $row['interval_seconds'],
-                'enabled' => ((int) $row['enabled']) === 1,
-                'has_signing_secret' => is_string($row['signing_secret'] ?? null) && $row['signing_secret'] !== '',
-                'next_run_at' => gmdate('c', (int) $row['next_run_at']),
-                'last_run_at' => $row['last_run_at'] !== null ? (string) $row['last_run_at'] : null,
-                'last_status' => $row['last_status'] !== null ? (int) $row['last_status'] : null,
-                'run_count' => (int) $row['run_count'],
-                'created_at' => (string) $row['created_at'],
-            ];
+            if (!is_array($row)) {
+                continue;
+            }
+            $formatted = $this->formatScheduleRow($row);
+            $rowStatus = (string) $formatted['status'];
+            if (array_key_exists($rowStatus, $countsByStatus)) {
+                $countsByStatus[$rowStatus]++;
+            } else {
+                $countsByStatus[$rowStatus] = 1;
+            }
+            if ($normalizedFilter === 'all' || $rowStatus === $normalizedFilter) {
+                $schedules[] = $formatted;
+            }
         }
+
         return [
             'count' => count($schedules),
+            'status_filter' => $normalizedFilter,
+            'counts_by_status' => $countsByStatus,
             'schedules' => $schedules,
         ];
     }
@@ -229,6 +487,8 @@ final class ScheduleManager
         if ($stmt->rowCount() === 0) {
             throw new McpException(McpException::FILE_NOT_FOUND, "Schedule '{$cleanId}' not found.", [], 404);
         }
+        $runsStmt = $pdo->prepare('DELETE FROM workspace_schedule_runs WHERE schedule_id = ? AND member_id = ?');
+        $runsStmt->execute([$cleanId, $memberId]);
         return ['ok' => true, 'schedule_id' => $cleanId, 'deleted' => true];
     }
 
@@ -263,19 +523,178 @@ final class ScheduleManager
     /**
      * @return array<string, mixed>
      */
-    public function runNow(string $memberId, string $scheduleId, bool $dryRun = false): array
+    public function runNow(string $memberId, string $scheduleId, bool $dryRun = false, bool $resetDeadLetter = false): array
     {
+        if ($this->security->isReadOnly() && !$dryRun) {
+            throw new McpException(McpException::FORBIDDEN, 'Host is configured in read-only mode.', [], 403);
+        }
+
+        $cleanId = trim($scheduleId);
+        if ($cleanId === '') {
+            throw new McpException(McpException::VALIDATION_ERROR, 'schedule_id is required.');
+        }
+
         $pdo = $this->connect();
         $stmt = $pdo->prepare('SELECT * FROM workspace_schedules WHERE id = ? AND member_id = ? LIMIT 1');
-        $stmt->execute([trim($scheduleId), $memberId]);
+        $stmt->execute([$cleanId, $memberId]);
         $row = $stmt->fetch();
         if (!is_array($row)) {
             throw new McpException(McpException::FILE_NOT_FOUND, 'Schedule not found.', [], 404);
         }
+
+        $formatted = $this->formatScheduleRow($row);
+        $currentStatus = (string) $formatted['status'];
+
         if ($dryRun) {
-            return ['dry_run' => true, 'schedule_id' => (string) $row['id'], 'url' => (string) $row['url']];
+            return [
+                'dry_run' => true,
+                'schedule_id' => (string) $row['id'],
+                'url' => (string) $row['url'],
+                'status' => $currentStatus,
+                'attempts' => (int) $formatted['attempts'],
+                'max_retries' => (int) $formatted['max_retries'],
+                'last_error' => $formatted['last_error'],
+                'reset_dead_letter' => $resetDeadLetter,
+                'would_reset_dead_letter' => $resetDeadLetter && $currentStatus === 'dead_letter',
+                'requires_reset_dead_letter' => !$resetDeadLetter && $currentStatus === 'dead_letter',
+            ];
         }
-        return $this->executeRow($pdo, $row);
+
+        if ($currentStatus === 'dead_letter' && !$resetDeadLetter) {
+            throw new McpException(
+                McpException::CONFLICT,
+                sprintf(
+                    "Schedule '%s' is in dead_letter status (%d/%d attempts). Pass reset_dead_letter: true or call papihost_workspace_schedule_replay to reset and replay.",
+                    (string) $row['id'],
+                    (int) $formatted['attempts'],
+                    (int) $formatted['max_retries']
+                ),
+                [
+                    'schedule_id' => (string) $row['id'],
+                    'status' => 'dead_letter',
+                    'attempts' => (int) $formatted['attempts'],
+                    'max_retries' => (int) $formatted['max_retries'],
+                    'last_error' => $formatted['last_error'],
+                ],
+                409
+            );
+        }
+
+        $replayedFromDeadLetter = false;
+        if ($resetDeadLetter) {
+            $replayedFromDeadLetter = $currentStatus === 'dead_letter';
+            $nowIso = gmdate('c');
+            $resetStmt = $pdo->prepare(
+                'UPDATE workspace_schedules
+                 SET status = "active", enabled = 1, attempts = 0, last_error = NULL, dead_lettered_at = NULL, updated_at = ?
+                 WHERE id = ? AND member_id = ?'
+            );
+            $resetStmt->execute([$nowIso, $cleanId, $memberId]);
+            $row['status'] = 'active';
+            $row['enabled'] = 1;
+            $row['attempts'] = 0;
+            $row['last_error'] = null;
+            $row['dead_lettered_at'] = null;
+            $row['updated_at'] = $nowIso;
+        }
+
+        $result = $this->executeRow($pdo, $row);
+        if ($resetDeadLetter) {
+            $result['replayed_from_dead_letter'] = $replayedFromDeadLetter;
+        }
+        return $result;
+    }
+
+    /**
+     * Reset a dead-letter (or paused/errored) schedule back to active with attempts = 0,
+     * preserving schedule ID and full execution history, with optional dry_run and immediate execution.
+     *
+     * @return array<string, mixed>
+     */
+    public function replaySchedule(
+        string $memberId,
+        string $scheduleId,
+        bool $runImmediately = false,
+        bool $dryRun = false
+    ): array {
+        if ($this->security->isReadOnly() && !$dryRun) {
+            throw new McpException(McpException::FORBIDDEN, 'Host is configured in read-only mode.', [], 403);
+        }
+
+        $cleanId = trim($scheduleId);
+        if ($cleanId === '') {
+            throw new McpException(McpException::VALIDATION_ERROR, 'schedule_id is required.');
+        }
+
+        $pdo = $this->connect();
+        $stmt = $pdo->prepare('SELECT * FROM workspace_schedules WHERE id = ? AND member_id = ? LIMIT 1');
+        $stmt->execute([$cleanId, $memberId]);
+        $row = $stmt->fetch();
+        if (!is_array($row)) {
+            throw new McpException(McpException::FILE_NOT_FOUND, "Schedule '{$cleanId}' not found.", [], 404);
+        }
+
+        $before = $this->formatScheduleRow($row);
+        $previousStatus = (string) $before['status'];
+        $previousAttempts = (int) $before['attempts'];
+        $previousError = $before['last_error'];
+        $wasDeadLetter = $previousStatus === 'dead_letter';
+
+        if ($dryRun) {
+            return [
+                'ok' => true,
+                'dry_run' => true,
+                'schedule_id' => $cleanId,
+                'was_dead_letter' => $wasDeadLetter,
+                'current_status' => $previousStatus,
+                'current_attempts' => $previousAttempts,
+                'max_retries' => (int) $before['max_retries'],
+                'previous_error' => $previousError,
+                'would_reset_attempts_to' => 0,
+                'would_set_status' => 'active',
+                'would_run_immediately' => $runImmediately,
+                'run_history_preserved' => true,
+                'schedule' => $before,
+            ];
+        }
+
+        $now = time();
+        $nowIso = gmdate('c', $now);
+        $upd = $pdo->prepare(
+            'UPDATE workspace_schedules
+             SET status = "active", enabled = 1, attempts = 0, last_error = NULL, dead_lettered_at = NULL, next_run_at = ?, updated_at = ?
+             WHERE id = ? AND member_id = ?'
+        );
+        $upd->execute([$now, $nowIso, $cleanId, $memberId]);
+
+        $stmt->execute([$cleanId, $memberId]);
+        $afterRow = $stmt->fetch();
+        if (!is_array($afterRow)) {
+            throw new McpException(McpException::FILE_NOT_FOUND, "Schedule '{$cleanId}' not found.", [], 404);
+        }
+
+        $execution = null;
+        if ($runImmediately) {
+            $execution = $this->executeRow($pdo, $afterRow);
+            $stmt->execute([$cleanId, $memberId]);
+            $reloaded = $stmt->fetch();
+            if (is_array($reloaded)) {
+                $afterRow = $reloaded;
+            }
+        }
+
+        return [
+            'ok' => true,
+            'schedule_id' => $cleanId,
+            'replayed' => true,
+            'was_dead_letter' => $wasDeadLetter,
+            'previous_status' => $previousStatus,
+            'previous_attempts' => $previousAttempts,
+            'previous_error' => $previousError,
+            'run_history_preserved' => true,
+            'schedule' => $this->formatScheduleRow($afterRow),
+            'execution' => $execution,
+        ];
     }
 
     /**
@@ -349,7 +768,9 @@ final class ScheduleManager
             $safeLimit = max(1, min(100, $limit));
             $now = time();
             $stmt = $pdo->prepare(
-                'SELECT * FROM workspace_schedules WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT ?'
+                'SELECT * FROM workspace_schedules
+                 WHERE enabled = 1 AND status = "active" AND next_run_at <= ?
+                 ORDER BY next_run_at ASC LIMIT ?'
             );
             $stmt->bindValue(1, $now, \PDO::PARAM_INT);
             $stmt->bindValue(2, $safeLimit, \PDO::PARAM_INT);
@@ -357,7 +778,9 @@ final class ScheduleManager
             $due = $stmt->fetchAll();
 
             $claimStmt = $pdo->prepare(
-                'UPDATE workspace_schedules SET next_run_at = ? WHERE id = ? AND enabled = 1 AND next_run_at <= ?'
+                'UPDATE workspace_schedules
+                 SET next_run_at = ?
+                 WHERE id = ? AND enabled = 1 AND status = "active" AND next_run_at <= ?'
             );
 
             $results = [];
@@ -402,10 +825,54 @@ final class ScheduleManager
         $nowIso = gmdate('c', $now);
         $nextRun = $claimedNextRun ?? ($now + max(self::MIN_INTERVAL_SECONDS, (int) $row['interval_seconds']));
 
+        $currentAttempts = (int) ($row['attempts'] ?? 0);
+        $maxRetries = max(0, min(self::MAX_RETRIES_LIMIT, (int) ($row['max_retries'] ?? self::DEFAULT_MAX_RETRIES)));
+        $currentStatus = isset($row['status']) && is_string($row['status']) && trim($row['status']) !== ''
+            ? trim($row['status'])
+            : (((int) ($row['enabled'] ?? 1)) === 1 ? 'active' : 'paused');
+        $currentEnabled = (int) ($row['enabled'] ?? 1);
+
+        $deadLettered = false;
+        if ($res['ok']) {
+            $newAttempts = 0;
+            $newLastError = null;
+            $newStatus = $currentStatus === 'dead_letter' ? 'active' : $currentStatus;
+            $newEnabled = $currentStatus === 'dead_letter' ? 1 : $currentEnabled;
+            $newDeadLetteredAt = null;
+        } else {
+            $newAttempts = $currentAttempts + 1;
+            $newLastError = $res['error'] ?? 'Webhook delivery failed.';
+            if ($newAttempts >= $maxRetries) {
+                $deadLettered = true;
+                $newStatus = 'dead_letter';
+                $newEnabled = 0;
+                $newDeadLetteredAt = $nowIso;
+            } else {
+                $newStatus = $currentStatus;
+                $newEnabled = $currentEnabled;
+                $newDeadLetteredAt = isset($row['dead_lettered_at']) && $row['dead_lettered_at'] !== null
+                    ? (string) $row['dead_lettered_at']
+                    : null;
+            }
+        }
+
         $upd = $pdo->prepare(
-            'UPDATE workspace_schedules SET last_run_at = ?, last_status = ?, run_count = run_count + 1, next_run_at = ? WHERE id = ?'
+            'UPDATE workspace_schedules
+             SET last_run_at = ?, last_status = ?, last_error = ?, attempts = ?, status = ?, enabled = ?, dead_lettered_at = ?, run_count = run_count + 1, next_run_at = ?, updated_at = ?
+             WHERE id = ?'
         );
-        $upd->execute([$nowIso, $res['http_status'], $nextRun, (string) $row['id']]);
+        $upd->execute([
+            $nowIso,
+            $res['http_status'],
+            $newLastError,
+            $newAttempts,
+            $newStatus,
+            $newEnabled,
+            $newDeadLetteredAt,
+            $nextRun,
+            $nowIso,
+            (string) $row['id'],
+        ]);
 
         $ins = $pdo->prepare(
             'INSERT INTO workspace_schedule_runs (schedule_id, member_id, status, http_status, duration_ms, error, response_preview, created_at)
@@ -414,7 +881,7 @@ final class ScheduleManager
         $ins->execute([
             (string) $row['id'],
             (string) $row['member_id'],
-            $res['ok'] ? 'ok' : 'error',
+            $res['ok'] ? 'ok' : ($deadLettered ? 'dead_letter' : 'error'),
             $res['http_status'],
             $res['duration_ms'],
             $res['error'],
@@ -422,7 +889,17 @@ final class ScheduleManager
             $nowIso,
         ]);
 
-        return array_merge(['schedule_id' => (string) $row['id']], $res);
+        return array_merge(
+            [
+                'schedule_id' => (string) $row['id'],
+                'status' => $newStatus,
+                'attempts' => $newAttempts,
+                'max_retries' => $maxRetries,
+                'dead_lettered' => $deadLettered,
+                'last_error' => $newLastError,
+            ],
+            $res
+        );
     }
 
     /**

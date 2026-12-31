@@ -101,8 +101,8 @@ const MARIADB_WORKSPACE_TOOLS = [
   'papihost_workspace_mariadb_batch',
 ] as const;
 
-test('admin scope lists all 143 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 20 Agent Hub, heartbeat stats, 404 monitor, and atomic batch VFS write tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
-  assert.equal(MCP_TOOLS.length, 143);
+test('admin scope lists all 144 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 20 Agent Hub, heartbeat stats, 404 monitor, atomic batch VFS write, and schedule replay tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
+  assert.equal(MCP_TOOLS.length, 144);
   assert.equal(MCP_PROMPTS.length, 10);
 
   const toolsRes = await handleMcpJsonRpc(
@@ -118,7 +118,7 @@ test('admin scope lists all 143 MCP tools (including 25 domain/form, 21 plugin, 
       outputSchema?: { type: string };
     }>;
   }).tools;
-  assert.equal(tools.length, 143);
+  assert.equal(tools.length, 144);
   assert.ok(tools.every((t) => Boolean(t.annotations) && t.outputSchema?.type === 'object'));
 
   const toolNames = new Set(tools.map((t) => t.name));
@@ -172,6 +172,7 @@ test('admin scope lists all 143 MCP tools (including 25 domain/form, 21 plugin, 
     'papihost_workspace_schedule_delete',
     'papihost_workspace_schedule_runs',
     'papihost_workspace_schedule_run_now',
+    'papihost_workspace_schedule_replay',
     'papihost_workspace_webhook_send',
     ...ALL_25_DOMAIN_AND_FORM_TOOLS,
     ...PLUGIN_TOOLS,
@@ -255,7 +256,7 @@ test('admin scope lists all 143 MCP tools (including 25 domain/form, 21 plugin, 
 
 test('member scope restricts tools, resources, and prompts strictly to member workspace & shared Agent Hub (blocks admin domain/form/plugin/MariaDB/hub-admin tools)', async () => {
   const noEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_NO_EMAIL).map((t) => t.name);
-  assert.equal(noEmailTools.length, 52);
+  assert.equal(noEmailTools.length, 53);
   assert.ok(
     noEmailTools.every(
       (name) =>
@@ -275,6 +276,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_batch'));
   assert.ok(noEmailTools.includes('papihost_workspace_kv_incr'));
   assert.ok(noEmailTools.includes('papihost_workspace_schedule_create'));
+  assert.ok(noEmailTools.includes('papihost_workspace_schedule_replay'));
   assert.ok(noEmailTools.includes('papihost_kb_search'));
   assert.ok(noEmailTools.includes('papihost_features_request'));
   assert.equal(noEmailTools.includes('papihost_kb_review'), false);
@@ -288,7 +290,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.equal(noEmailTools.includes('papihost_create_member'), false);
 
   const withEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_WITH_EMAIL).map((t) => t.name);
-  assert.equal(withEmailTools.length, 54);
+  assert.equal(withEmailTools.length, 55);
   assert.ok(withEmailTools.includes('papihost_send_email'));
   assert.ok(withEmailTools.includes('papihost_email_status'));
 
@@ -1553,5 +1555,107 @@ test('papihost_workspace_vfs_write_batch is exposed to member tokens and enforce
   assert.equal(deniedRoResult.isError, true);
   assert.equal(deniedRoResult.structuredContent?.code, 'FORBIDDEN');
 });
+
+test('workspace schedule tools forward idempotency_key, status filter, reset_dead_letter, and replay parameters cleanly', async () => {
+  const calls: Array<{ hostId: string; action: string; payload: Record<string, unknown> }> = [];
+  const invokeAgent = async (hostId: string, action: string, payload: Record<string, unknown> = {}) => {
+    calls.push({ hostId, action, payload });
+    return { ok: true, action, data: { ok: true }, httpStatus: 200, latencyMs: 2, transport: 'mcp' as const };
+  };
+
+  await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'sched-create',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_schedule_create',
+        arguments: {
+          name: 'Hourly Sync',
+          url: 'https://example.com/hook',
+          intervalSeconds: 120,
+          idempotencyKey: 'hourly-sync-key',
+          maxRetries: 2,
+          dryRun: true,
+        },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { invokeAgent }
+  );
+
+  await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'sched-list',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_schedule_list',
+        arguments: { status: 'dead_letter' },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { invokeAgent }
+  );
+
+  await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'sched-run-now',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_schedule_run_now',
+        arguments: { scheduleId: 'sch_abc123', resetDeadLetter: true, dryRun: true },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { invokeAgent }
+  );
+
+  await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'sched-replay',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_schedule_replay',
+        arguments: { scheduleId: 'sch_abc123', runImmediately: false, dryRun: true },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { invokeAgent }
+  );
+
+  assert.equal(calls.length, 4);
+  assert.equal(calls[0].action, 'workspace.schedule.create');
+  assert.equal(calls[0].payload.member_id, 'mem_alice');
+  assert.equal(calls[0].payload.idempotency_key, 'hourly-sync-key');
+  assert.equal(calls[0].payload.max_retries, 2);
+  assert.equal(calls[0].payload.dry_run, true);
+
+  assert.equal(calls[1].action, 'workspace.schedule.list');
+  assert.deepEqual(calls[1].payload, { member_id: 'mem_alice', status: 'dead_letter' });
+
+  assert.equal(calls[2].action, 'workspace.schedule.run_now');
+  assert.deepEqual(calls[2].payload, {
+    member_id: 'mem_alice',
+    schedule_id: 'sch_abc123',
+    reset_dead_letter: true,
+    dry_run: true,
+  });
+
+  assert.equal(calls[3].action, 'workspace.schedule.replay');
+  assert.deepEqual(calls[3].payload, {
+    member_id: 'mem_alice',
+    schedule_id: 'sch_abc123',
+    run_immediately: false,
+    dry_run: true,
+  });
+});
+
 
 

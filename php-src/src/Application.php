@@ -620,7 +620,10 @@ final class Application
             'workspace.schedule.list' => $this->withActiveMember(
                 $body,
                 $services,
-                static fn(string $memberId): array => $services->schedules()->listSchedules($memberId)
+                static fn(string $memberId): array => $services->schedules()->listSchedules(
+                    $memberId,
+                    (string) ($body['status'] ?? '')
+                )
             ),
 
             'workspace.schedule.delete' => $this->withActiveMember(
@@ -649,6 +652,18 @@ final class Application
                 static fn(string $memberId): array => $services->schedules()->runNow(
                     $memberId,
                     (string) ($body['schedule_id'] ?? $body['id'] ?? ''),
+                    (bool) ($body['dry_run'] ?? false),
+                    (bool) ($body['reset_dead_letter'] ?? false)
+                )
+            ),
+
+            'workspace.schedule.replay' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->schedules()->replaySchedule(
+                    $memberId,
+                    (string) ($body['schedule_id'] ?? $body['id'] ?? ''),
+                    (bool) ($body['run_immediately'] ?? false),
                     (bool) ($body['dry_run'] ?? false)
                 )
             ),

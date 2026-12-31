@@ -2103,21 +2103,25 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     minTier: 'member',
     mutates: true,
     summary:
-      'Create a recurring SSRF-filtered HTTPS webhook schedule using either a 5-field cron expression or interval_seconds, with optional HMAC-SHA256 signing.',
+      'Create a recurring SSRF-filtered HTTPS webhook schedule with optional idempotency_key deduplication, HMAC-SHA256 signing, max_retries dead-letter threshold, and dry_run.',
     params: [
       { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
       { name: 'name', type: 'string', description: 'Human-friendly schedule name.' },
       { name: 'url', type: 'string', required: true, description: 'Target HTTPS webhook URL.' },
-      { name: 'cron', type: 'string', description: '5-field cron expression (e.g. "0 * * * *").' },
-      { name: 'interval_seconds', type: 'number', description: 'Alternative recurring interval in seconds (min 60).' },
+      { name: 'interval_seconds', type: 'number', description: 'Recurring interval in seconds (min 60).' },
       { name: 'payload', type: 'object', description: 'JSON payload sent with each invocation.' },
       { name: 'signing_secret', type: 'string', description: 'Optional HMAC-SHA256 secret for X-PapiHost-Signature.' },
+      { name: 'idempotency_key', type: 'string', description: 'Optional unique key per member (1-128 chars) to deduplicate retried create calls.' },
+      { name: 'max_retries', type: 'number', description: 'Consecutive failure threshold (0-10, default 3) before transitioning to dead_letter.' },
+      { name: 'dry_run', type: 'boolean', description: 'Preview validation and idempotency match without creating.' },
     ],
     sampleArgs: {
       member_id: 'ada-dev',
       name: 'Hourly Sync',
       url: 'https://example.com/webhooks/sync',
-      cron: '0 * * * *',
+      interval_seconds: 3600,
+      idempotency_key: 'hourly-sync-v1',
+      max_retries: 3,
       payload: { event: 'hourly_sync' },
     },
   },
@@ -2126,11 +2130,13 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     category: 'schedules',
     minTier: 'member',
     mutates: false,
-    summary: 'List all recurring scheduled webhooks configured inside a member workspace.',
+    summary:
+      'List recurring scheduled webhooks configured inside a member workspace with optional status filter (all, active, paused, dead_letter) and status counts.',
     params: [
       { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'status', type: 'string', description: 'Optional filter: all, active, paused, or dead_letter.' },
     ],
-    sampleArgs: { member_id: 'ada-dev' },
+    sampleArgs: { member_id: 'ada-dev', status: 'dead_letter' },
   },
   {
     name: 'papihost_workspace_schedule_delete',
@@ -2141,8 +2147,9 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     params: [
       { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
       { name: 'schedule_id', type: 'string', required: true, description: 'Schedule ID to delete.' },
+      { name: 'dry_run', type: 'boolean', description: 'Preview deletion without mutating.' },
     ],
-    sampleArgs: { member_id: 'ada-dev', schedule_id: 'sched_123' },
+    sampleArgs: { member_id: 'ada-dev', schedule_id: 'sch_123' },
   },
   {
     name: 'papihost_workspace_schedule_runs',
@@ -2153,21 +2160,39 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     params: [
       { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
       { name: 'schedule_id', type: 'string', required: true, description: 'Schedule ID to inspect.' },
-      { name: 'limit', type: 'number', description: 'Maximum runs to return (default 20).' },
+      { name: 'limit', type: 'number', description: 'Maximum runs to return (default 30).' },
     ],
-    sampleArgs: { member_id: 'ada-dev', schedule_id: 'sched_123', limit: 20 },
+    sampleArgs: { member_id: 'ada-dev', schedule_id: 'sch_123', limit: 20 },
   },
   {
     name: 'papihost_workspace_schedule_run_now',
     category: 'schedules',
     minTier: 'member',
     mutates: true,
-    summary: 'Immediately execute a scheduled webhook on demand and record the delivery result.',
+    summary:
+      'Immediately execute a scheduled webhook on demand with optional reset_dead_letter and dry_run.',
     params: [
       { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
       { name: 'schedule_id', type: 'string', required: true, description: 'Schedule ID to run immediately.' },
+      { name: 'reset_dead_letter', type: 'boolean', description: 'Reset attempts to 0 and clear dead_letter before running.' },
+      { name: 'dry_run', type: 'boolean', description: 'Preview execution state without dispatching.' },
     ],
-    sampleArgs: { member_id: 'ada-dev', schedule_id: 'sched_123' },
+    sampleArgs: { member_id: 'ada-dev', schedule_id: 'sch_123', reset_dead_letter: true, dry_run: true },
+  },
+  {
+    name: 'papihost_workspace_schedule_replay',
+    category: 'schedules',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Reset a dead_letter (or paused) scheduled webhook back to active with attempts=0 while preserving schedule ID and run history, with optional run_immediately and dry_run.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'schedule_id', type: 'string', required: true, description: 'Schedule ID to replay/reset.' },
+      { name: 'run_immediately', type: 'boolean', description: 'Also execute the webhook immediately after resetting.' },
+      { name: 'dry_run', type: 'boolean', description: 'Preview replay without mutating state or sending traffic.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', schedule_id: 'sch_123', run_immediately: false, dry_run: true },
   },
   {
     name: 'papihost_workspace_webhook_send',

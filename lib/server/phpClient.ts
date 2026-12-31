@@ -98,6 +98,7 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'workspace.schedule.delete',
   'workspace.schedule.runs',
   'workspace.schedule.run_now',
+  'workspace.schedule.replay',
   'workspace.webhook.send',
   'domains.list',
   'domains.get',
@@ -208,6 +209,7 @@ const WRITE_ACTIONS = new Set([
   'workspace.schedule.create',
   'workspace.schedule.delete',
   'workspace.schedule.run_now',
+  'workspace.schedule.replay',
   'workspace.webhook.send',
   'domains.upsert',
   'domains.delete',
@@ -293,6 +295,7 @@ export async function callPhpAgentByCredentials(
     action === 'workspace.vfs.export' ||
     action === 'workspace.db.backup_to_vfs' ||
     action === 'workspace.schedule.run_now' ||
+    action === 'workspace.schedule.replay' ||
     action === 'workspace.webhook.send' ||
     action === 'schedules.tick' ||
     action.startsWith('domains.zip.') ||
