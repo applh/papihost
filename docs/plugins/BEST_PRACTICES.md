@@ -67,6 +67,12 @@ Shared hosting often has strict PHP worker and CPU limits:
 - Mark read-only query tools with `'read_only' => true` in both `plugin.json` and `$ctx->registerMcpTool(...)` so they continue working even when a host is placed in `read_only` mode.
 - Validate all incoming `$args` explicitly, return deterministic JSON-serializable arrays, and keep payloads concise for LLM context windows.
 
+### Organize Multi-File Plugins with Managed PSR-4 Autoloading (Schema v1.2)
+Instead of writing manual `require_once` chains or calling `spl_autoload_register()`, declare `schema_version: "1.2"` and an `autoload.psr-4` block in `plugin.json`:
+- Scope every namespace prefix strictly under `PapiHostPlugin\<PascalSlug>\` (e.g. slug `my-shop` -> `"PapiHostPlugin\\MyShop\\": "src/"`).
+- For reusable Site Apps that may run two pinned versions simultaneously on different domains, use versioned sub-namespaces (e.g. `PapiHostPlugin\MyShop\V2\`) to prevent class name collisions across versions.
+- Keep `src/` strictly outside `site.docroot`, and interact with host storage, mail, HTTP, and caching exclusively through `PapiHost\Plugins\PluginContext` (never import internal `PapiHost\*` core classes or `Reflection*` APIs, which trigger high-severity scanner findings).
+
 ### Minimal Reference Entry File
 
 ```php

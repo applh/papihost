@@ -17,6 +17,7 @@ php-src/
 │   ├── AgentHubManager.php    # Shared multi-agent standards KB & feature requests (SQLite + MariaDB)
 │   ├── Application.php        # Signed REST API kernel & shared action router (/api, /api/<action>)
 │   ├── ContactMailer.php      # CSRF-protected contact form validator & mailer
+│   ├── Core/                  # Canonical static utilities (AgentConfig, AtomicFileStore, HardenedHttpClient, SqliteConnectionFactory, SqlGuard, ServiceContainer)
 │   ├── DatabaseManager.php    # Parameterized PDO inspector & query runner
 │   ├── Deployer.php           # Atomic bundle deploy, full-project ZIP upgrades & rollback
 │   ├── FileManager.php        # Confined file CRUD, atomic writes & search
@@ -28,7 +29,7 @@ php-src/
 │   ├── McpServer.php          # Native PHP Streamable HTTP MCP server (2025-03-26 / 2025-06-18)
 │   ├── MemberManager.php      # SQLite-backed member registry & quota management
 │   ├── NotFoundMonitor.php    # Size-capped NDJSON 404 spool & heartbeat compactor (SEO vs. probes)
-│   ├── Plugins/               # ZIP plugin engine (manifest validator, token scanner, SSRF fetch, SQLite store, runtime)
+│   ├── Plugins/               # ZIP plugin engine (manifest validator, managed PSR-4 PluginAutoloader, token scanner, SSRF fetch, SQLite store, runtime)
 │   ├── Security.php           # HMAC-SHA256 auth, MCP Bearer auth, nonce replay guard & path confinement
 │   ├── SeoControl.php         # Dynamic robots.txt, sitemap.xml, and meta robots toggle
 │   ├── SystemInspector.php    # Runtime telemetry, log tailing & allowlisted cron runner
@@ -115,9 +116,9 @@ Shared PHP hosts without native crontab can wake scheduled tasks safely via the 
 PapiHost includes a native ZIP-based PHP plugin engine extracted strictly outside `public/` (`storage/plugins/installed/<slug>/<version>/`) with SQLite registry and isolated per-plugin KV storage (`storage/data/plugins.sqlite`):
 
 - **Three Install Channels + Private Repos**: Direct `.zip` upload (inline or chunked staging via `plugins.zip.stage`), direct HTTPS `.zip` URL, or Git repository URL (GitHub, GitLab, Bitbucket, Codeberg with optional branch/tag `git_ref`, monorepo `subpath`, and named server-side `credential_id` profiles in `config.php`).
-- **Defense in Depth & Ed25519 Signing**: `plugin.json` Schema v1.0 validation, static PHP security scanning via `token_get_all()`, dual-mode Ed25519 detached archive signature verification (`ext-sodium` + `bin/plugin_sign.php`), SSRF IP-pinned downloads (`ProxySecurityGuard` + `CURLOPT_RESOLVE`), Zip Slip / symlink / Zip Bomb rejection, automatic error circuit breaker (`max_runtime_errors`), and instant `plugins.safe_mode` kill-switch in `config/config.php`.
+- **Defense in Depth, Managed PSR-4 Autoloading & Ed25519 Signing**: `plugin.json` Schema v1.0 / v1.1 / v1.2 validation (with slug-scoped `autoload.psr-4` under `PapiHostPlugin\<PascalSlug>\` via `PluginAutoloader`), hardened static PHP security scanning via `token_get_all()` (blocking shell/eval primitives and flagging Reflection, dynamic variable calls, and direct internal `PapiHost\*` core access), dual-mode Ed25519 detached archive signature verification (`ext-sodium` + `bin/plugin_sign.php`), SSRF IP-pinned downloads (`ProxySecurityGuard::resolveAndValidatePublicIps()` + `CURLOPT_RESOLVE`), Zip Slip / symlink / Zip Bomb rejection, automatic error circuit breaker (`max_runtime_errors`), and instant `plugins.safe_mode` kill-switch in `config/config.php`.
 - **Per-Domain Scoping & Static Registries**: Scope installed plugins host-wide or per-domain allowlist with per-domain enable/disable and merged settings overrides (`plugin_domain_overrides`), and fetch/check updates from static `papihost.plugin_registry/v1` JSON feeds.
-- **Hooks, Routes & Custom MCP Tools**: Plugins can hook into `http.response_headers`, `front_site.before_render`, `front_site.html_filter`, and lifecycle events, mount HTTP endpoints under `/_plugins/<slug>/*` (admin-protected by default), and register namespaced `plugin_<slug>_*` MCP tools discovered dynamically by `/mcp`.
+- **Hooks, Routes & Custom MCP Tools**: Plugins can hook into `http.response_headers`, `front_site.before_render`, `front_site.html_filter`, `front_site.after_render`, `front_site.not_found`, `domain.published`, and plugin lifecycle events, mount HTTP endpoints under `/_plugins/<slug>/*` (admin-protected by default), and register namespaced `plugin_<slug>_*` MCP tools discovered dynamically by `/mcp`.
 - **Native MCP Ecosystem Control**: Exposes 19 `papihost_plugins_*` tools, the `papihost://plugins` resource, and the `manage-plugin-lifecycle` prompt on `/mcp`.
 - **PHP Test Suite & Signing CLI**: Run `php php-src/tests/plugins_test.php` on PHP 8.1+ (`pdo_sqlite` + `zip`), and `php php-src/bin/plugin_sign.php keygen|sign|verify` to sign release ZIPs.
 

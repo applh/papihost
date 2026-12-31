@@ -130,6 +130,77 @@ final class ProxySecurityGuard
     }
 
     /**
+     * Resolves DNS records for a hostname (or validates a literal IP), confirms every
+     * resolved IP is globally routable, and returns unique public IPs with IPv4 preferred first.
+     *
+     * @param (callable(string): string[])|null $dnsResolver Optional custom resolver for deterministic CLI tests.
+     * @return string[]
+     * @throws \RuntimeException
+     */
+    public static function resolveAndValidatePublicIps(string $host, ?callable $dnsResolver = null): array
+    {
+        $cleanHost = strtolower(trim($host, " \t\n\r\0\x0B[]"));
+        if ($cleanHost === '') {
+            throw new \RuntimeException('Upstream host is empty.');
+        }
+
+        if (filter_var($cleanHost, FILTER_VALIDATE_IP) !== false) {
+            if (!self::isPublicIp($cleanHost)) {
+                throw new \RuntimeException(sprintf("Blocked non-public proxy IP '%s'.", $cleanHost));
+            }
+            return [$cleanHost];
+        }
+
+        if (
+            $cleanHost === 'localhost'
+            || str_ends_with($cleanHost, '.localhost')
+            || str_ends_with($cleanHost, '.local')
+            || str_ends_with($cleanHost, '.internal')
+        ) {
+            throw new \RuntimeException(sprintf("Upstream host '%s' is reserved for internal networks.", $cleanHost));
+        }
+
+        $ips = $dnsResolver !== null
+            ? $dnsResolver($cleanHost)
+            : self::resolveHostIps($cleanHost);
+
+        $uniqueIps = [];
+        foreach ($ips as $ip) {
+            if (!is_string($ip)) {
+                continue;
+            }
+            $candidate = trim($ip);
+            if ($candidate === '' || filter_var($candidate, FILTER_VALIDATE_IP) === false) {
+                continue;
+            }
+            if (!self::isPublicIp($candidate)) {
+                throw new \RuntimeException(
+                    sprintf("Upstream host '%s' resolved to restricted IP '%s'.", $cleanHost, $candidate)
+                );
+            }
+            $uniqueIps[] = $candidate;
+        }
+
+        $uniqueIps = array_values(array_unique($uniqueIps));
+        if ($uniqueIps === []) {
+            throw new \RuntimeException(sprintf("Unable to resolve any public IP address for upstream host '%s'.", $cleanHost));
+        }
+
+        // Prefer an IPv4 address first for broadest shared-hosting outbound routing compatibility
+        $v4 = [];
+        $v6 = [];
+        foreach ($uniqueIps as $ip) {
+            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+                $v4[] = $ip;
+            } else {
+                $v6[] = $ip;
+            }
+        }
+
+        return array_merge($v4, $v6);
+    }
+
+    /**
      * Validates URL syntax, resolves DNS records, confirms every resolved IP is public,
      * and returns the first verified public IP for CURLOPT_RESOLVE pinning.
      *
@@ -152,53 +223,9 @@ final class ProxySecurityGuard
         ?callable $dnsResolver = null
     ): array {
         $parsed = self::validateTargetUrlSyntax($rawUrl, $blockedHosts);
-        $host = $parsed['host'];
+        $uniqueIps = self::resolveAndValidatePublicIps($parsed['host'], $dnsResolver);
 
-        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            if (!self::isPublicIp($host)) {
-                throw new \RuntimeException(sprintf("Blocked non-public proxy IP '%s'.", $host));
-            }
-            $parsed['pinned_ip'] = $host;
-            $parsed['resolved_ips'] = [$host];
-            return $parsed;
-        }
-
-        $ips = $dnsResolver !== null
-            ? $dnsResolver($host)
-            : self::resolveHostIps($host);
-
-        $uniqueIps = [];
-        foreach ($ips as $ip) {
-            if (!is_string($ip)) {
-                continue;
-            }
-            $candidate = trim($ip);
-            if ($candidate === '' || filter_var($candidate, FILTER_VALIDATE_IP) === false) {
-                continue;
-            }
-            if (!self::isPublicIp($candidate)) {
-                throw new \RuntimeException(
-                    sprintf("Upstream host '%s' resolved to restricted IP '%s'.", $host, $candidate)
-                );
-            }
-            $uniqueIps[] = $candidate;
-        }
-
-        $uniqueIps = array_values(array_unique($uniqueIps));
-        if ($uniqueIps === []) {
-            throw new \RuntimeException(sprintf("Unable to resolve any public IP address for upstream host '%s'.", $host));
-        }
-
-        // Prefer an IPv4 address for broadest IONOS outbound routing compatibility
-        $pinnedIp = $uniqueIps[0];
-        foreach ($uniqueIps as $ip) {
-            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
-                $pinnedIp = $ip;
-                break;
-            }
-        }
-
-        $parsed['pinned_ip'] = $pinnedIp;
+        $parsed['pinned_ip'] = $uniqueIps[0];
         $parsed['resolved_ips'] = $uniqueIps;
         return $parsed;
     }

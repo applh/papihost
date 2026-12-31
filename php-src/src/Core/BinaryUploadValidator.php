@@ -16,6 +16,10 @@ final class BinaryUploadValidator
 {
     public const SNIFF_BYTES = 512;
 
+    private function __construct()
+    {
+    }
+
     /** @var array<string, true> */
     private const BLOCKED_EXECUTABLE_EXTENSIONS = [
         'exe' => true,

@@ -6,6 +6,9 @@ namespace PapiHost\Plugins;
 use PapiHost\Cache\CacheConfig;
 use PapiHost\Cache\PublicPageCache;
 use PapiHost\Cache\SafePath;
+use PapiHost\Core\AgentConfig;
+use PapiHost\Core\HardenedHttpClient;
+use PapiHost\Core\SqliteConnectionFactory;
 use PapiHost\Domains\DomainRegistry;
 use PapiHost\Domains\ProxySecurityGuard;
 use PapiHost\MailService;
@@ -37,6 +40,10 @@ final class PluginContext
     private ?\PDO $sqliteConn = null;
     /** @var array<string, \PDO> */
     private array $mariaDbConns = [];
+    private ?MariaDbManager $mariaDbManager = null;
+    private ?DomainRegistry $domainRegistry = null;
+    private ?PublicPageCache $publicPageCache = null;
+    private ?MailService $mailService = null;
 
     /** @var array<string, array<int, callable>> */
     private array $hooks = [];
@@ -266,34 +273,22 @@ final class PluginContext
         $storageRoot = self::resolveStorageRoot($this->config);
         if ($this->isPerDomainIsolated() && $this->currentDomain !== null) {
             $safeHost = SafePath::sanitizeHost($this->currentDomain);
-            $domainsRoot = rtrim((string) ($this->config['domains_manager']['storage_dir'] ?? ($storageRoot . '/domains')), '/\\');
+            $domainsRoot = AgentConfig::domainsStorageDir($this->config);
             $dataDir = $domainsRoot . DIRECTORY_SEPARATOR . $safeHost . DIRECTORY_SEPARATOR . 'data';
         } else {
             $dataDir = $storageRoot . DIRECTORY_SEPARATOR . 'plugins' . DIRECTORY_SEPARATOR . 'data';
         }
 
-        if (!is_dir($dataDir)) {
-            @mkdir($dataDir, 0750, true);
-        }
-
-        $realDataDir = realpath($dataDir);
-        if ($realDataDir === false || !is_dir($realDataDir)) {
-            throw new \RuntimeException('Unable to initialize sandboxed plugin SQLite directory.');
-        }
-
-        $dbPath = $realDataDir . DIRECTORY_SEPARATOR . $this->slug . '.sqlite';
-        if (is_link($dbPath)) {
-            throw new \RuntimeException('Refusing to open symbolic link as plugin SQLite database.');
-        }
-
-        $pdo = new \PDO('sqlite:' . $dbPath, null, null, [
-            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-            \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
-            \PDO::ATTR_EMULATE_PREPARES => false,
-        ]);
-        $pdo->exec('PRAGMA journal_mode = DELETE;');
+        $dbPath = $dataDir . DIRECTORY_SEPARATOR . $this->slug . '.sqlite';
+        $pdo = SqliteConnectionFactory::open(
+            $dbPath,
+            'DELETE',
+            5000,
+            'NORMAL',
+            0640,
+            'PHP extension pdo_sqlite is required for sandboxed plugin SQLite storage.'
+        );
         $pdo->exec('PRAGMA foreign_keys = ON;');
-        $pdo->exec('PRAGMA busy_timeout = 5000;');
 
         $this->sqliteConn = $pdo;
         return $pdo;
@@ -313,8 +308,7 @@ final class PluginContext
         if ($this->currentDomain === null || $this->currentDomain === '') {
             return null;
         }
-        $manager = new MariaDbManager(new Security($this->config), $this->config);
-        return $manager->resolveActiveGrant('site', $this->currentDomain, $alias);
+        return $this->mariaDbManager()->resolveActiveGrant('site', $this->currentDomain, $alias);
     }
 
     /**
@@ -335,8 +329,7 @@ final class PluginContext
             return $this->mariaDbConns[$cacheKey];
         }
 
-        $manager = new MariaDbManager(new Security($this->config), $this->config);
-        $pdo = $manager->openPdoForSite($this->currentDomain, $alias);
+        $pdo = $this->mariaDbManager()->openPdoForSite($this->currentDomain, $alias);
         $this->mariaDbConns[$cacheKey] = $pdo;
         return $pdo;
     }
@@ -439,8 +432,7 @@ final class PluginContext
         }
 
         $safeHost = SafePath::sanitizeHost($host);
-        $registry = new DomainRegistry($this->config);
-        $domainConfig = $registry->resolve($safeHost);
+        $domainConfig = $this->domainRegistry()->resolve($safeHost);
         if (!is_array($domainConfig)) {
             return [];
         }
@@ -532,8 +524,7 @@ final class PluginContext
         if (!$this->hasCapability('cache_purge_path')) {
             throw new \RuntimeException(sprintf("Plugin '%s' must declare 'cache_purge_path' capability.", $this->slug));
         }
-        $cache = new PublicPageCache(CacheConfig::fromConfig($this->config));
-        return $cache->purgePath($host, $uri);
+        return $this->publicPageCache()->purgePath($host, $uri);
     }
 
     /**
@@ -544,8 +535,7 @@ final class PluginContext
         if (!$this->hasCapability('cache_purge_path')) {
             throw new \RuntimeException(sprintf("Plugin '%s' must declare 'cache_purge_path' capability.", $this->slug));
         }
-        $cache = new PublicPageCache(CacheConfig::fromConfig($this->config));
-        return $cache->purgePrefix($host, $prefix);
+        return $this->publicPageCache()->purgePrefix($host, $prefix);
     }
 
     /**
@@ -559,12 +549,12 @@ final class PluginContext
         if (!$this->hasCapability('mail_send')) {
             throw new \RuntimeException(sprintf("Plugin '%s' must declare 'mail_send' capability to send email.", $this->slug));
         }
-        $mail = new MailService($this->config);
-        return $mail->sendEmail($payload, 'plugin:' . $this->slug);
+        return $this->mailService()->sendEmail($payload, 'plugin:' . $this->slug);
     }
 
     /**
-     * Performs an SSRF-guarded outbound HTTP/HTTPS request with DNS validation and IP pinning.
+     * Performs an SSRF-guarded outbound HTTP/HTTPS request with DNS validation and IP pinning
+     * via Core\HardenedHttpClient.
      *
      * @param array{
      *     headers?: array<string, string>,
@@ -580,9 +570,6 @@ final class PluginContext
         if (!$this->hasCapability('http_outbound')) {
             throw new \RuntimeException(sprintf("Plugin '%s' must declare 'http_outbound' capability.", $this->slug));
         }
-        if (!function_exists('curl_init')) {
-            throw new \RuntimeException('PHP cURL extension is required for outbound plugin HTTP requests.');
-        }
 
         $cleanMethod = strtoupper(trim($method));
         if (!in_array($cleanMethod, ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'], true)) {
@@ -591,8 +578,7 @@ final class PluginContext
 
         $blockedHosts = [];
         if (empty($options['allow_self_host'])) {
-            $registry = new DomainRegistry($this->config);
-            $blockedHosts = array_keys($registry->all());
+            $blockedHosts = array_keys($this->domainRegistry()->all());
         }
 
         $validated = ProxySecurityGuard::resolveAndValidateTarget($url, $blockedHosts);
@@ -632,73 +618,31 @@ final class PluginContext
             }
         }
 
-        $respHeaders = [];
-        $respBody = '';
-        $truncated = false;
-
-        $ch = curl_init($validated['normalized_url']);
-        if ($ch === false) {
-            throw new \RuntimeException('Failed to initialize outbound HTTP client.');
-        }
-
-        $resolveEntry = sprintf('%s:%d:%s', $validated['host'], $validated['port'], $validated['pinned_ip']);
-
-        curl_setopt_array($ch, [
-            CURLOPT_CUSTOMREQUEST => $cleanMethod,
-            CURLOPT_HTTPHEADER => $reqHeaders,
-            CURLOPT_CONNECTTIMEOUT => min(5, $timeout),
-            CURLOPT_TIMEOUT => $timeout,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_MAXREDIRS => 0,
-            CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
-            CURLOPT_SSL_VERIFYPEER => true,
-            CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_RESOLVE => [$resolveEntry],
-            CURLOPT_HEADERFUNCTION => static function ($curl, string $headerLine) use (&$respHeaders): int {
-                $len = strlen($headerLine);
-                $parts = explode(':', $headerLine, 2);
-                if (count($parts) === 2) {
-                    $respHeaders[strtolower(trim($parts[0]))] = trim($parts[1]);
-                }
-                return $len;
-            },
-            CURLOPT_WRITEFUNCTION => static function ($curl, string $chunk) use (&$respBody, &$truncated, $maxBytes): int {
-                $remaining = $maxBytes - strlen($respBody);
-                if ($remaining <= 0) {
-                    $truncated = true;
-                    return 0;
-                }
-                if (strlen($chunk) > $remaining) {
-                    $respBody .= substr($chunk, 0, $remaining);
-                    $truncated = true;
-                    return 0;
-                }
-                $respBody .= $chunk;
-                return strlen($chunk);
-            },
+        $resp = HardenedHttpClient::send([
+            'method' => $cleanMethod,
+            'url' => $validated['normalized_url'],
+            'host' => $validated['host'],
+            'port' => $validated['port'],
+            'pinned_ip' => $validated['pinned_ip'],
+            'headers' => $reqHeaders,
+            'body' => isset($options['body']) && is_string($options['body']) ? $options['body'] : null,
+            'connect_timeout_sec' => min(5, $timeout),
+            'timeout_sec' => $timeout,
+            'max_bytes' => $maxBytes,
+            'truncate_on_max_bytes' => true,
+            'auto_decompress' => false,
         ]);
 
-        if ($cleanMethod === 'HEAD') {
-            curl_setopt($ch, CURLOPT_NOBODY, true);
-        } elseif (isset($options['body']) && is_string($options['body'])) {
-            curl_setopt($ch, CURLOPT_POSTFIELDS, $options['body']);
-        }
-
-        $ok = curl_exec($ch);
-        $errno = curl_errno($ch);
-        $err = curl_error($ch);
-        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-
-        if ($ok === false && !($truncated && $errno === CURLE_WRITE_ERROR)) {
-            throw new \RuntimeException('Outbound HTTP request failed: ' . ($err !== '' ? $err : 'error ' . $errno));
+        $lowerHeaders = [];
+        foreach ($resp['headers'] as $hk => $hv) {
+            $lowerHeaders[strtolower((string) $hk)] = (string) $hv;
         }
 
         return [
-            'status' => $status,
-            'headers' => $respHeaders,
-            'body' => $respBody,
-            'truncated' => $truncated,
+            'status' => $resp['status'],
+            'headers' => $lowerHeaders,
+            'body' => $resp['body'],
+            'truncated' => $resp['truncated'],
         ];
     }
 
@@ -771,5 +715,25 @@ final class PluginContext
         if (!$this->hasCapability('storage')) {
             throw new \RuntimeException(sprintf("Plugin '%s' must declare 'storage' capability to access KV storage.", $this->slug));
         }
+    }
+
+    private function mariaDbManager(): MariaDbManager
+    {
+        return $this->mariaDbManager ??= new MariaDbManager(new Security($this->config), $this->config);
+    }
+
+    private function domainRegistry(): DomainRegistry
+    {
+        return $this->domainRegistry ??= new DomainRegistry($this->config);
+    }
+
+    private function publicPageCache(): PublicPageCache
+    {
+        return $this->publicPageCache ??= new PublicPageCache(CacheConfig::fromArray($this->config));
+    }
+
+    private function mailService(): MailService
+    {
+        return $this->mailService ??= new MailService($this->config);
     }
 }

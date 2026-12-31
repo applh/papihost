@@ -12,9 +12,13 @@ namespace PapiHost\Plugins;
  */
 final class PluginManifestValidator
 {
+    private function __construct()
+    {
+    }
+
     public const SCHEMA_VERSION = '1.0';
     /** @var string[] */
-    public const SUPPORTED_SCHEMA_VERSIONS = ['1.0', '1.1'];
+    public const SUPPORTED_SCHEMA_VERSIONS = ['1.0', '1.1', '1.2'];
     public const SLUG_REGEX = '/^[a-z0-9][a-z0-9-]{1,47}$/';
     public const SEMVER_REGEX = '/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/';
 
@@ -435,6 +439,95 @@ final class PluginManifestValidator
             }
         }
 
+        // Optional managed PSR-4 autoload block (`schema_version >= 1.2` recommended)
+        $normalizedAutoload = null;
+        if (array_key_exists('autoload', $raw) && $raw['autoload'] !== null) {
+            if (!is_array($raw['autoload']) || array_is_list($raw['autoload'])) {
+                $errors[] = 'autoload must be an object when provided.';
+            } else {
+                $rawPsr4 = $raw['autoload']['psr-4'] ?? null;
+                if (!is_array($rawPsr4) || ($rawPsr4 !== [] && array_is_list($rawPsr4))) {
+                    $errors[] = 'autoload.psr-4 must be an object mapping namespace prefixes to relative directories.';
+                } elseif (count($rawPsr4) > 8) {
+                    $errors[] = 'autoload.psr-4 must not declare more than 8 namespace mappings.';
+                } else {
+                    $normalizedPsr4 = [];
+                    $slugValid = preg_match(self::SLUG_REGEX, $slug) === 1;
+                    $expectedPrefix = $slugValid ? PluginAutoloader::expectedNamespacePrefix($slug) : 'PapiHostPlugin\\<Slug>\\';
+                    foreach ($rawPsr4 as $nsPrefix => $rawDir) {
+                        $cleanPrefix = ltrim(trim((string) $nsPrefix), '\\');
+                        if (!str_ends_with($cleanPrefix, '\\')) {
+                            $errors[] = sprintf("autoload.psr-4 key '%s' must end with a trailing backslash ('\\').", $cleanPrefix);
+                            continue;
+                        }
+                        if ($slugValid && !PluginAutoloader::isValidNamespacePrefixForSlug($slug, $cleanPrefix)) {
+                            $errors[] = sprintf(
+                                "autoload.psr-4 prefix '%s' must be scoped under '%s'.",
+                                $cleanPrefix,
+                                $expectedPrefix
+                            );
+                            continue;
+                        }
+                        if (!is_string($rawDir)) {
+                            $errors[] = sprintf("autoload.psr-4['%s'] directory must be a relative string path.", $cleanPrefix);
+                            continue;
+                        }
+                        $relDir = trim(str_replace('\\', '/', trim($rawDir)), '/');
+                        if (
+                            $relDir === ''
+                            || strlen($relDir) > 120
+                            || str_contains($relDir, '..')
+                            || str_contains($relDir, "\0")
+                            || preg_match('/^[A-Za-z0-9._\/-]+$/', $relDir) !== 1
+                        ) {
+                            $errors[] = sprintf(
+                                "autoload.psr-4['%s'] must be a non-empty safe relative directory (e.g. 'src/').",
+                                $cleanPrefix
+                            );
+                            continue;
+                        }
+                        $badSeg = false;
+                        foreach (explode('/', $relDir) as $seg) {
+                            if ($seg === '' || $seg === '.' || $seg === '..' || str_starts_with($seg, '.') || $seg === '__MACOSX') {
+                                $errors[] = sprintf("autoload.psr-4['%s'] contains unsafe path segment '%s'.", $cleanPrefix, $seg);
+                                $badSeg = true;
+                                break;
+                            }
+                        }
+                        if ($badSeg) {
+                            continue;
+                        }
+                        if ($normalizedSite !== null) {
+                            $siteDocroot = (string) ($normalizedSite['docroot'] ?? '');
+                            if (
+                                $siteDocroot !== ''
+                                && (
+                                    $relDir === $siteDocroot
+                                    || str_starts_with($relDir, $siteDocroot . '/')
+                                    || str_starts_with($siteDocroot, $relDir . '/')
+                                )
+                            ) {
+                                $errors[] = sprintf(
+                                    "autoload.psr-4['%s'] directory '%s' must not overlap with site.docroot '%s'.",
+                                    $cleanPrefix,
+                                    $relDir,
+                                    $siteDocroot
+                                );
+                                continue;
+                            }
+                        }
+                        $normalizedPsr4[$cleanPrefix] = $relDir . '/';
+                    }
+                    if ($normalizedPsr4 !== []) {
+                        $normalizedAutoload = ['psr-4' => $normalizedPsr4];
+                        if ($schemaVersion === '1.0' || $schemaVersion === '1.1') {
+                            $warnings[] = 'Prefer schema_version "1.2" when declaring autoload.psr-4 mappings.';
+                        }
+                    }
+                }
+            }
+        }
+
         if ($errors !== []) {
             return [
                 'ok' => false,
@@ -467,6 +560,9 @@ final class PluginManifestValidator
         }
         if ($normalizedSite !== null) {
             $normalized['site'] = $normalizedSite;
+        }
+        if ($normalizedAutoload !== null) {
+            $normalized['autoload'] = $normalizedAutoload;
         }
 
         return [
@@ -561,7 +657,7 @@ final class PluginManifestValidator
     public static function getSchemaMetadata(): array
     {
         return [
-            'schema_version' => '1.1',
+            'schema_version' => '1.2',
             'supported_schema_versions' => self::SUPPORTED_SCHEMA_VERSIONS,
             'slug_regex' => '^[a-z0-9][a-z0-9-]{1,47}$',
             'reserved_slugs' => self::RESERVED_SLUGS,
@@ -573,6 +669,8 @@ final class PluginManifestValidator
             'route_prefix' => '/_plugins/<slug><path>',
             'site_mount_default' => '/api',
             'mcp_tool_prefix' => 'plugin_<slug_underscored>_<action>',
+            'autoload_namespace_root' => PluginAutoloader::NAMESPACE_ROOT,
+            'autoload_prefix_pattern' => 'PapiHostPlugin\\<PascalSlug>\\',
             'starter_manifest' => [
                 'schema_version' => self::SCHEMA_VERSION,
                 'slug' => 'custom-headers',

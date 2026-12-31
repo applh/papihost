@@ -43,12 +43,18 @@ test('AgentHubStore seeds curated verified standards and defaults to sqlite stor
     const status = getHubStorageStatus();
     assert.equal(status.driver, 'sqlite');
     assert.equal(status.table_prefix, 'hub_');
-    assert.ok(status.counts.standards_verified >= 3);
-    assert.ok(status.counts.features_total >= 3);
+    assert.ok(status.counts.standards_verified >= 5);
+    assert.ok(status.counts.features_total >= 4);
 
     const onboarding = getHubOnboardingBundle({ tier: 'member', actor: 'member:ada', memberId: 'ada' });
-    assert.ok(onboarding.count >= 3);
+    assert.ok(onboarding.count >= 5);
     assert.ok(onboarding.standards.every((s) => s.trust_level === 'verified'));
+    const slugs = new Set(onboarding.standards.map((s) => s.slug));
+    assert.ok(slugs.has('php-core-static-utilities-and-psr4-hygiene'));
+    assert.ok(slugs.has('plugin-psr4-autoloading-and-version-isolation'));
+
+    const plannedFeatures = searchHubFeatures({ query: 'Monolithic Application' });
+    assert.ok(plannedFeatures.feature_requests.some((f) => f.slug === 'declarative-domain-action-and-mcp-tool-registry'));
   });
 });
 

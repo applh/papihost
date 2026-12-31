@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://papihost.local/schemas/plugin-manifest-v1.json",
-  "title": "PapiHost Plugin Manifest v1.0 / v1.1",
+  "title": "PapiHost Plugin Manifest v1.0 / v1.1 / v1.2",
   "description": "Formal schema for plugin.json required at the root (or single top-level directory) of every PapiHost PHP plugin or Site App ZIP archive.",
   "type": "object",
   "additionalProperties": false,
@@ -16,8 +16,8 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "enum": ["1.0", "1.1"],
-      "description": "Manifest schema version. Supports \"1.0\" and \"1.1\" (Site App extension)."
+      "enum": ["1.0", "1.1", "1.2"],
+      "description": "Manifest schema version. Supports \"1.0\", \"1.1\" (Site App extension), and \"1.2\" (managed PSR-4 autoloading)."
     },
     "slug": {
       "type": "string",
@@ -86,6 +86,7 @@
           "mcp_tools",
           "storage",
           "storage_sqlite",
+          "storage_mariadb",
           "domain_zip_manifest",
           "cache_purge_path",
           "mail_send",
@@ -288,6 +289,27 @@
           "type": "boolean",
           "default": false,
           "description": "When true, serve static assets from site.zip if plugins.safe_mode or circuit breaker is tripped (while API routes return 503)."
+        }
+      }
+    },
+    "autoload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["psr-4"],
+      "description": "Optional managed PSR-4 autoloading configuration (recommended with schema_version \"1.2\").",
+      "properties": {
+        "psr-4": {
+          "type": "object",
+          "maxProperties": 8,
+          "description": "Maps slug-scoped namespace prefixes (PapiHostPlugin\\<PascalSlug>\\ or sub-namespaces) to safe relative directories outside site.docroot.",
+          "propertyNames": {
+            "pattern": "^PapiHostPlugin\\\\[A-Za-z_][A-Za-z0-9_]*\\\\(?:[A-Za-z_][A-Za-z0-9_]*\\\\)*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^(?!/)(?!.*\\.\\.)(?!.*__MACOSX)[A-Za-z0-9._/-]+/?$",
+            "maxLength": 120
+          }
         }
       }
     }

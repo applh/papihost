@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace PapiHost\Plugins;
 
+use PapiHost\Cache\CacheSecurityException;
+use PapiHost\Cache\SafePath;
 use PapiHost\Core\SqliteConnectionFactory;
 
 /**
@@ -65,24 +67,12 @@ final class PluginStore
         );
 
         // Safe additive column migrations for pre-existing plugins.sqlite databases
-        $existingCols = [];
-        $colStmt = $pdo->query('PRAGMA table_info(plugins)');
-        if ($colStmt !== false) {
-            foreach ($colStmt->fetchAll() as $colRow) {
-                $existingCols[(string) ($colRow['name'] ?? '')] = true;
-            }
-        }
-        $migrations = [
-            'signature_status' => 'ALTER TABLE plugins ADD COLUMN signature_status TEXT NOT NULL DEFAULT "unsigned"',
-            'signature_key_id' => 'ALTER TABLE plugins ADD COLUMN signature_key_id TEXT NOT NULL DEFAULT ""',
-            'domain_scope_mode' => 'ALTER TABLE plugins ADD COLUMN domain_scope_mode TEXT NOT NULL DEFAULT "all"',
-            'scoped_domains_json' => 'ALTER TABLE plugins ADD COLUMN scoped_domains_json TEXT NOT NULL DEFAULT "[]"',
-        ];
-        foreach ($migrations as $col => $ddl) {
-            if (!isset($existingCols[$col])) {
-                $pdo->exec($ddl);
-            }
-        }
+        SqliteConnectionFactory::ensureColumns($pdo, 'plugins', [
+            'signature_status' => 'TEXT NOT NULL DEFAULT "unsigned"',
+            'signature_key_id' => 'TEXT NOT NULL DEFAULT ""',
+            'domain_scope_mode' => 'TEXT NOT NULL DEFAULT "all"',
+            'scoped_domains_json' => 'TEXT NOT NULL DEFAULT "[]"',
+        ]);
 
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS plugin_domain_overrides (
@@ -327,16 +317,15 @@ final class PluginStore
 
     public static function normalizeDomain(mixed $raw): string
     {
-        $host = strtolower(trim((string) $raw));
-        $host = preg_replace('/:\d+$/', '', $host) ?? $host;
-        $host = rtrim($host, '.');
-        if ($host === '' || strlen($host) > 253) {
+        $candidate = rtrim(strtolower(trim((string) $raw)), '.');
+        if ($candidate === '') {
             return '';
         }
-        if (preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/', $host) !== 1) {
+        try {
+            return SafePath::sanitizeHost($candidate);
+        } catch (CacheSecurityException) {
             return '';
         }
-        return $host;
     }
 
     public function setEnabled(string $slug, bool $enabled, bool $resetErrors = false): void

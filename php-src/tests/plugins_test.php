@@ -15,7 +15,9 @@ if (PHP_SAPI !== 'cli') {
 
 require_once dirname(__DIR__) . '/bootstrap.php';
 
+use PapiHost\Domains\ProxySecurityGuard;
 use PapiHost\Plugins\PluginArchiveService;
+use PapiHost\Plugins\PluginAutoloader;
 use PapiHost\Plugins\PluginManifestValidator;
 use PapiHost\Plugins\PluginManager;
 use PapiHost\Plugins\PluginRegistryService;
@@ -247,6 +249,50 @@ $regCheck = PluginRegistryService::validateRegistryPayload([
     ],
 ]);
 assertTrue($regCheck['ok'] === true && count($regCheck['plugins']) === 1, 'Valid papihost.plugin_registry/v1 payload accepted');
+
+// 9. Managed PSR-4 PluginAutoloader & Schema 1.2 Manifest Validation
+$expectedNs = PluginAutoloader::expectedNamespacePrefix('catalog-app');
+assertTrue($expectedNs === 'PapiHostPlugin\\CatalogApp\\', 'PluginAutoloader derives canonical PascalCase namespace prefix');
+assertTrue(PluginAutoloader::isValidNamespacePrefixForSlug('catalog-app', 'PapiHostPlugin\\CatalogApp\\V2\\'), 'Versioned sub-namespace accepted for pinned Site Apps');
+assertTrue(!PluginAutoloader::isValidNamespacePrefixForSlug('catalog-app', 'PapiHostPlugin\\OtherPlugin\\'), 'Cross-plugin namespace prefix rejected');
+
+$psr4ManifestCheck = PluginManifestValidator::validate([
+    'schema_version' => '1.2',
+    'slug' => 'psr-four-demo',
+    'name' => 'PSR-4 Demo',
+    'version' => '1.0.0',
+    'entry' => 'plugin.php',
+    'capabilities' => ['hooks'],
+    'hooks' => ['front_site.after_render'],
+    'autoload' => [
+        'psr-4' => [
+            'PapiHostPlugin\\PsrFourDemo\\' => 'src/',
+        ],
+    ],
+]);
+assertTrue($psr4ManifestCheck['ok'] === true && isset($psr4ManifestCheck['normalized']['autoload']['psr-4']['PapiHostPlugin\\PsrFourDemo\\']), 'Schema 1.2 autoload.psr-4 manifest validated');
+
+$psr4Dir = $tmpRoot . '/psr4_plugin';
+mkdir($psr4Dir . '/src', 0750, true);
+file_put_contents($psr4Dir . '/src/Greeter.php', "<?php\ndeclare(strict_types=1);\nnamespace PapiHostPlugin\\PsrFourDemo;\nfinal class Greeter { public static function hello(): string { return 'hi-psr4'; } }\n");
+$autoloader = new PluginAutoloader();
+$autoloader->registerPlugin('psr-four-demo', '1.0.0', $psr4Dir, ['PapiHostPlugin\\PsrFourDemo\\' => 'src/']);
+assertTrue(class_exists('PapiHostPlugin\\PsrFourDemo\\Greeter') && \PapiHostPlugin\PsrFourDemo\Greeter::hello() === 'hi-psr4', 'Managed PluginAutoloader resolves plugin PSR-4 class cleanly');
+$autoloader->reset();
+assertTrue($autoloader->getRegisteredPrefixes() === [], 'PluginAutoloader::reset() clears all registered prefixes');
+
+// 10. Hardened PluginSecurityScanner (Reflection, dynamic variable call, internal core access)
+$hardenedScan = PluginSecurityScanner::scanFiles([
+    'plugin.php' => "<?php\n\$f = 'system'; \$f('id');\n\$r = new ReflectionFunction('exec');\n\$s = new \\PapiHost\\Security([]);\n",
+]);
+$hardenedSymbols = array_column($hardenedScan['findings'], 'symbol');
+assertTrue(in_array('dynamic_variable_call', $hardenedSymbols, true), 'Scanner flags tainted dynamic variable call');
+assertTrue(in_array('reflection_api', $hardenedSymbols, true), 'Scanner flags ReflectionFunction bypass');
+assertTrue(in_array('internal_core_access', $hardenedSymbols, true), 'Scanner flags direct PapiHost core access');
+
+// 11. ProxySecurityGuard::resolveAndValidatePublicIps()
+$publicIps = ProxySecurityGuard::resolveAndValidatePublicIps('example.com', static fn(string $h): array => ['93.184.216.34']);
+assertTrue($publicIps === ['93.184.216.34'], 'ProxySecurityGuard::resolveAndValidatePublicIps returns validated public IPv4');
 
 // Uninstall
 $uninstalled = $manager->uninstallPlugin('demo-tester', true);

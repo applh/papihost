@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   SITE_APP_STARTER_MANIFEST,
   STARTER_PLUGIN_MANIFEST,
+  expectedPluginNamespacePrefix,
+  isValidPluginNamespacePrefix,
   normalizeSiteMountPrefix,
   resolveRemotePluginUrl,
   scanPhpPluginFiles,
@@ -288,4 +290,88 @@ test('validateSiteAppArchiveFiles enforces strict static/PHP separation while al
   assert.equal(emptySite.ok, false);
   assert.ok(emptySite.errors.some((e) => /at least one servable static file/i.test(e)));
 });
+
+test('validatePluginManifest supports schema 1.2 autoload.psr-4 scoping and rejects invalid prefixes or docroot overlaps', () => {
+  assert.equal(expectedPluginNamespacePrefix('catalog-app'), 'PapiHostPlugin\\CatalogApp\\');
+  assert.equal(expectedPluginNamespacePrefix('2fa-guard'), 'PapiHostPlugin\\P2faGuard\\');
+  assert.equal(isValidPluginNamespacePrefix('catalog-app', 'PapiHostPlugin\\CatalogApp\\'), true);
+  assert.equal(isValidPluginNamespacePrefix('catalog-app', 'PapiHostPlugin\\CatalogApp\\V2\\'), true);
+  assert.equal(isValidPluginNamespacePrefix('catalog-app', 'PapiHostPlugin\\OtherApp\\'), false);
+
+  const valid = validatePluginManifest({
+    schema_version: '1.2',
+    slug: 'catalog-app',
+    name: 'Catalog App',
+    version: '1.0.0',
+    description: 'Multi-file Site App using managed PSR-4 autoloading.',
+    entry: 'plugin.php',
+    capabilities: ['site_app', 'http_routes', 'hooks'],
+    hooks: ['front_site.after_render', 'domain.published'],
+    site: { docroot: 'site', mount_prefix: '/api', isolated_storage: 'per_domain' },
+    autoload: {
+      'psr-4': {
+        'PapiHostPlugin\\CatalogApp\\': 'src',
+        'PapiHostPlugin\\CatalogApp\\V2\\': 'src/v2/',
+      },
+    },
+  });
+  assert.equal(valid.ok, true, `Unexpected errors: ${valid.errors.join('; ')}`);
+  assert.deepEqual(valid.normalized?.autoload, {
+    'psr-4': {
+      'PapiHostPlugin\\CatalogApp\\': 'src/',
+      'PapiHostPlugin\\CatalogApp\\V2\\': 'src/v2/',
+    },
+  });
+
+  const invalid = validatePluginManifest({
+    schema_version: '1.2',
+    slug: 'catalog-app',
+    name: 'Catalog App',
+    version: '1.0.0',
+    description: 'Violates PSR-4 namespace scoping and site.docroot isolation.',
+    entry: 'plugin.php',
+    capabilities: ['site_app'],
+    site: { docroot: 'site', mount_prefix: '/api', isolated_storage: 'per_domain' },
+    autoload: {
+      'psr-4': {
+        'PapiHostPlugin\\WrongSlug\\': 'src/',
+        'PapiHostPlugin\\CatalogApp\\': 'site/php',
+      },
+    },
+  });
+  assert.equal(invalid.ok, false);
+  assert.ok(invalid.errors.some((e) => e.includes('must be scoped under')));
+  assert.ok(invalid.errors.some((e) => e.includes('must not overlap with site.docroot')));
+});
+
+test('scanPhpPluginFiles detects Reflection APIs, dynamic array/variable calls, internal core access, and manual spl_autoload_register without false positives on closures', () => {
+  const cleanClosure = scanPhpPluginFiles({
+    'plugin.php': `<?php
+declare(strict_types=1);
+use PapiHost\\Plugins\\PluginContext;
+return static function (PluginContext $ctx): void {
+    $helper = static fn(string $v): string => trim($v);
+    $ctx->on('http.response_headers', static fn(array $h): array => array_merge($h, ['X-Test' => $helper('ok')]));
+};`,
+  });
+  assert.equal(cleanClosure.ok, true);
+  assert.equal(cleanClosure.risk_level, 'clean');
+  assert.equal(cleanClosure.findings.length, 0);
+
+  const risky = scanPhpPluginFiles({
+    'plugin.php': `<?php
+$fn = $_GET['op']($x);
+$r = new ReflectionFunction('system');
+$sec = new \\PapiHost\\Security([]);
+spl_autoload_register(static function ($c) {});`,
+  });
+  assert.equal(risky.ok, true);
+  assert.equal(risky.risk_level, 'high');
+  const rules = new Set(risky.findings.map((f) => f.rule));
+  assert.ok(rules.has('php.dynamic_variable_call'));
+  assert.ok(rules.has('php.reflection_api'));
+  assert.ok(rules.has('php.internal_core_access'));
+  assert.ok(rules.has('php.spl_autoload_register'));
+});
+
 

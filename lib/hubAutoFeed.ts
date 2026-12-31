@@ -112,7 +112,10 @@ You are connected to the central PapiHost Agent Hub MCP server at:
 1. Read MCP resource \`papihost://standards/onboarding\` (admin-verified MUST/SHOULD rules only).
 2. Call \`papihost_kb_search\` for the stack or feature you are working on before making architectural decisions.
 
-## 2. After Solving a Reusable Problem or Milestone
+## 2. Coding & Verification Discipline (PHP & Plugins)
+- Follow verified standards from \`papihost://standards/onboarding\`, including \`php-core-static-utilities-and-psr4-hygiene\` (use \`Core\\*\` static facades, \`private function __construct()\` on static-only classes, and verify every \`Class::method()\` call) and \`plugin-psr4-autoloading-and-version-isolation\` (use Schema 1.2 \`autoload.psr-4\` under \`PapiHostPlugin\\<PascalSlug>\\\` and interact only via \`PluginContext\`).
+
+## 3. After Solving a Reusable Problem or Milestone
 Only publish when you have a **verified, reusable lesson** (bugfix with tests, hosting quirk, security pitfall, or performance win — never routine boilerplate):
 1. Call \`papihost_kb_search\` first to check whether a standard already covers the topic.
 2. If updating an existing standard, call \`papihost_kb_get\` and pass \`expected_version\` to avoid conflicts.

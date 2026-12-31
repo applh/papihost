@@ -38,9 +38,10 @@ final class HardenedHttpClient
      *   connect_timeout_sec?: int,
      *   timeout_sec?: int,
      *   max_bytes?: int,
+     *   truncate_on_max_bytes?: bool,
      *   auto_decompress?: bool
      * } $request
-     * @return array{status: int, headers: array<string, string>, body: string}
+     * @return array{status: int, headers: array<string, string>, body: string, truncated: bool}
      * @throws \RuntimeException With code 504 on timeout or 502 on connection/size errors.
      */
     public static function send(array $request): array
@@ -62,6 +63,7 @@ final class HardenedHttpClient
             min($timeoutSec, (int) ($request['connect_timeout_sec'] ?? self::DEFAULT_CONNECT_TIMEOUT_SEC))
         );
         $maxBytes = max(1024, min(20 * 1024 * 1024, (int) ($request['max_bytes'] ?? self::DEFAULT_MAX_BYTES)));
+        $truncateOnMaxBytes = ($request['truncate_on_max_bytes'] ?? false) === true;
         $autoDecompress = ($request['auto_decompress'] ?? true) === true;
 
         $responseHeaders = [];
@@ -79,6 +81,7 @@ final class HardenedHttpClient
         $options = [
             CURLOPT_RETURNTRANSFER => false,
             CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_MAXREDIRS => 0,
             CURLOPT_CONNECTTIMEOUT => $connectTimeoutSec,
             CURLOPT_TIMEOUT => $timeoutSec,
             CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
@@ -99,13 +102,20 @@ final class HardenedHttpClient
                 }
                 return $len;
             },
-            CURLOPT_WRITEFUNCTION => static function ($curl, string $chunk) use (&$bodyBuffer, &$receivedBytes, $maxBytes, &$exceededLimit): int {
+            CURLOPT_WRITEFUNCTION => static function ($curl, string $chunk) use (&$bodyBuffer, &$receivedBytes, $maxBytes, $truncateOnMaxBytes, &$exceededLimit): int {
                 $len = strlen($chunk);
-                $receivedBytes += $len;
-                if ($receivedBytes > $maxBytes) {
+                if ($receivedBytes + $len > $maxBytes) {
+                    if ($truncateOnMaxBytes) {
+                        $remaining = $maxBytes - $receivedBytes;
+                        if ($remaining > 0) {
+                            $bodyBuffer .= substr($chunk, 0, $remaining);
+                            $receivedBytes += $remaining;
+                        }
+                    }
                     $exceededLimit = true;
                     return 0; // Abort transfer immediately
                 }
+                $receivedBytes += $len;
                 $bodyBuffer .= $chunk;
                 return $len;
             },
@@ -134,14 +144,14 @@ final class HardenedHttpClient
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         unset($ch);
 
-        if ($exceededLimit) {
+        if ($exceededLimit && !$truncateOnMaxBytes) {
             throw new \RuntimeException(
                 sprintf('Upstream response exceeded maximum allowed size (%d bytes).', $maxBytes),
                 502
             );
         }
 
-        if ($ok === false) {
+        if ($ok === false && !($exceededLimit && $truncateOnMaxBytes && $errno === CURLE_WRITE_ERROR)) {
             if ($errno === CURLE_OPERATION_TIMEDOUT) {
                 throw new \RuntimeException('Upstream request timed out.', 504);
             }
@@ -152,6 +162,7 @@ final class HardenedHttpClient
             'status' => $status,
             'headers' => $responseHeaders,
             'body' => $bodyBuffer,
+            'truncated' => $exceededLimit,
         ];
     }
 }

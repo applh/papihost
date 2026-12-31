@@ -21,6 +21,10 @@ final class FormSchemaValidator
     public const MAX_ACTIONS = 10;
     public const MAX_OPTIONS = 50;
 
+    private function __construct()
+    {
+    }
+
     /** @var string[] */
     public const ALLOWED_FIELD_TYPES = [
         'text',

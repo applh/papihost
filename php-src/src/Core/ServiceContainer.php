@@ -147,7 +147,17 @@ final class ServiceContainer
 
     public function domains(): DomainManager
     {
-        return $this->domains ??= new DomainManager($this->security, $this->config);
+        return $this->domains ??= new DomainManager(
+            $this->security,
+            $this->config,
+            null,
+            null,
+            null,
+            null,
+            fn(): ?PluginRuntime => (($this->config['plugins']['enabled'] ?? true) !== false)
+                ? $this->pluginRuntime()
+                : null
+        );
     }
 
     public function forms(): FormManager

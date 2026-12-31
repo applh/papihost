@@ -35,6 +35,10 @@ final class SqlGuard
         'schema_version',
     ];
 
+    private function __construct()
+    {
+    }
+
     /**
      * Strips leading whitespace and non-executable SQL comments (`--`, `#`, `/* ... *\/`).
      * Preserves MySQL executable conditional comments (`/*! ... *\/`) so callers never

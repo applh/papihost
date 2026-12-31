@@ -1,6 +1,7 @@
 export const PLUGIN_SCHEMA_VERSION = '1.0' as const;
-export const SUPPORTED_PLUGIN_SCHEMA_VERSIONS = ['1.0', '1.1'] as const;
+export const SUPPORTED_PLUGIN_SCHEMA_VERSIONS = ['1.0', '1.1', '1.2'] as const;
 export type PluginSchemaVersion = (typeof SUPPORTED_PLUGIN_SCHEMA_VERSIONS)[number];
+export const PLUGIN_AUTOLOAD_NAMESPACE_ROOT = 'PapiHostPlugin' as const;
 
 export const RESERVED_SITE_MOUNT_PREFIXES = [
   '/_forms',
@@ -88,6 +89,10 @@ export interface PluginMcpToolDescriptor {
   read_only?: boolean;
 }
 
+export interface PluginAutoloadConfig {
+  'psr-4': Record<string, string>;
+}
+
 export interface PluginManifest {
   schema_version: PluginSchemaVersion;
   slug: string;
@@ -106,6 +111,7 @@ export interface PluginManifest {
   settings_schema: PluginSettingField[];
   default_settings: Record<string, unknown>;
   site?: PluginSiteConfig;
+  autoload?: PluginAutoloadConfig;
 }
 
 export interface ManifestValidationResult {
@@ -313,6 +319,29 @@ function isPathInsideDirectory(filePath: string, dirPath: string): boolean {
   const d = dirPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
   if (!d) return false;
   return f === d || f.startsWith(`${d}/`);
+}
+
+export function expectedPluginNamespacePrefix(slug: string): string {
+  const parts = slug
+    .trim()
+    .toLowerCase()
+    .split(/[-_]+/)
+    .filter(Boolean);
+  let pascal = parts.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join('');
+  if (!pascal) pascal = 'Plugin';
+  if (/^\d/.test(pascal)) pascal = `P${pascal}`;
+  return `${PLUGIN_AUTOLOAD_NAMESPACE_ROOT}\\${pascal}\\`;
+}
+
+export function isValidPluginNamespacePrefix(slug: string, prefix: string): boolean {
+  const normalized = prefix.trim().replace(/^\\+/, '');
+  if (!normalized || !normalized.endsWith('\\')) return false;
+  const expectedBase = expectedPluginNamespacePrefix(slug);
+  if (!normalized.startsWith(expectedBase)) return false;
+  const rest = normalized.slice(expectedBase.length);
+  if (rest === '') return true;
+  const segments = rest.replace(/\\+$/, '').split('\\');
+  return segments.every((seg) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(seg));
 }
 
 function validateSitePathPatterns(
@@ -659,6 +688,79 @@ export function validatePluginManifest(input: unknown): ManifestValidationResult
     errors.push('Capability "site_app" requires a "site" configuration object in plugin.json.');
   }
 
+  // Optional managed PSR-4 autoload block (schema_version 1.2)
+  let autoloadConfig: PluginAutoloadConfig | undefined;
+  if (raw.autoload !== undefined && raw.autoload !== null) {
+    if (typeof raw.autoload !== 'object' || Array.isArray(raw.autoload)) {
+      errors.push('autoload must be a JSON object when provided.');
+    } else {
+      const rawPsr4 = (raw.autoload as Record<string, unknown>)['psr-4'];
+      if (!rawPsr4 || typeof rawPsr4 !== 'object' || Array.isArray(rawPsr4)) {
+        errors.push('autoload.psr-4 must be an object mapping namespace prefixes to relative directories.');
+      } else {
+        const entries = Object.entries(rawPsr4 as Record<string, unknown>);
+        if (entries.length > 8) {
+          errors.push('autoload.psr-4 must not declare more than 8 namespace mappings.');
+        } else {
+          const normalizedPsr4: Record<string, string> = {};
+          const slugValid = SLUG_REGEX.test(slug);
+          const expectedPrefix = slugValid ? expectedPluginNamespacePrefix(slug) : 'PapiHostPlugin\\<Slug>\\';
+          for (const [rawPrefix, rawDir] of entries) {
+            const cleanPrefix = rawPrefix.trim().replace(/^\\+/, '');
+            if (!cleanPrefix.endsWith('\\')) {
+              errors.push(`autoload.psr-4 key "${cleanPrefix}" must end with a trailing backslash ("\\").`);
+              continue;
+            }
+            if (slugValid && !isValidPluginNamespacePrefix(slug, cleanPrefix)) {
+              errors.push(`autoload.psr-4 prefix "${cleanPrefix}" must be scoped under "${expectedPrefix}".`);
+              continue;
+            }
+            if (typeof rawDir !== 'string') {
+              errors.push(`autoload.psr-4["${cleanPrefix}"] directory must be a relative string path.`);
+              continue;
+            }
+            const relDir = rawDir.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+            if (
+              relDir === '' ||
+              relDir.length > 120 ||
+              relDir.includes('..') ||
+              /[\x00-\x1f\x7f]/.test(relDir) ||
+              !/^[A-Za-z0-9._/-]+$/.test(relDir)
+            ) {
+              errors.push(`autoload.psr-4["${cleanPrefix}"] must be a non-empty safe relative directory (e.g. "src/").`);
+              continue;
+            }
+            const badSeg = relDir
+              .split('/')
+              .find((seg) => seg === '' || seg === '.' || seg === '..' || seg.startsWith('.') || seg === '__MACOSX');
+            if (badSeg !== undefined) {
+              errors.push(`autoload.psr-4["${cleanPrefix}"] contains unsafe path segment "${badSeg}".`);
+              continue;
+            }
+            if (siteConfig?.docroot) {
+              if (
+                isPathInsideDirectory(relDir, siteConfig.docroot) ||
+                isPathInsideDirectory(siteConfig.docroot, relDir)
+              ) {
+                errors.push(
+                  `autoload.psr-4["${cleanPrefix}"] directory "${relDir}" must not overlap with site.docroot "${siteConfig.docroot}".`
+                );
+                continue;
+              }
+            }
+            normalizedPsr4[cleanPrefix] = `${relDir}/`;
+          }
+          if (Object.keys(normalizedPsr4).length > 0) {
+            autoloadConfig = { 'psr-4': normalizedPsr4 };
+            if (schemaVersion === '1.0' || schemaVersion === '1.1') {
+              warnings.push('Prefer schema_version "1.2" when declaring autoload.psr-4 mappings.');
+            }
+          }
+        }
+      }
+    }
+  }
+
   if (errors.length > 0) {
     return { ok: false, errors, warnings, normalized: null };
   }
@@ -681,6 +783,7 @@ export function validatePluginManifest(input: unknown): ManifestValidationResult
     settings_schema: settingsSchema,
     default_settings: defaultSettings,
     ...(siteConfig ? { site: siteConfig } : {}),
+    ...(autoloadConfig ? { autoload: autoloadConfig } : {}),
   };
 
   return { ok: true, errors: [], warnings, normalized };
@@ -921,12 +1024,16 @@ const HIGH_PATTERNS: Array<{ rule: string; regex: RegExp; message: string }> = [
   { rule: 'php.unserialize', regex: /\bunserialize\s*\(/gi, message: 'unserialize() can lead to PHP object injection; prefer json_decode().' },
   { rule: 'php.assert', regex: /\bassert\s*\(/gi, message: 'assert() should not be used in production plugins.' },
   { rule: 'php.dynamic_include', regex: /\b(?:include|require|include_once|require_once)\s*\(?\s*\$/gi, message: 'Dynamic include/require with variable path.' },
+  { rule: 'php.dynamic_variable_call', regex: /(?:\$\$[a-zA-Z_][a-zA-Z0-9_]*|\$[a-zA-Z_][a-zA-Z0-9_]*\s*\[[^\]\n]+\])\s*\(/g, message: 'Dynamic variable-variable or array-element function invocation detected; use explicit methods or closures.' },
+  { rule: 'php.reflection_api', regex: /\bReflection(?:Function|Method|Class|Object)\b/g, message: 'PHP Reflection API usage can bypass sandbox visibility boundaries.' },
+  { rule: 'php.internal_core_access', regex: /\\?\bPapiHost\\(?!Plugins\\PluginContext\b)[A-Za-z_][A-Za-z0-9_\\]*/g, message: 'Direct reference to internal PapiHost core classes/functions detected; use PluginContext APIs only.' },
 ];
 
 const MEDIUM_PATTERNS: Array<{ rule: string; regex: RegExp; message: string }> = [
-  { rule: 'php.curl_exec', regex: /\bcurl_exec\s*\(/gi, message: 'Outbound network call via curl_exec(); validate destinations against SSRF.' },
+  { rule: 'php.curl_exec', regex: /\bcurl_exec\s*\(/gi, message: 'Outbound network call via curl_exec(); prefer $ctx->httpRequest() with built-in SSRF checks.' },
   { rule: 'php.file_put_contents', regex: /\bfile_put_contents\s*\(/gi, message: 'Direct filesystem write; prefer PluginContext KV storage.' },
   { rule: 'php.unlink', regex: /\bunlink\s*\(/gi, message: 'Direct filesystem unlink call detected.' },
+  { rule: 'php.spl_autoload_register', regex: /\bspl_autoload_register\s*\(/gi, message: 'Manual spl_autoload_register() detected; declare autoload.psr-4 in plugin.json instead.' },
 ];
 
 function computeLineNumber(text: string, index: number): number {
@@ -936,6 +1043,14 @@ function computeLineNumber(text: string, index: number): number {
   }
   return line;
 }
+
+const SKIP_METHOD_PREFIX_CHECK_RULES = new Set([
+  'php.backtick',
+  'php.dynamic_include',
+  'php.dynamic_variable_call',
+  'php.reflection_api',
+  'php.internal_core_access',
+]);
 
 export function scanPhpPluginFiles(files: Record<string, string>): PhpSecurityScanResult {
   const findings: PhpSecurityFinding[] = [];
@@ -956,7 +1071,7 @@ export function scanPhpPluginFiles(files: Record<string, string>): PhpSecuritySc
         p.regex.lastIndex = 0;
         let match: RegExpExecArray | null;
         while ((match = p.regex.exec(stripped)) !== null) {
-          if (p.rule !== 'php.backtick' && p.rule !== 'php.dynamic_include') {
+          if (!SKIP_METHOD_PREFIX_CHECK_RULES.has(p.rule)) {
             const prefix = stripped.slice(Math.max(0, match.index - 24), match.index);
             if (/(?:->|\?->|::|\bfunction\s+)\s*$/.test(prefix)) {
               continue;

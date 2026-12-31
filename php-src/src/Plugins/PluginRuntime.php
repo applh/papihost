@@ -16,6 +16,7 @@ final class PluginRuntime
     private readonly PluginArchiveService $archives;
     /** @var array<string, mixed> */
     private readonly array $config;
+    private readonly PluginAutoloader $autoloader;
 
     private bool $booted = false;
     /** @var array<string, PluginContext> */
@@ -28,11 +29,21 @@ final class PluginRuntime
     /**
      * @param array<string, mixed> $config
      */
-    public function __construct(PluginStore $store, PluginArchiveService $archives, array $config)
-    {
+    public function __construct(
+        PluginStore $store,
+        PluginArchiveService $archives,
+        array $config,
+        ?PluginAutoloader $autoloader = null
+    ) {
         $this->store = $store;
         $this->archives = $archives;
         $this->config = $config;
+        $this->autoloader = $autoloader ?? new PluginAutoloader();
+    }
+
+    public function autoloader(): PluginAutoloader
+    {
+        return $this->autoloader;
     }
 
     public function isEnabled(): bool
@@ -57,6 +68,7 @@ final class PluginRuntime
         $this->contexts = [];
         $this->records = [];
         $this->pinnedContexts = [];
+        $this->autoloader->reset();
     }
 
     /**
@@ -159,6 +171,11 @@ final class PluginRuntime
             throw new \RuntimeException(sprintf("Plugin '%s' entry file '%s' could not be resolved safely.", $slug, $entryRel));
         }
 
+        $psr4Map = is_array($manifest['autoload']['psr-4'] ?? null) ? $manifest['autoload']['psr-4'] : [];
+        if ($psr4Map !== []) {
+            $this->autoloader->registerPlugin($slug, $version, $realDir, $psr4Map);
+        }
+
         $ctx = new PluginContext($slug, $version, $manifest, $settings, $this->store, null, $this->config);
         $bootstrap = (static function (string $file) {
             return require $file;
@@ -229,6 +246,11 @@ final class PluginRuntime
             if ($ov !== null && is_array($ov['settings'] ?? null)) {
                 $mergedSettings = array_merge($hostSettings, $ov['settings']);
             }
+        }
+
+        $psr4Map = is_array($manifest['autoload']['psr-4'] ?? null) ? $manifest['autoload']['psr-4'] : [];
+        if ($psr4Map !== []) {
+            $this->autoloader->registerPlugin($cleanSlug, $targetVersion, $realDir, $psr4Map);
         }
 
         $ctx = new PluginContext(
@@ -394,6 +416,35 @@ final class PluginRuntime
         }
 
         return $current;
+    }
+
+    /**
+     * Dispatches `front_site.after_render` observation hooks after headers and HTML
+     * filters complete (fault-isolated, never modifies response delivery).
+     *
+     * @param array<string, mixed> $context
+     */
+    public function runFrontSiteAfterRender(array $context): void
+    {
+        $this->bootEnabled();
+
+        foreach ($this->contexts as $slug => $ctx) {
+            $callbacks = $ctx->getRegisteredHooks()['front_site.after_render'] ?? [];
+            if ($callbacks === []) {
+                continue;
+            }
+            $scopedCtx = $this->resolveContextForRequest($slug, $context);
+            if ($scopedCtx === null) {
+                continue;
+            }
+            foreach ($callbacks as $cb) {
+                try {
+                    $cb($context, $scopedCtx);
+                } catch (\Throwable $e) {
+                    $this->store->recordRuntimeError($slug, 'Hook front_site.after_render: ' . $e->getMessage());
+                }
+            }
+        }
     }
 
     /**

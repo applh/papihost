@@ -14,6 +14,10 @@ namespace PapiHost\Plugins;
  */
 final class PluginSecurityScanner
 {
+    private function __construct()
+    {
+    }
+
     /** @var array<string, string> */
     private const CRITICAL_FUNCTIONS = [
         'eval' => 'Dynamic code evaluation via eval() is forbidden.',
@@ -38,10 +42,22 @@ final class PluginSecurityScanner
     ];
 
     /** @var array<string, string> */
-    private const MEDIUM_RISK_FUNCTIONS = [
-        'curl_init' => 'Outbound HTTP request via cURL detected.',
-        'fsockopen' => 'Raw socket connection via fsockopen() detected.',
+    private const HIGH_RISK_CLASSES = [
+        'reflectionfunction' => 'ReflectionFunction can invoke restricted callables dynamically.',
+        'reflectionmethod' => 'ReflectionMethod can invoke restricted or private methods dynamically.',
+        'reflectionclass' => 'ReflectionClass can inspect or bypass private runtime internals.',
+        'reflectionobject' => 'ReflectionObject can inspect or bypass private runtime internals.',
     ];
+
+    /** @var array<string, string> */
+    private const MEDIUM_RISK_FUNCTIONS = [
+        'curl_init' => 'Outbound HTTP request via cURL detected; prefer $ctx->httpRequest().',
+        'fsockopen' => 'Raw socket connection via fsockopen() detected.',
+        'spl_autoload_register' => 'Manual spl_autoload_register() detected; declare autoload.psr-4 in plugin.json instead.',
+    ];
+
+    /** @var string[] */
+    private const SUPERGLOBAL_VARS = ['$_GET', '$_POST', '$_REQUEST', '$_COOKIE', '$_SERVER', '$_ENV', '$GLOBALS'];
 
     /**
      * Scans a map of relative_file_path => php_source_code.
@@ -118,6 +134,8 @@ final class PluginSecurityScanner
 
         $count = count($tokens);
         $currentLine = 1;
+        /** @var array<string, bool> */
+        $taintedCallableVars = [];
 
         for ($i = 0; $i < $count; $i++) {
             $tok = $tokens[$i];
@@ -131,6 +149,18 @@ final class PluginSecurityScanner
                         'symbol' => 'backtick_exec',
                         'message' => 'Shell backtick execution operator (`...`) is blocked.',
                     ];
+                } elseif ($tok === ']') {
+                    // Detect dynamic array-element / superglobal callable invocation: $arr[$k](...) or $_GET['fn'](...)
+                    $nextAfterBracket = self::findAdjacentToken($tokens, $i, 1);
+                    if ($nextAfterBracket === '(') {
+                        $findings[] = [
+                            'severity' => 'high',
+                            'file' => $file,
+                            'line' => $currentLine,
+                            'symbol' => 'dynamic_variable_call',
+                            'message' => 'Dynamic array-element function invocation ($var[...](...)) detected; use explicit closures or methods.',
+                        ];
+                    }
                 }
                 continue;
             }
@@ -149,14 +179,85 @@ final class PluginSecurityScanner
                 continue;
             }
 
+            // Track variables assigned string/superglobal values and detect dynamic variable-variable or string-variable invocations
+            if ($id === T_VARIABLE) {
+                $prevMeaningful = self::findAdjacentToken($tokens, $i, -1);
+                $nextMeaningful = self::findAdjacentToken($tokens, $i, 1);
+
+                // Track `$var = 'foo'` or `$var = $_GET[...]`
+                if ($nextMeaningful === '=') {
+                    $eqIdx = self::findAdjacentTokenIndex($tokens, $i, 1);
+                    $rhs = $eqIdx !== null ? self::findAdjacentToken($tokens, $eqIdx, 1) : null;
+                    if (is_array($rhs)) {
+                        if (
+                            $rhs[0] === T_CONSTANT_ENCAPSED_STRING
+                            || ($rhs[0] === T_VARIABLE && in_array((string) $rhs[1], self::SUPERGLOBAL_VARS, true))
+                        ) {
+                            $taintedCallableVars[(string) $text] = true;
+                        } elseif (in_array($rhs[0], [T_FUNCTION, T_FN, T_STATIC], true)) {
+                            unset($taintedCallableVars[(string) $text]);
+                        }
+                    }
+                }
+
+                // Detect `$$var(...)` or tainted `$fn(...)` (excluding method/property accesses)
+                if (
+                    $nextMeaningful === '('
+                    && !(is_array($prevMeaningful) && in_array($prevMeaningful[0], [T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, T_NEW], true))
+                ) {
+                    if ($prevMeaningful === '$' || isset($taintedCallableVars[(string) $text]) || in_array((string) $text, self::SUPERGLOBAL_VARS, true)) {
+                        $findings[] = [
+                            'severity' => 'high',
+                            'file' => $file,
+                            'line' => $currentLine,
+                            'symbol' => 'dynamic_variable_call',
+                            'message' => sprintf('Dynamic variable function call (%s(...)) detected; use explicit methods or closures.', (string) $text),
+                        ];
+                    }
+                }
+                continue;
+            }
+
             if ($id !== T_STRING && $id !== T_NAME_FULLY_QUALIFIED && $id !== T_NAME_QUALIFIED) {
                 continue;
             }
 
-            $symbol = strtolower(ltrim((string) $text, '\\'));
+            $rawName = ltrim((string) $text, '\\');
+            $lowerFull = strtolower($rawName);
+
+            // Detect direct access to internal PapiHost\* classes/functions outside PapiHost\Plugins\PluginContext
+            if (
+                str_starts_with($lowerFull, 'papihost\\')
+                && $lowerFull !== 'papihost\\plugins\\plugincontext'
+            ) {
+                $findings[] = [
+                    'severity' => 'high',
+                    'file' => $file,
+                    'line' => $currentLine,
+                    'symbol' => 'internal_core_access',
+                    'message' => sprintf(
+                        "Direct reference to internal PapiHost core symbol '%s' detected; plugins must interact exclusively via PluginContext.",
+                        $rawName
+                    ),
+                ];
+            }
+
+            $symbol = $lowerFull;
             if (str_contains($symbol, '\\')) {
                 $parts = explode('\\', $symbol);
                 $symbol = end($parts) ?: $symbol;
+            }
+
+            // Detect Reflection APIs (can bypass visibility / invoke arbitrary functions)
+            if (isset(self::HIGH_RISK_CLASSES[$symbol])) {
+                $findings[] = [
+                    'severity' => 'high',
+                    'file' => $file,
+                    'line' => $currentLine,
+                    'symbol' => 'reflection_api',
+                    'message' => self::HIGH_RISK_CLASSES[$symbol],
+                ];
+                continue;
             }
 
             // Ensure token is actually invoked as a function call (followed by '(') and not a method call (->foo) or declaration (function foo)
@@ -206,13 +307,22 @@ final class PluginSecurityScanner
      */
     private static function findAdjacentToken(array $tokens, int $index, int $step): mixed
     {
+        $idx = self::findAdjacentTokenIndex($tokens, $index, $step);
+        return $idx !== null ? $tokens[$idx] : null;
+    }
+
+    /**
+     * @param array<int, mixed> $tokens
+     */
+    private static function findAdjacentTokenIndex(array $tokens, int $index, int $step): ?int
+    {
         $count = count($tokens);
         for ($j = $index + $step; $j >= 0 && $j < $count; $j += $step) {
             $t = $tokens[$j];
             if (is_array($t) && in_array($t[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
                 continue;
             }
-            return $t;
+            return $j;
         }
         return null;
     }

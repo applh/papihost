@@ -15,6 +15,7 @@ use PapiHost\Forms\FormStore;
 use PapiHost\Plugins\PluginContext;
 use PapiHost\Plugins\PluginManager;
 use PapiHost\Plugins\PluginManifestValidator;
+use PapiHost\Plugins\PluginRuntime;
 use PapiHost\Security;
 
 /**
@@ -39,9 +40,11 @@ final class DomainManager
     private readonly DomainZipService $zipService;
     private readonly string $domainsStorageDir;
     private readonly int $maxHtmlBytes;
+    private readonly ?\Closure $pluginRuntimeProvider;
 
     /**
      * @param array<string, mixed> $config
+     * @param (callable(): ?PluginRuntime)|null $pluginRuntimeProvider
      */
     public function __construct(
         Security $security,
@@ -49,7 +52,8 @@ final class DomainManager
         ?DomainStore $store = null,
         ?DomainRegistry $registry = null,
         ?PublicPageCache $publicCache = null,
-        ?DomainZipService $zipService = null
+        ?DomainZipService $zipService = null,
+        ?callable $pluginRuntimeProvider = null
     ) {
         $this->security = $security;
         $this->config = $config;
@@ -72,6 +76,9 @@ final class DomainManager
             min(10 * 1024 * 1024, (int) ($dmCfg['max_html_bytes'] ?? self::DEFAULT_MAX_HTML_BYTES))
         );
         $this->zipService = $zipService ?? new DomainZipService($this->domainsStorageDir, $dmCfg);
+        $this->pluginRuntimeProvider = $pluginRuntimeProvider !== null
+            ? \Closure::fromCallable($pluginRuntimeProvider)
+            : null;
     }
 
     public function store(): DomainStore
@@ -455,6 +462,14 @@ final class DomainManager
         $purgedFiles = $this->purgeHostsCache($hostsToPurge);
         $compiledCount = $this->rebuildRegistry();
 
+        $this->emitDomainPublished([
+            'host' => $host,
+            'mode' => DomainRecord::MODE_SINGLE_HTML,
+            'sha256' => $meta['sha256'],
+            'size_bytes' => $meta['size_bytes'],
+            'published_at' => $now,
+        ]);
+
         return [
             'host' => $host,
             'sha256' => $meta['sha256'],
@@ -661,6 +676,16 @@ final class DomainManager
 
         $zipForms = (new FormManager($this->security, $this->config, $this))
             ->inspectZipForms($this->resolveZipFilePath($saved->host));
+
+        $this->emitDomainPublished([
+            'host' => $host,
+            'mode' => DomainRecord::MODE_ZIP_SITE,
+            'zip_docroot' => $published['zip_docroot'],
+            'zip_sha256' => $published['zip_sha256'],
+            'zip_size_bytes' => $published['zip_size_bytes'],
+            'zip_file_count' => $published['zip_file_count'],
+            'published_at' => $now,
+        ]);
 
         return [
             'created' => $existing === null,
@@ -928,6 +953,15 @@ final class DomainManager
         $out = $saved->toArray();
         $out['html_present'] = false;
         $out['zip_present'] = true;
+
+        $this->emitDomainPublished([
+            'host' => $host,
+            'mode' => DomainRecord::MODE_PLUGIN_SITE,
+            'plugin_slug' => $slug,
+            'plugin_version' => $version,
+            'previous_version' => $previousVersion,
+            'published_at' => $now,
+        ], $plugins->runtime());
 
         return [
             'ok' => true,
@@ -1401,6 +1435,32 @@ final class DomainManager
             }
         }
         return array_values(array_unique($hosts));
+    }
+
+    /**
+     * Best-effort dispatch of the `domain.published` plugin lifecycle hook.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function emitDomainPublished(array $payload, ?PluginRuntime $runtime = null): void
+    {
+        if (($this->config['plugins']['enabled'] ?? true) === false) {
+            return;
+        }
+        try {
+            $resolved = $runtime;
+            if ($resolved === null && $this->pluginRuntimeProvider !== null) {
+                $candidate = ($this->pluginRuntimeProvider)();
+                if ($candidate instanceof PluginRuntime) {
+                    $resolved = $candidate;
+                }
+            }
+            if ($resolved !== null) {
+                $resolved->emitLifecycleEvent('domain.published', $payload);
+            }
+        } catch (\Throwable) {
+            // Fault isolation: plugin hook failures must never block domain publishing
+        }
     }
 
     private function assertWritable(): void

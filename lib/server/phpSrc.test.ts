@@ -12,6 +12,7 @@ import {
   readPhpSrcFile,
 } from './phpSrc';
 import { PHP_MCP_TOOLS } from '../../components/papihost/mcpDocsData';
+import { stripPhpCommentsAndStrings } from '../pluginManifest';
 
 test('public/ document root contains ONLY minimal index.php, .htaccess front controller, and hardened public cache .htaccess', () => {
   const files = listPhpSrcFiles();
@@ -557,6 +558,7 @@ test('PHP Core framework primitives and front-site strategies are strict-typed, 
 
 test('PHP ZIP Plugin engine classes are strict-typed, packaged in upgrades & ZIP, and wired into config/FrontController/McpServer', async () => {
   const pluginFiles = [
+    'src/Plugins/PluginAutoloader.php',
     'src/Plugins/PluginManifestValidator.php',
     'src/Plugins/PluginSecurityScanner.php',
     'src/Plugins/PluginSignatureVerifier.php',
@@ -603,6 +605,7 @@ test('PHP ZIP Plugin engine classes are strict-typed, packaged in upgrades & ZIP
   const zip = await JSZip.loadAsync(zipBuf);
   const entryNames = Object.keys(zip.files);
   assert.ok(entryNames.includes('papihost-php/storage/plugins/'));
+  assert.ok(entryNames.includes('papihost-php/src/Plugins/PluginAutoloader.php'));
   assert.ok(entryNames.includes('papihost-php/src/Plugins/PluginManager.php'));
   assert.ok(entryNames.includes('papihost-php/src/Plugins/PluginRuntime.php'));
   assert.ok(entryNames.includes('papihost-php/src/Plugins/PluginSignatureVerifier.php'));
@@ -612,11 +615,196 @@ test('PHP ZIP Plugin engine classes are strict-typed, packaged in upgrades & ZIP
   const fc = readPhpSrcFile('src/FrontController.php');
   const mcp = readPhpSrcFile('src/McpServer.php');
   assert.ok(fc && fc.content.includes('tryHandlePluginRoute('));
-  assert.ok(fc && fc.content.includes('applyFrontSitePluginFilters('));
+  assert.ok(fc.content.includes('applyFrontSitePluginFilters('));
+  assert.ok(fc.content.includes('resolvePluginRuntime('));
+  assert.ok(fc.content.includes('runFrontSiteAfterRender('));
   assert.ok(mcp && mcp.content.includes('papihost://plugins'));
   assert.ok(mcp && mcp.content.includes('manage-plugin-lifecycle'));
   assert.ok(mcp && mcp.content.includes("str_starts_with($toolName, 'plugin_')"));
 });
+
+test('PHP static method cross-reference integrity, PHP 8.1 strictness, and static-only private constructors hold across all php-src classes', () => {
+  interface PhpClassInfo {
+    fqcn: string;
+    relPath: string;
+    kind: 'class' | 'interface' | 'trait' | 'enum';
+    extendsFqcn: string | null;
+    staticMethods: Set<string>;
+    instanceMethods: Set<string>;
+    hasPrivateConstruct: boolean;
+  }
+
+  const allFiles = listPhpSrcFiles().filter(
+    (f) => f.path.endsWith('.php') && (f.path.startsWith('src/') || f.path.startsWith('bin/'))
+  );
+  const srcFiles = allFiles.filter((f) => f.path.startsWith('src/'));
+  assert.ok(srcFiles.length >= 60, `Expected at least 60 PHP src classes, found ${srcFiles.length}`);
+
+  const classMap = new Map<string, PhpClassInfo>();
+  const fileImports = new Map<string, { ns: string; aliases: Map<string, string>; stripped: string }>();
+
+  const resolveClassRef = (ref: string, ns: string, aliases: Map<string, string>): string => {
+    const clean = ref.trim();
+    if (clean.startsWith('\\')) {
+      return clean.slice(1);
+    }
+    const parts = clean.split('\\');
+    const first = parts[0];
+    if (aliases.has(first)) {
+      const base = aliases.get(first)!;
+      return parts.length === 1 ? base : `${base}\\${parts.slice(1).join('\\')}`;
+    }
+    return ns ? `${ns}\\${clean}` : clean;
+  };
+
+  // Pass 1: parse namespaces, imports, class declarations, and declared methods
+  for (const entry of allFiles) {
+    const file = readPhpSrcFile(entry.path);
+    assert.ok(file, `Could not read ${entry.path}`);
+
+    if (entry.path.startsWith('src/')) {
+      assert.ok(
+        file.content.includes('declare(strict_types=1);'),
+        `${entry.path} must declare strict_types=1`
+      );
+      assert.equal(
+        /\breadonly\s+class\b/.test(file.content),
+        false,
+        `${entry.path} must not use PHP 8.2 readonly class syntax`
+      );
+    }
+
+    const stripped = stripPhpCommentsAndStrings(file.content);
+    const nsMatch = stripped.match(/\bnamespace\s+([A-Za-z_][A-Za-z0-9_\\]*)\s*;/);
+    const ns = nsMatch ? nsMatch[1] : '';
+
+    const aliases = new Map<string, string>();
+    for (const m of stripped.matchAll(/^\s*use\s+(?!function\b|const\b)([A-Za-z_\\][A-Za-z0-9_\\]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*;/gm)) {
+      const fqcn = m[1].replace(/^\\/, '');
+      const alias = m[2] || fqcn.split('\\').pop()!;
+      aliases.set(alias, fqcn);
+    }
+    fileImports.set(entry.path, { ns, aliases, stripped });
+
+    const classDecl = stripped.match(
+      /\b(?:final\s+|abstract\s+)?(class|interface|trait|enum)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+extends\s+([A-Za-z_\\][A-Za-z0-9_\\]*))?/
+    );
+    if (!classDecl) continue;
+
+    const kind = classDecl[1] as PhpClassInfo['kind'];
+    const shortName = classDecl[2];
+    const fqcn = ns ? `${ns}\\${shortName}` : shortName;
+    const extendsFqcn = classDecl[3] ? resolveClassRef(classDecl[3], ns, aliases) : null;
+
+    const staticMethods = new Set<string>();
+    const instanceMethods = new Set<string>();
+    let hasPrivateConstruct = false;
+
+    const methodRegex =
+      /\b((?:(?:public|protected|private|final|abstract|static)\s+)*)function\s+&?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
+    for (const mm of stripped.matchAll(methodRegex)) {
+      const mods = mm[1] || '';
+      const methodName = mm[2];
+      // Skip closures / anonymous functions (`static function (` has no name; named top-level helpers in bootstrap/bin have no visibility)
+      if (!/\b(?:public|protected|private)\b/.test(mods)) continue;
+      if (methodName === '__construct') {
+        if (/\bprivate\b/.test(mods)) hasPrivateConstruct = true;
+        continue;
+      }
+      if (/\bstatic\b/.test(mods)) {
+        staticMethods.add(methodName);
+      } else {
+        instanceMethods.add(methodName);
+      }
+    }
+
+    classMap.set(fqcn, {
+      fqcn,
+      relPath: entry.path,
+      kind,
+      extendsFqcn,
+      staticMethods,
+      instanceMethods,
+      hasPrivateConstruct,
+    });
+  }
+
+  // Helper: check static method existence walking parent chain
+  const hasStaticMethod = (fqcn: string, methodName: string): boolean => {
+    let cur: string | null = fqcn;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const info = classMap.get(cur);
+      if (!info) return false;
+      if (info.staticMethods.has(methodName)) return true;
+      cur = info.extendsFqcn;
+    }
+    return false;
+  };
+
+  // Pass 2: verify EVERY static method call targeting a PapiHost\* class resolves cleanly
+  const brokenCalls: string[] = [];
+  for (const entry of allFiles) {
+    const meta = fileImports.get(entry.path)!;
+    const ownClass = Array.from(classMap.values()).find((c) => c.relPath === entry.path);
+    const callRegex = /([A-Za-z_\\][A-Za-z0-9_\\]*)::([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
+    for (const m of meta.stripped.matchAll(callRegex)) {
+      const rawClass = m[1];
+      const methodName = m[2];
+      if (rawClass === 'parent') continue;
+
+      let targetFqcn: string;
+      if (rawClass === 'self' || rawClass === 'static') {
+        if (!ownClass) continue;
+        targetFqcn = ownClass.fqcn;
+      } else {
+        targetFqcn = resolveClassRef(rawClass, meta.ns, meta.aliases);
+      }
+
+      if (!classMap.has(targetFqcn)) {
+        // Built-in PHP classes (PDO, ZipArchive, Closure, etc.) are not in classMap
+        continue;
+      }
+
+      if (!hasStaticMethod(targetFqcn, methodName)) {
+        brokenCalls.push(`${entry.path}: ${rawClass}::${methodName}() -> ${targetFqcn} has no static method ${methodName}`);
+      }
+    }
+  }
+  assert.deepEqual(brokenCalls, [], `Broken PHP static method calls detected:\n${brokenCalls.join('\n')}`);
+
+  // Pass 3: verify every static-only concrete class declares private function __construct()
+  const instantiableStaticOnly: string[] = [];
+  for (const info of classMap.values()) {
+    if (info.kind !== 'class' || info.extendsFqcn !== null) continue;
+    if (info.staticMethods.size > 0 && info.instanceMethods.size === 0 && !info.hasPrivateConstruct) {
+      instantiableStaticOnly.push(`${info.relPath} (${info.fqcn})`);
+    }
+  }
+  assert.deepEqual(
+    instantiableStaticOnly,
+    [],
+    `Static-only classes missing private function __construct(): ${instantiableStaticOnly.join(', ')}`
+  );
+
+  // Pass 4: verify canonical Core\* adoption and regression guards
+  const pluginCtx = readPhpSrcFile('src/Plugins/PluginContext.php')!;
+  const pluginStore = readPhpSrcFile('src/Plugins/PluginStore.php')!;
+  const hubMgr = readPhpSrcFile('src/AgentHubManager.php')!;
+  const proxyGuard = readPhpSrcFile('src/Domains/ProxySecurityGuard.php')!;
+  const domainMgr = readPhpSrcFile('src/Domains/DomainManager.php')!;
+  assert.ok(pluginCtx.content.includes('CacheConfig::fromArray('));
+  assert.ok(pluginCtx.content.includes('SqliteConnectionFactory::open('));
+  assert.ok(pluginCtx.content.includes('HardenedHttpClient::send('));
+  assert.ok(pluginStore.content.includes('SqliteConnectionFactory::ensureColumns('));
+  assert.ok(pluginStore.content.includes('SafePath::sanitizeHost('));
+  assert.ok(hubMgr.content.includes('AtomicFileStore::writeAtomic('));
+  assert.equal(hubMgr.content.includes('AtomicFileStore::write('), false);
+  assert.ok(proxyGuard.content.includes('function resolveAndValidatePublicIps('));
+  assert.ok(domainMgr.content.includes("'domain.published'"));
+});
+
 
 
 

@@ -126,13 +126,25 @@ You can also configure storage and moderation policies visually from the Console
 
 ---
 
+## Curated Verified Onboarding Standards
+
+Out of the box, `papihost://standards/onboarding` ships with admin-verified engineering rules covering shared-hosting reliability, security, and PHP/plugin architecture:
+
+- `ionos-nfs-safe-sqlite-delete-mode` (`MUST`) — Open SQLite via `Core\SqliteConnectionFactory::open()` with `DELETE` journal mode and `busy_timeout=5000`.
+- `strict-document-root-isolation-and-secret-hygiene` (`MUST`) — Keep config, databases, and plugins outside `public/` with zero hardcoded secrets.
+- `php-core-static-utilities-and-psr4-hygiene` (`MUST`) — Route SQLite, atomic writes, outbound HTTP, config paths, and host sanitization through canonical `Core\*` static facades, add `private function __construct()` to static-only classes, and verify all static method calls before shipping.
+- `dry-run-first-zip-upgrades-and-atomic-rollbacks` (`SHOULD`) — Preview ZIP upgrades with `dry_run: true` and retain rollback `snapshot_id`.
+- `plugin-psr4-autoloading-and-version-isolation` (`SHOULD`) — Structure multi-file plugins with Schema v1.2 `autoload.psr-4` under `PapiHostPlugin\<PascalSlug>\` (using versioned sub-namespaces for concurrently pinned Site Apps) and interact exclusively via `PluginContext`.
+
+---
+
 ## Verification & Tests
 
 - **PHP 8.1+ Native Agent Tests** (on target host with `pdo_sqlite`):
   ```bash
   php php-src/tests/agent_hub_test.php
   ```
-- **Control Plane Unit Tests**:
+- **Control Plane & PHP Static Cross-Reference Unit Tests**:
   ```bash
-  npx tsx --test lib/agentHub.test.ts lib/server/agentHubStore.test.ts
+  npx tsx --test lib/agentHub.test.ts lib/server/agentHubStore.test.ts lib/server/phpSrc.test.ts
   ```

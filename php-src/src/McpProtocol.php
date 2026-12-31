@@ -14,6 +14,10 @@ final class McpProtocol
     public const SERVER_NAME = 'papihost-php-mcp';
     public const SERVER_VERSION = '1.5.0';
 
+    private function __construct()
+    {
+    }
+
     /** @var string[] */
     private const ALLOWED_CAPABILITIES = [
         'sqlite',

@@ -2992,9 +2992,9 @@ final class AgentHubManager
      */
     private function saveStorageConfigOverride(array $state): void
     {
-        $this->security->ensureDirectory(AgentConfig::dataDir($this->config));
+        $dataDir = AtomicFileStore::ensureConfinedDir(AgentConfig::dataDir($this->config));
         $json = json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}';
-        AtomicFileStore::write($this->storageOverridePath(), $json . "\n", 0640);
+        AtomicFileStore::writeAtomic($dataDir, 'hub_storage.json', $json . "\n", 0640);
     }
 
     private function tbl(string $base): string

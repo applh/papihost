@@ -57,6 +57,9 @@ final class FrontController
 
     private readonly ?WorkspaceAccessInterface $workspaceAccessOverride;
 
+    private ?Plugins\PluginRuntime $pluginRuntimeCache = null;
+    private bool $pluginRuntimeResolved = false;
+
     /**
      * @param array<string, mixed>|null $config Optional config override (defaults to PapiHost\loadConfig()).
      * @param array<string, mixed>|null $server Optional $_SERVER override for deterministic CLI tests.
@@ -108,17 +111,13 @@ final class FrontController
 
         if ($route['type'] === 'robots') {
             [$reqHost, $domainCfg] = $this->resolveActiveDomainContext($config, $srv);
-            $seoRuntime = ($config !== null && ($config['plugins']['enabled'] ?? true) !== false)
-                ? (new PluginManager($config))->runtime()
-                : null;
+            $seoRuntime = $this->resolvePluginRuntime($config);
             (new SeoControl($config))->sendRobotsTxt($domainCfg, $reqHost, $seoRuntime);
         }
 
         if ($route['type'] === 'sitemap') {
             [$reqHost, $domainCfg] = $this->resolveActiveDomainContext($config, $srv);
-            $seoRuntime = ($config !== null && ($config['plugins']['enabled'] ?? true) !== false)
-                ? (new PluginManager($config))->runtime()
-                : null;
+            $seoRuntime = $this->resolvePluginRuntime($config);
             (new SeoControl($config))->sendSitemapXml($domainCfg, $reqHost, $seoRuntime);
         }
 
@@ -1101,14 +1100,7 @@ final class FrontController
 
         // Domain Forms public runtime routes (/_forms/runtime.js, /_forms/token, /_forms/<id>.json, POST /_forms/<id>/submit)
         if (str_starts_with($rawUriPath, '/_forms/')) {
-            $formsPluginRuntime = null;
-            if (($config['plugins']['enabled'] ?? true) !== false) {
-                try {
-                    $formsPluginRuntime = (new PluginManager($config))->runtime();
-                } catch (\Throwable) {
-                    $formsPluginRuntime = null;
-                }
-            }
+            $formsPluginRuntime = $this->resolvePluginRuntime($config);
             $formsHandler = new FormRuntimeHandler($config, null, null, null, null, $formsPluginRuntime);
             $formPlan = $formsHandler->prepareResponse(
                 $domainConfig,
@@ -1128,7 +1120,7 @@ final class FrontController
             ];
         }
 
-        $pluginRuntime = null;
+        $pluginRuntime = $this->resolvePluginRuntime($config);
         $pluginRequestCtx = [
             'host' => $requestHost,
             'path' => $rawUriPath,
@@ -1137,12 +1129,16 @@ final class FrontController
             'domain' => $domainConfig,
         ];
 
-        if (($config['plugins']['enabled'] ?? true) !== false) {
+        if ($pluginRuntime !== null) {
             try {
-                $pluginRuntime = (new PluginManager($config))->runtime();
                 $shortCircuit = $pluginRuntime->runFrontSiteBeforeRender($pluginRequestCtx);
                 if ($shortCircuit !== null) {
                     $scHeaders = $pluginRuntime->filterResponseHeaders($shortCircuit['headers'], $pluginRequestCtx);
+                    $pluginRuntime->runFrontSiteAfterRender(array_merge($pluginRequestCtx, [
+                        'status' => $shortCircuit['status'],
+                        'headers' => $scHeaders,
+                        'short_circuit' => true,
+                    ]));
                     return [
                         'status' => $shortCircuit['status'],
                         'headers' => $scHeaders,
@@ -1509,6 +1505,10 @@ final class FrontController
             }
 
             $plan['headers'] = $headers;
+            $runtime->runFrontSiteAfterRender(array_merge($requestCtx, [
+                'status' => (int) ($plan['status'] ?? 200),
+                'headers' => $headers,
+            ]));
         } catch (\Throwable) {
             // Fault isolation: plugin filter failures must never break front-site delivery
         }
@@ -1559,8 +1559,8 @@ final class FrontController
         ];
 
         try {
-            $runtime = (new PluginManager($config))->runtime();
-            $response = $runtime->dispatchRoute($slug, $method, $subpath, $request);
+            $runtime = $this->resolvePluginRuntime($config);
+            $response = $runtime !== null ? $runtime->dispatchRoute($slug, $method, $subpath, $request) : null;
         } catch (\Throwable) {
             return;
         }
@@ -1822,6 +1822,31 @@ final class FrontController
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /**
+     * Resolves and memoizes the per-request PluginRuntime when plugins are enabled.
+     *
+     * @param array<string, mixed>|null $config
+     */
+    private function resolvePluginRuntime(?array $config): ?Plugins\PluginRuntime
+    {
+        if ($this->pluginRuntimeResolved) {
+            return $this->pluginRuntimeCache;
+        }
+        $this->pluginRuntimeResolved = true;
+
+        if ($config === null || ($config['plugins']['enabled'] ?? true) === false) {
+            return null;
+        }
+
+        try {
+            $this->pluginRuntimeCache = (new PluginManager($config))->runtime();
+        } catch (\Throwable) {
+            $this->pluginRuntimeCache = null;
+        }
+
+        return $this->pluginRuntimeCache;
     }
 
     /**
