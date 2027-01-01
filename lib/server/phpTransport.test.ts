@@ -85,16 +85,29 @@ test('ACTION_TO_PHP_MCP_TOOL maps all 149 regular actions (including 25 domains/
   const mappedActions = Object.keys(ACTION_TO_PHP_MCP_TOOL).sort();
   assert.deepEqual(mappedActions, expectedRegularActions);
 
-  // Exact parity with native PHP McpServer.php tool definitions
+  // Exact parity with native PHP McpServer.php + modular Actions/*ActionGroup.php tool definitions
   const phpMcp = readPhpSrcFile('src/McpServer.php');
   assert.ok(phpMcp);
-  const phpToolSet = new Set(
+  const phpToolSet = new Set<string>(
     Array.from(phpMcp.content.matchAll(/\$this->toolDef\(\s*'([^']+)'/g), (m) => m[1])
   );
+  for (const groupRel of [
+    'src/Actions/DomainsActionGroup.php',
+    'src/Actions/PluginsActionGroup.php',
+    'src/Actions/HubActionGroup.php',
+    'src/Actions/MariaDbActionGroup.php',
+    'src/Actions/WorkspaceActionGroup.php',
+  ]) {
+    const groupFile = readPhpSrcFile(groupRel);
+    assert.ok(groupFile, `Missing ${groupRel}`);
+    for (const m of groupFile.content.matchAll(/ToolSpec::def\(\s*'([^']+)'/g)) {
+      phpToolSet.add(m[1]);
+    }
+  }
   for (const [action, toolName] of Object.entries(ACTION_TO_PHP_MCP_TOOL)) {
     assert.ok(
       phpToolSet.has(toolName),
-      `Mapped tool "${toolName}" for action "${action}" does not exist in php-src/src/McpServer.php`
+      `Mapped tool "${toolName}" for action "${action}" does not exist in php-src/src/McpServer.php or src/Actions/*ActionGroup.php`
     );
   }
 });

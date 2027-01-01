@@ -113,7 +113,7 @@ You are connected to the central PapiHost Agent Hub MCP server at:
 2. Call \`papihost_kb_search\` for the stack or feature you are working on before making architectural decisions.
 
 ## 2. Coding & Verification Discipline (PHP & Plugins)
-- Follow verified standards from \`papihost://standards/onboarding\`, including \`php-core-static-utilities-and-psr4-hygiene\` (use \`Core\\*\` static facades, \`private function __construct()\` on static-only classes, and verify every \`Class::method()\` call) and \`plugin-psr4-autoloading-and-version-isolation\` (use Schema 1.2 \`autoload.psr-4\` under \`PapiHostPlugin\\<PascalSlug>\\\` and interact only via \`PluginContext\`).
+- Follow verified standards from \`papihost://standards/onboarding\`, including \`php-core-static-utilities-and-psr4-hygiene\` (use \`Core\\*\` static facades, \`private function __construct()\` on static-only classes, and verify every \`Class::method()\` call), \`modular-domain-action-and-mcp-tool-groups\` (co-locate domain REST handlers, \`ToolSpec::def()\` schemas, write guards, and RBAC lists in \`src/Actions/*ActionGroup.php\` modules registered in \`ActionRegistry\`), and \`plugin-psr4-autoloading-and-version-isolation\` (use Schema 1.2 \`autoload.psr-4\` under \`PapiHostPlugin\\<PascalSlug>\\\` and interact only via \`PluginContext\`).
 
 ## 3. After Solving a Reusable Problem or Milestone
 Only publish when you have a **verified, reusable lesson** (bugfix with tests, hosting quirk, security pitfall, or performance win — never routine boilerplate):

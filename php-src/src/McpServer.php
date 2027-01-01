@@ -27,7 +27,7 @@ final class McpServer
     ];
 
     /** @var string[] */
-    private const WRITE_ACTIONS = [
+    private const CORE_WRITE_ACTIONS = [
         'files.write',
         'files.delete',
         'files.mkdir',
@@ -46,121 +46,14 @@ final class McpServer
         'members.revoke_admin',
         'tokens.create',
         'tokens.revoke',
-        'workspace.db.create',
-        'workspace.db.drop',
-        'workspace.db.batch',
-        'workspace.db.backup_to_vfs',
-        'workspace.mariadb.batch',
-        'workspace.vfs.write',
-        'workspace.vfs.write_batch',
-        'workspace.vfs.move',
-        'workspace.vfs.delete',
-        'workspace.vfs.import',
-        'workspace.kv.set',
-        'workspace.kv.incr',
-        'workspace.kv.delete',
-        'workspace.schedule.create',
-        'workspace.schedule.delete',
-        'workspace.schedule.run_now',
-        'workspace.schedule.replay',
-        'workspace.webhook.send',
         'schedules.tick',
         'notfound.compact',
-        'domains.upsert',
-        'domains.delete',
-        'domains.html.set',
-        'domains.cache.purge',
-        'domains.zip.stage',
-        'domains.zip.fetch_url',
-        'domains.zip.publish',
-        'domains.zip.docroot',
-        'domains.plugin_site.deploy',
-        'domains.plugin_site.bind',
-        'domains.plugin_site.rollback',
-        'domains.forms.upsert',
-        'domains.forms.delete',
-        'domains.forms.sync',
-        'plugins.zip.stage',
-        'plugins.zip.fetch_url',
-        'plugins.install',
-        'plugins.enable',
-        'plugins.disable',
-        'plugins.settings.set',
-        'plugins.rollback',
-        'plugins.uninstall',
-        'plugins.scope.set',
-        'db.mariadb.upsert',
-        'db.mariadb.delete',
-        'db.mariadb.grants.set',
-        'db.mariadb.grants.revoke',
-        'hub.storage.configure',
-        'hub.kb.publish',
-        'hub.kb.endorse',
-        'hub.kb.review',
-        'hub.kb.review_batch',
-        'hub.features.request',
-        'hub.features.vote',
-        'hub.features.comment',
-        'hub.features.triage',
     ];
 
     /** @var string[] */
-    private const ROOT_ADMIN_ONLY_TOOLS = [
+    private const CORE_ROOT_ADMIN_ONLY_TOOLS = [
         'papihost_grant_member_admin',
         'papihost_revoke_member_admin',
-        'papihost_domains_list',
-        'papihost_domains_get',
-        'papihost_domains_upsert',
-        'papihost_domains_delete',
-        'papihost_domains_get_html',
-        'papihost_domains_set_html',
-        'papihost_domains_purge_cache',
-        'papihost_domains_test_proxy',
-        'papihost_domains_zip_stage',
-        'papihost_domains_zip_fetch_url',
-        'papihost_domains_zip_inspect',
-        'papihost_domains_zip_publish',
-        'papihost_domains_zip_set_docroot',
-        'papihost_domains_plugin_site_deploy',
-        'papihost_domains_plugin_site_bind',
-        'papihost_domains_plugin_site_rollback',
-        'papihost_forms_capabilities',
-        'papihost_forms_list',
-        'papihost_forms_get',
-        'papihost_forms_upsert',
-        'papihost_forms_delete',
-        'papihost_forms_sync',
-        'papihost_forms_submissions',
-        'papihost_plugins_capabilities',
-        'papihost_plugins_list',
-        'papihost_plugins_get',
-        'papihost_plugins_zip_stage',
-        'papihost_plugins_zip_fetch_url',
-        'papihost_plugins_zip_inspect',
-        'papihost_plugins_install',
-        'papihost_plugins_enable',
-        'papihost_plugins_disable',
-        'papihost_plugins_set_settings',
-        'papihost_plugins_rollback',
-        'papihost_plugins_uninstall',
-        'papihost_plugins_events',
-        'papihost_plugins_test',
-        'papihost_plugins_set_domain_scope',
-        'papihost_plugins_registry_list',
-        'papihost_plugins_check_updates',
-        'papihost_mariadb_capabilities',
-        'papihost_mariadb_list',
-        'papihost_mariadb_upsert',
-        'papihost_mariadb_delete',
-        'papihost_mariadb_test',
-        'papihost_mariadb_grants_list',
-        'papihost_mariadb_grants_set',
-        'papihost_mariadb_grants_revoke',
-        'papihost_mariadb_tables',
-        'papihost_mariadb_describe',
-        'papihost_mariadb_query',
-        'papihost_hub_storage_status',
-        'papihost_hub_storage_configure',
     ];
 
     /** @var string[] */
@@ -170,66 +63,22 @@ final class McpServer
     ];
 
     /** @var string[] */
-    private const MEMBER_ALLOWED_TOOLS = [
+    private const CORE_MEMBER_ALLOWED_TOOLS = [
         'papihost_whoami',
         'papihost_server_status',
         'papihost_get_member',
-        'papihost_workspace_status',
-        'papihost_workspace_db_list',
-        'papihost_workspace_db_create',
-        'papihost_workspace_db_drop',
-        'papihost_workspace_db_query',
-        'papihost_workspace_db_query_readonly',
-        'papihost_workspace_db_batch',
-        'papihost_workspace_db_info',
-        'papihost_workspace_db_backup_to_vfs',
-        'papihost_workspace_mariadb_list',
-        'papihost_workspace_mariadb_query',
-        'papihost_workspace_mariadb_batch',
-        'papihost_workspace_vfs_list',
-        'papihost_workspace_vfs_read',
-        'papihost_workspace_vfs_stat',
-        'papihost_workspace_vfs_write',
-        'papihost_workspace_vfs_write_batch',
-        'papihost_workspace_vfs_move',
-        'papihost_workspace_vfs_search',
-        'papihost_workspace_vfs_presign_download',
-        'papihost_workspace_vfs_presign_upload',
-        'papihost_workspace_vfs_delete',
-        'papihost_workspace_vfs_export',
-        'papihost_workspace_vfs_import',
-        'papihost_workspace_kv_get',
-        'papihost_workspace_kv_set',
-        'papihost_workspace_kv_incr',
-        'papihost_workspace_kv_delete',
-        'papihost_workspace_kv_list',
-        'papihost_workspace_schedule_create',
-        'papihost_workspace_schedule_list',
-        'papihost_workspace_schedule_delete',
-        'papihost_workspace_schedule_runs',
-        'papihost_workspace_schedule_run_now',
-        'papihost_workspace_schedule_replay',
-        'papihost_workspace_webhook_send',
-        'papihost_forms_schema',
-        'papihost_forms_validate',
-        'papihost_plugins_schema',
-        'papihost_plugins_validate',
-        'papihost_hub_digest',
-        'papihost_hub_activity',
-        'papihost_kb_search',
-        'papihost_kb_get',
-        'papihost_kb_batch_get',
-        'papihost_kb_export_bundle',
-        'papihost_kb_adoption_status',
-        'papihost_kb_publish',
-        'papihost_kb_endorse',
-        'papihost_kb_tags',
-        'papihost_features_search',
-        'papihost_features_get',
-        'papihost_features_request',
-        'papihost_features_vote',
-        'papihost_features_comment',
     ];
+
+    private ?Actions\ActionRegistry $actionRegistry = null;
+
+    /** @var array<string, true>|null */
+    private ?array $writeActionsLookup = null;
+
+    /** @var array<string, true>|null */
+    private ?array $rootAdminOnlyLookup = null;
+
+    /** @var array<string, true>|null */
+    private ?array $memberAllowedLookup = null;
 
     public function handleHttpRequest(): never
     {
@@ -631,7 +480,9 @@ final class McpServer
                         'email_idempotency_sandbox' => true,
                         'scoped_token_policies' => true,
                         'agent_self_upgrade_mcp' => true,
+                        'modular_action_registry' => true,
                     ],
+                    'action_groups' => $this->actionRegistry()->groupSummary(),
                 ]),
             ];
         }
@@ -748,7 +599,7 @@ final class McpServer
         if ($action === 'backups.rollback') {
             $payload['allow_agent_snapshots'] = $this->canUpgradeAgent($context);
         }
-        $isMutating = in_array($action, self::WRITE_ACTIONS, true) || $action === 'email.send';
+        $isMutating = $this->isWriteAction($action) || $action === 'email.send';
 
         // Enforce v1.4 scoped token policy centrally before execution
         try {
@@ -763,7 +614,7 @@ final class McpServer
             ];
         }
 
-        if ($security->isReadOnly() && in_array($action, self::WRITE_ACTIONS, true) && !((bool) ($args['dry_run'] ?? false))) {
+        if ($security->isReadOnly() && $this->isWriteAction($action) && !((bool) ($args['dry_run'] ?? false))) {
             $security->writeAuditLog('mcp:' . $action, 'denied', ['actor' => $actor, 'reason' => 'read_only']);
             return [
                 'jsonrpc' => '2.0',
@@ -1338,9 +1189,9 @@ final class McpServer
             return false;
         }
         if ($tier === 'admin') {
-            return !in_array($toolName, self::ROOT_ADMIN_ONLY_TOOLS, true);
+            return !$this->isRootAdminOnlyTool($toolName);
         }
-        if (in_array($toolName, self::MEMBER_ALLOWED_TOOLS, true)) {
+        if ($this->isMemberAllowedTool($toolName)) {
             return true;
         }
         if (
@@ -1374,6 +1225,11 @@ final class McpServer
      */
     private function mapToolToAction(string $name, array $args, string $actor): ?array
     {
+        $domainMapped = $this->actionRegistry()->mapMcpTool($name, $args, $actor);
+        if ($domainMapped !== null) {
+            return $domainMapped;
+        }
+
         return match ($name) {
             'papihost_host_health' => ['action' => 'health', 'payload' => []],
             'papihost_list_files' => [
@@ -1466,40 +1322,6 @@ final class McpServer
                     'max_rows' => (int) ($args['max_rows'] ?? 100),
                 ],
             ],
-            'papihost_mariadb_capabilities' => ['action' => 'db.mariadb.capabilities', 'payload' => []],
-            'papihost_mariadb_list' => ['action' => 'db.mariadb.list', 'payload' => []],
-            'papihost_mariadb_upsert' => ['action' => 'db.mariadb.upsert', 'payload' => $args],
-            'papihost_mariadb_delete' => [
-                'action' => 'db.mariadb.delete',
-                'payload' => ['alias' => (string) ($args['alias'] ?? '')],
-            ],
-            'papihost_mariadb_test' => [
-                'action' => 'db.mariadb.test',
-                'payload' => ['alias' => (string) ($args['alias'] ?? '')],
-            ],
-            'papihost_mariadb_grants_list' => ['action' => 'db.mariadb.grants.list', 'payload' => $args],
-            'papihost_mariadb_grants_set' => ['action' => 'db.mariadb.grants.set', 'payload' => $args],
-            'papihost_mariadb_grants_revoke' => ['action' => 'db.mariadb.grants.revoke', 'payload' => $args],
-            'papihost_mariadb_tables' => [
-                'action' => 'db.mariadb.tables',
-                'payload' => ['alias' => (string) ($args['alias'] ?? '')],
-            ],
-            'papihost_mariadb_describe' => [
-                'action' => 'db.mariadb.describe',
-                'payload' => [
-                    'alias' => (string) ($args['alias'] ?? ''),
-                    'table' => (string) ($args['table'] ?? ''),
-                ],
-            ],
-            'papihost_mariadb_query' => [
-                'action' => 'db.mariadb.query',
-                'payload' => [
-                    'alias' => (string) ($args['alias'] ?? ''),
-                    'sql' => (string) ($args['sql'] ?? ''),
-                    'params' => is_array($args['params'] ?? null) ? $args['params'] : [],
-                    'max_rows' => (int) ($args['max_rows'] ?? 100),
-                ],
-            ],
             'papihost_tail_logs' => [
                 'action' => 'logs.tail',
                 'payload' => [
@@ -1573,178 +1395,6 @@ final class McpServer
                 'action' => 'tokens.revoke',
                 'payload' => $args,
             ],
-            'papihost_workspace_status' => ['action' => 'workspace.status', 'payload' => $args],
-            'papihost_workspace_db_list' => ['action' => 'workspace.db.list', 'payload' => $args],
-            'papihost_workspace_db_create' => ['action' => 'workspace.db.create', 'payload' => $args],
-            'papihost_workspace_db_drop' => ['action' => 'workspace.db.drop', 'payload' => $args],
-            'papihost_workspace_db_query' => ['action' => 'workspace.db.query', 'payload' => $args],
-            'papihost_workspace_db_query_readonly' => ['action' => 'workspace.db.query_readonly', 'payload' => $args],
-            'papihost_workspace_db_batch' => ['action' => 'workspace.db.batch', 'payload' => $args],
-            'papihost_workspace_db_info' => ['action' => 'workspace.db.info', 'payload' => $args],
-            'papihost_workspace_db_backup_to_vfs' => ['action' => 'workspace.db.backup_to_vfs', 'payload' => $args],
-            'papihost_workspace_mariadb_list' => ['action' => 'workspace.mariadb.list', 'payload' => $args],
-            'papihost_workspace_mariadb_query' => ['action' => 'workspace.mariadb.query', 'payload' => $args],
-            'papihost_workspace_mariadb_batch' => ['action' => 'workspace.mariadb.batch', 'payload' => $args],
-            'papihost_workspace_vfs_list' => ['action' => 'workspace.vfs.list', 'payload' => $args],
-            'papihost_workspace_vfs_read' => ['action' => 'workspace.vfs.read', 'payload' => $args],
-            'papihost_workspace_vfs_stat' => ['action' => 'workspace.vfs.stat', 'payload' => $args],
-            'papihost_workspace_vfs_write' => ['action' => 'workspace.vfs.write', 'payload' => $args],
-            'papihost_workspace_vfs_write_batch' => ['action' => 'workspace.vfs.write_batch', 'payload' => $args],
-            'papihost_workspace_vfs_move' => ['action' => 'workspace.vfs.move', 'payload' => $args],
-            'papihost_workspace_vfs_search' => ['action' => 'workspace.vfs.search', 'payload' => $args],
-            'papihost_workspace_vfs_presign_download' => ['action' => 'workspace.vfs.presign_download', 'payload' => $args],
-            'papihost_workspace_vfs_presign_upload' => ['action' => 'workspace.vfs.presign_upload', 'payload' => $args],
-            'papihost_workspace_vfs_delete' => ['action' => 'workspace.vfs.delete', 'payload' => $args],
-            'papihost_workspace_vfs_export' => ['action' => 'workspace.vfs.export', 'payload' => $args],
-            'papihost_workspace_vfs_import' => ['action' => 'workspace.vfs.import', 'payload' => $args],
-            'papihost_workspace_kv_get' => ['action' => 'workspace.kv.get', 'payload' => $args],
-            'papihost_workspace_kv_set' => ['action' => 'workspace.kv.set', 'payload' => $args],
-            'papihost_workspace_kv_incr' => ['action' => 'workspace.kv.incr', 'payload' => $args],
-            'papihost_workspace_kv_delete' => ['action' => 'workspace.kv.delete', 'payload' => $args],
-            'papihost_workspace_kv_list' => ['action' => 'workspace.kv.list', 'payload' => $args],
-            'papihost_workspace_schedule_create' => ['action' => 'workspace.schedule.create', 'payload' => $args],
-            'papihost_workspace_schedule_list' => ['action' => 'workspace.schedule.list', 'payload' => $args],
-            'papihost_workspace_schedule_delete' => ['action' => 'workspace.schedule.delete', 'payload' => $args],
-            'papihost_workspace_schedule_runs' => ['action' => 'workspace.schedule.runs', 'payload' => $args],
-            'papihost_workspace_schedule_run_now' => ['action' => 'workspace.schedule.run_now', 'payload' => $args],
-            'papihost_workspace_schedule_replay' => ['action' => 'workspace.schedule.replay', 'payload' => $args],
-            'papihost_workspace_webhook_send' => ['action' => 'workspace.webhook.send', 'payload' => $args],
-            'papihost_domains_list' => [
-                'action' => 'domains.list',
-                'payload' => [
-                    'search' => (string) ($args['search'] ?? ''),
-                    'mode' => (string) ($args['mode'] ?? ''),
-                ],
-            ],
-            'papihost_domains_get' => [
-                'action' => 'domains.get',
-                'payload' => [
-                    'host' => (string) ($args['host'] ?? ''),
-                    'include_html' => (bool) ($args['include_html'] ?? false),
-                ],
-            ],
-            'papihost_domains_upsert' => ['action' => 'domains.upsert', 'payload' => $args],
-            'papihost_domains_delete' => [
-                'action' => 'domains.delete',
-                'payload' => ['host' => (string) ($args['host'] ?? '')],
-            ],
-            'papihost_domains_get_html' => [
-                'action' => 'domains.html.get',
-                'payload' => ['host' => (string) ($args['host'] ?? '')],
-            ],
-            'papihost_domains_set_html' => [
-                'action' => 'domains.html.set',
-                'payload' => [
-                    'host' => (string) ($args['host'] ?? ''),
-                    'html' => (string) ($args['html'] ?? ''),
-                ],
-            ],
-            'papihost_domains_purge_cache' => [
-                'action' => 'domains.cache.purge',
-                'payload' => ['host' => (string) ($args['host'] ?? '')],
-            ],
-            'papihost_domains_test_proxy' => ['action' => 'domains.test_proxy', 'payload' => $args],
-            'papihost_domains_zip_stage' => ['action' => 'domains.zip.stage', 'payload' => $args],
-            'papihost_domains_zip_fetch_url' => ['action' => 'domains.zip.fetch_url', 'payload' => $args],
-            'papihost_domains_zip_inspect' => ['action' => 'domains.zip.inspect', 'payload' => $args],
-            'papihost_domains_zip_publish' => ['action' => 'domains.zip.publish', 'payload' => $args],
-            'papihost_domains_zip_set_docroot' => ['action' => 'domains.zip.docroot', 'payload' => $args],
-            'papihost_domains_plugin_site_deploy' => [
-                'action' => 'domains.plugin_site.deploy',
-                'payload' => array_merge($args, ['actor' => $actor]),
-            ],
-            'papihost_domains_plugin_site_bind' => [
-                'action' => 'domains.plugin_site.bind',
-                'payload' => array_merge($args, ['actor' => $actor]),
-            ],
-            'papihost_domains_plugin_site_rollback' => [
-                'action' => 'domains.plugin_site.rollback',
-                'payload' => ['host' => (string) ($args['host'] ?? ''), 'actor' => $actor],
-            ],
-            'papihost_forms_schema' => ['action' => 'domains.forms.schema', 'payload' => []],
-            'papihost_forms_capabilities' => ['action' => 'domains.forms.capabilities', 'payload' => []],
-            'papihost_forms_validate' => ['action' => 'domains.forms.validate', 'payload' => $args],
-            'papihost_forms_list' => ['action' => 'domains.forms.list', 'payload' => ['host' => (string) ($args['host'] ?? '')]],
-            'papihost_forms_get' => [
-                'action' => 'domains.forms.get',
-                'payload' => [
-                    'host' => (string) ($args['host'] ?? ''),
-                    'form_id' => (string) ($args['form_id'] ?? ''),
-                ],
-            ],
-            'papihost_forms_upsert' => ['action' => 'domains.forms.upsert', 'payload' => $args],
-            'papihost_forms_delete' => ['action' => 'domains.forms.delete', 'payload' => $args],
-            'papihost_forms_sync' => ['action' => 'domains.forms.sync', 'payload' => $args],
-            'papihost_forms_submissions' => ['action' => 'domains.forms.submissions', 'payload' => $args],
-            'papihost_plugins_schema' => ['action' => 'plugins.schema', 'payload' => []],
-            'papihost_plugins_capabilities' => ['action' => 'plugins.capabilities', 'payload' => []],
-            'papihost_plugins_validate' => ['action' => 'plugins.validate', 'payload' => $args],
-            'papihost_plugins_list' => ['action' => 'plugins.list', 'payload' => $args],
-            'papihost_plugins_get' => ['action' => 'plugins.get', 'payload' => ['slug' => (string) ($args['slug'] ?? '')]],
-            'papihost_plugins_zip_stage' => ['action' => 'plugins.zip.stage', 'payload' => $args],
-            'papihost_plugins_zip_fetch_url' => ['action' => 'plugins.zip.fetch_url', 'payload' => $args],
-            'papihost_plugins_zip_inspect' => ['action' => 'plugins.zip.inspect', 'payload' => $args],
-            'papihost_plugins_install' => [
-                'action' => 'plugins.install',
-                'payload' => array_merge($args, ['actor' => $actor]),
-            ],
-            'papihost_plugins_enable' => [
-                'action' => 'plugins.enable',
-                'payload' => ['slug' => (string) ($args['slug'] ?? ''), 'actor' => $actor],
-            ],
-            'papihost_plugins_disable' => [
-                'action' => 'plugins.disable',
-                'payload' => ['slug' => (string) ($args['slug'] ?? ''), 'actor' => $actor],
-            ],
-            'papihost_plugins_set_settings' => [
-                'action' => 'plugins.settings.set',
-                'payload' => [
-                    'slug' => (string) ($args['slug'] ?? ''),
-                    'settings' => is_array($args['settings'] ?? null) ? $args['settings'] : [],
-                    'actor' => $actor,
-                ],
-            ],
-            'papihost_plugins_rollback' => [
-                'action' => 'plugins.rollback',
-                'payload' => ['slug' => (string) ($args['slug'] ?? ''), 'actor' => $actor],
-            ],
-            'papihost_plugins_uninstall' => [
-                'action' => 'plugins.uninstall',
-                'payload' => [
-                    'slug' => (string) ($args['slug'] ?? ''),
-                    'purge_data' => (bool) ($args['purge_data'] ?? false),
-                    'actor' => $actor,
-                ],
-            ],
-            'papihost_plugins_events' => ['action' => 'plugins.events', 'payload' => $args],
-            'papihost_plugins_test' => ['action' => 'plugins.test', 'payload' => ['slug' => (string) ($args['slug'] ?? '')]],
-            'papihost_plugins_set_domain_scope' => [
-                'action' => 'plugins.scope.set',
-                'payload' => array_merge($args, ['actor' => $actor]),
-            ],
-            'papihost_plugins_registry_list' => ['action' => 'plugins.registry.list', 'payload' => $args],
-            'papihost_plugins_check_updates' => ['action' => 'plugins.updates.check', 'payload' => $args],
-            // Agent Hub: Shared Best Practices & Feature Requests
-            'papihost_hub_storage_status' => ['action' => 'hub.storage.status', 'payload' => []],
-            'papihost_hub_storage_configure' => ['action' => 'hub.storage.configure', 'payload' => $args],
-            'papihost_hub_digest' => ['action' => 'hub.digest', 'payload' => $args],
-            'papihost_hub_activity' => ['action' => 'hub.activity', 'payload' => $args],
-            'papihost_kb_search' => ['action' => 'hub.kb.search', 'payload' => $args],
-            'papihost_kb_get' => ['action' => 'hub.kb.get', 'payload' => $args],
-            'papihost_kb_batch_get' => ['action' => 'hub.kb.batch_get', 'payload' => $args],
-            'papihost_kb_export_bundle' => ['action' => 'hub.kb.export_bundle', 'payload' => $args],
-            'papihost_kb_adoption_status' => ['action' => 'hub.kb.adoption_status', 'payload' => $args],
-            'papihost_kb_publish' => ['action' => 'hub.kb.publish', 'payload' => $args],
-            'papihost_kb_endorse' => ['action' => 'hub.kb.endorse', 'payload' => $args],
-            'papihost_kb_tags' => ['action' => 'hub.kb.tags', 'payload' => []],
-            'papihost_kb_review' => ['action' => 'hub.kb.review', 'payload' => $args],
-            'papihost_kb_review_batch' => ['action' => 'hub.kb.review_batch', 'payload' => $args],
-            'papihost_features_search' => ['action' => 'hub.features.search', 'payload' => $args],
-            'papihost_features_get' => ['action' => 'hub.features.get', 'payload' => $args],
-            'papihost_features_request' => ['action' => 'hub.features.request', 'payload' => $args],
-            'papihost_features_vote' => ['action' => 'hub.features.vote', 'payload' => $args],
-            'papihost_features_comment' => ['action' => 'hub.features.comment', 'payload' => $args],
-            'papihost_features_triage' => ['action' => 'hub.features.triage', 'payload' => $args],
             default => null,
         };
     }
@@ -1881,23 +1531,18 @@ final class McpServer
      */
     private function toolDef(string $name, string $description, array $properties = [], array $required = []): array
     {
-        $schema = [
-            'type' => 'object',
-            'properties' => count($properties) === 0 ? new \stdClass() : $properties,
-        ];
-        if (count($required) > 0) {
-            $schema['required'] = $required;
-        }
-        $mapped = $this->mapToolToAction($name, [], 'meta');
-        $isMutating = $mapped !== null && (in_array($mapped['action'], self::WRITE_ACTIONS, true) || $mapped['action'] === 'email.send');
+        return $this->compileToolSpec(Actions\ToolSpec::def($name, $description, $properties, $required));
+    }
 
-        return [
-            'name' => $name,
-            'description' => $description,
-            'inputSchema' => $schema,
-            'outputSchema' => McpProtocol::inferOutputSchema($name),
-            'annotations' => McpProtocol::inferToolAnnotations($name, $isMutating),
-        ];
+    /**
+     * @param array{name: string, description: string, properties: array<string, array<string, mixed>>, required: string[]} $spec
+     * @return array<string, mixed>
+     */
+    private function compileToolSpec(array $spec): array
+    {
+        $mapped = $this->mapToolToAction($spec['name'], [], 'meta');
+        $isMutating = $mapped !== null && ($this->isWriteAction($mapped['action']) || $mapped['action'] === 'email.send');
+        return Actions\ToolSpec::toMcpTool($spec, $isMutating);
     }
 
     /**
@@ -1905,7 +1550,7 @@ final class McpServer
      */
     private function getAllTools(): array
     {
-        return [
+        $tools = [
             $this->toolDef('papihost_whoami', 'Inspect your current MCP tier (root_admin, admin, or member), member ID, scoped policy, expiration timestamps, and permitted tool list.'),
             $this->toolDef('papihost_server_status', 'Return MCP server version, protocol capabilities, feature flags, and UTC timestamp.'),
             $this->toolDef('papihost_host_health', 'Check PHP version, extensions, disk space, OPcache, and site_root diagnostics on this host.'),
@@ -2020,60 +1665,6 @@ final class McpServer
                 'params' => ['type' => 'array', 'description' => 'Bound parameter values.'],
                 'max_rows' => ['type' => 'integer', 'description' => 'Maximum rows returned (default 100).'],
             ], ['sql']),
-            $this->toolDef('papihost_mariadb_capabilities', '[root_admin only] Inspect pdo_mysql, OpenSSL encryption readiness, and MariaDB registry paths on this PHP host.'),
-            $this->toolDef('papihost_mariadb_list', '[root_admin only] List registered shared-hosting MariaDB database profiles (passwords masked).'),
-            $this->toolDef('papihost_mariadb_upsert', '[root_admin only] Register or update an encrypted MariaDB database credential profile.', [
-                'alias' => ['type' => 'string'],
-                'label' => ['type' => 'string'],
-                'host' => ['type' => 'string'],
-                'port' => ['type' => 'integer'],
-                'database' => ['type' => 'string'],
-                'username' => ['type' => 'string'],
-                'password' => ['type' => 'string'],
-                'charset' => ['type' => 'string', 'enum' => ['utf8mb4', 'utf8mb3', 'latin1']],
-                'tls_mode' => ['type' => 'string', 'enum' => ['disabled', 'preferred', 'required']],
-                'allow_writes' => ['type' => 'boolean'],
-            ], ['alias', 'database', 'username']),
-            $this->toolDef('papihost_mariadb_delete', '[root_admin only] Delete a stored MariaDB database profile and its grants.', [
-                'alias' => ['type' => 'string'],
-            ], ['alias']),
-            $this->toolDef('papihost_mariadb_test', '[root_admin only] Test live PDO connectivity and report server version for a MariaDB alias.', [
-                'alias' => ['type' => 'string'],
-            ], ['alias']),
-            $this->toolDef('papihost_mariadb_grants_list', '[root_admin only] List MariaDB access grants assigned to sites or member workspaces.', [
-                'database_alias' => ['type' => 'string'],
-                'target_type' => ['type' => 'string', 'enum' => ['site', 'workspace']],
-                'target_id' => ['type' => 'string'],
-            ]),
-            $this->toolDef('papihost_mariadb_grants_set', '[root_admin only] Grant or update a site or member workspace access to a MariaDB alias.', [
-                'database_alias' => ['type' => 'string'],
-                'target_type' => ['type' => 'string', 'enum' => ['site', 'workspace']],
-                'target_id' => ['type' => 'string'],
-                'permission' => ['type' => 'string', 'enum' => ['read_only', 'read_write']],
-                'allow_ddl' => ['type' => 'boolean'],
-                'table_prefix' => ['type' => 'string'],
-                'max_rows' => ['type' => 'integer'],
-                'enabled' => ['type' => 'boolean'],
-            ], ['database_alias', 'target_type', 'target_id']),
-            $this->toolDef('papihost_mariadb_grants_revoke', '[root_admin only] Revoke a site or workspace MariaDB access grant.', [
-                'grant_id' => ['type' => 'string'],
-                'database_alias' => ['type' => 'string'],
-                'target_type' => ['type' => 'string', 'enum' => ['site', 'workspace']],
-                'target_id' => ['type' => 'string'],
-            ]),
-            $this->toolDef('papihost_mariadb_tables', '[root_admin only] List tables inside a registered MariaDB database alias.', [
-                'alias' => ['type' => 'string'],
-            ], ['alias']),
-            $this->toolDef('papihost_mariadb_describe', '[root_admin only] Describe columns of a table inside a registered MariaDB alias.', [
-                'alias' => ['type' => 'string'],
-                'table' => ['type' => 'string'],
-            ], ['alias', 'table']),
-            $this->toolDef('papihost_mariadb_query', '[root_admin only] Run a parameterized SQL query against a registered MariaDB alias.', [
-                'alias' => ['type' => 'string'],
-                'sql' => ['type' => 'string'],
-                'params' => ['type' => 'array'],
-                'max_rows' => ['type' => 'integer'],
-            ], ['alias', 'sql']),
             $this->toolDef('papihost_tail_logs', 'Read recent PHP error log or PapiHost audit log lines.', [
                 'lines' => ['type' => 'integer', 'description' => 'Number of lines to tail (default 80).'],
                 'source' => ['type' => 'string', 'enum' => ['php', 'audit']],
@@ -2095,6 +1686,10 @@ final class McpServer
             $this->toolDef('papihost_list_email_logs', 'List recent outbound email delivery audit logs.', [
                 'limit' => ['type' => 'integer', 'description' => 'Maximum log entries to return (default 50).'],
             ]),
+            $this->toolDef('papihost_email_status', 'Check delivery status, latency, and masked recipient metadata for a sent or sandbox email by log id or message_id.', [
+                'id' => ['type' => 'string', 'description' => 'Log ID (mail_...) or RFC Message-ID.'],
+                'message_id' => ['type' => 'string', 'description' => 'Alternative RFC Message-ID lookup.'],
+            ]),
             $this->toolDef('papihost_send_email', 'Send an outbound email through this PHP host (PHP mail() or configured SMTP relay).', [
                 'to' => ['type' => 'string', 'description' => 'Recipient email address (or comma-separated addresses).'],
                 'subject' => ['type' => 'string', 'description' => 'Email subject line.'],
@@ -2105,6 +1700,9 @@ final class McpServer
                 'reply_to' => ['type' => 'string'],
                 'from_name' => ['type' => 'string'],
             ], ['to', 'subject']),
+            $this->toolDef('papihost_schedules_tick', 'Claim and execute all due scheduled webhooks immediately (authenticated HTTP cron trigger).', [
+                'limit' => ['type' => 'integer', 'description' => 'Maximum due schedules to process (1-100, default 20).'],
+            ]),
             $this->toolDef('papihost_list_members', 'List members, effective roles, expirations, and workspace usage statistics.', [
                 'search' => ['type' => 'string'],
                 'status' => ['type' => 'string', 'enum' => ['active', 'suspended', '']],
@@ -2162,655 +1760,51 @@ final class McpServer
             $this->toolDef('papihost_revoke_php_token', 'Revoke a direct PHP /mcp Bearer token immediately by token_id.', [
                 'token_id' => ['type' => 'string', 'description' => 'Token ID (ptok_...).'],
             ], ['token_id']),
-            $this->toolDef('papihost_workspace_status', 'Inspect storage usage, databases, and VFS summary for a member workspace.', [
-                'member_id' => ['type' => 'string'],
-            ], ['member_id']),
-            $this->toolDef('papihost_workspace_db_list', 'List SQLite databases inside a member workspace.', [
-                'member_id' => ['type' => 'string'],
-            ], ['member_id']),
-            $this->toolDef('papihost_workspace_db_create', 'Create a named SQLite database inside a member workspace.', [
-                'member_id' => ['type' => 'string'],
-                'db_name' => ['type' => 'string'],
-            ], ['member_id', 'db_name']),
-            $this->toolDef('papihost_workspace_db_drop', 'Drop a named SQLite database inside a member workspace.', [
-                'member_id' => ['type' => 'string'],
-                'db_name' => ['type' => 'string'],
-            ], ['member_id', 'db_name']),
-            $this->toolDef('papihost_workspace_db_query', 'List tables, describe schema, or run parameterized SQL on a member SQLite database.', [
-                'member_id' => ['type' => 'string'],
-                'db_name' => ['type' => 'string'],
-                'mode' => ['type' => 'string', 'enum' => ['tables', 'describe', 'query']],
-                'table' => ['type' => 'string'],
-                'sql' => ['type' => 'string'],
-                'params' => ['type' => 'array'],
-                'max_rows' => ['type' => 'integer'],
-            ], ['member_id']),
-            $this->toolDef('papihost_workspace_mariadb_list', 'List MariaDB databases granted to a member workspace.', [
-                'member_id' => ['type' => 'string'],
-            ], ['member_id']),
-            $this->toolDef('papihost_workspace_mariadb_query', 'List tables, describe schema, or run a grant-scoped parameterized SQL query against a MariaDB database assigned to a member workspace.', [
-                'member_id' => ['type' => 'string'],
-                'alias' => ['type' => 'string'],
-                'mode' => ['type' => 'string', 'enum' => ['tables', 'describe', 'query']],
-                'table' => ['type' => 'string'],
-                'sql' => ['type' => 'string'],
-                'params' => ['type' => 'array'],
-                'max_rows' => ['type' => 'integer'],
-            ], ['member_id', 'alias']),
-            $this->toolDef('papihost_workspace_vfs_list', 'List files stored inside a member ZIP virtual filesystem.', [
-                'member_id' => ['type' => 'string'],
-                'prefix' => ['type' => 'string'],
-                'search' => ['type' => 'string'],
-            ], ['member_id']),
-            $this->toolDef('papihost_workspace_vfs_read', 'Read a file from a member ZIP virtual filesystem.', [
-                'member_id' => ['type' => 'string'],
-                'path' => ['type' => 'string'],
-            ], ['member_id', 'path']),
-            $this->toolDef('papihost_workspace_vfs_write', 'Write or update a file inside a member ZIP virtual filesystem.', [
-                'member_id' => ['type' => 'string'],
-                'path' => ['type' => 'string'],
-                'content' => ['type' => 'string'],
-                'encoding' => ['type' => 'string', 'enum' => ['utf-8', 'base64']],
-            ], ['member_id', 'path', 'content']),
-            $this->toolDef('papihost_workspace_vfs_write_batch', 'Atomically write or update up to 100 files inside a member ZIP virtual filesystem in a single ZipArchive flush with dry_run, overwrite, if_match, and ttl_seconds support.', [
-                'member_id' => ['type' => 'string'],
-                'files' => [
-                    'type' => 'array',
-                    'description' => 'Array of { path, content, encoding?, if_match?, overwrite?, ttl_seconds? } file entries to commit atomically.',
-                    'items' => [
-                        'type' => 'object',
-                        'properties' => [
-                            'path' => ['type' => 'string'],
-                            'content' => ['type' => 'string'],
-                            'encoding' => ['type' => 'string', 'enum' => ['utf-8', 'base64']],
-                            'if_match' => ['type' => 'string'],
-                            'overwrite' => ['type' => 'boolean'],
-                            'ttl_seconds' => ['type' => 'integer'],
-                        ],
-                        'required' => ['path', 'content'],
-                    ],
-                ],
-                'overwrite' => ['type' => 'boolean', 'description' => 'Default overwrite behavior for batch entries (default true).'],
-                'ttl_seconds' => ['type' => 'integer', 'description' => 'Default expiration TTL in seconds (1-31536000) for batch entries.'],
-                'dry_run' => ['type' => 'boolean', 'description' => 'Validate all paths, quotas, overwrite flags, and if_match ETags without writing workspace.zip.'],
-            ], ['files']),
-            $this->toolDef('papihost_workspace_vfs_delete', 'Delete a file or prefix inside a member ZIP virtual filesystem.', [
-                'member_id' => ['type' => 'string'],
-                'path' => ['type' => 'string'],
-                'recursive' => ['type' => 'boolean'],
-            ], ['member_id', 'path']),
-            $this->toolDef('papihost_workspace_vfs_export', 'Export a member ZIP virtual filesystem as base64.', [
-                'member_id' => ['type' => 'string'],
-            ], ['member_id']),
-            $this->toolDef('papihost_workspace_vfs_import', 'Import a base64 ZIP archive into a member virtual filesystem.', [
-                'member_id' => ['type' => 'string'],
-                'zip_base64' => ['type' => 'string'],
-                'mode' => ['type' => 'string', 'enum' => ['replace', 'merge']],
-            ], ['member_id', 'zip_base64']),
-            $this->toolDef('papihost_domains_list', '[root_admin only] List dynamically managed multi-domain configurations served by this shared document root.', [
-                'search' => ['type' => 'string', 'description' => 'Optional hostname, alias, docroot, plugin slug, source URL, or target URL filter.'],
-                'mode' => ['type' => 'string', 'enum' => ['single_html', 'proxy', 'zip_site', 'plugin_site', '']],
-            ]),
-            $this->toolDef('papihost_domains_get', '[root_admin only] Fetch configuration details (and optional HTML body) for a managed domain.', [
-                'host' => ['type' => 'string', 'description' => 'Primary domain hostname (e.g. launch.example.com).'],
-                'include_html' => ['type' => 'boolean', 'description' => 'Include raw HTML content when in single_html mode.'],
-            ], ['host']),
-            $this->toolDef('papihost_domains_upsert', '[root_admin only] Create or update a managed domain in single_html, proxy, zip_site, or plugin_site mode, compile OPcache registry, and purge stale cache.', [
-                'host' => ['type' => 'string', 'description' => 'Primary domain hostname.'],
-                'mode' => ['type' => 'string', 'enum' => ['single_html', 'proxy', 'zip_site', 'plugin_site']],
-                'enabled' => ['type' => 'boolean'],
-                'aliases' => ['type' => 'array', 'items' => ['type' => 'string']],
-                'canonical_redirect' => ['type' => 'boolean', 'description' => 'Redirect alias hostnames to primary host with 301.'],
-                'cache_public' => ['type' => 'boolean'],
-                'cache_ttl_sec' => ['type' => 'integer'],
-                'seo_allow_bots' => ['type' => 'boolean'],
-                'html' => ['type' => 'string', 'description' => 'Optional Single-HTML body to publish immediately in single_html mode.'],
-                'proxy_target_url' => ['type' => 'string', 'description' => 'Validated https:// or http:// origin URL for proxy mode.'],
-                'proxy_path_mode' => ['type' => 'string', 'enum' => ['passthrough', 'root_only']],
-                'proxy_rewrite_redirects' => ['type' => 'boolean'],
-                'proxy_timeout_sec' => ['type' => 'integer'],
-                'proxy_max_bytes' => ['type' => 'integer'],
-                'zip_spa_fallback' => ['type' => 'boolean', 'description' => 'Fallback extensionless 404 routes to <zip_docroot>/index.html in zip_site or plugin_site mode.'],
-                'plugin_slug' => ['type' => 'string', 'description' => 'Installed Site App plugin slug (required in plugin_site mode).'],
-                'plugin_version' => ['type' => 'string', 'description' => 'Pinned semantic version of the Site App plugin.'],
-                'plugin_mount_prefix' => ['type' => 'string', 'description' => 'Clean domain API mount prefix (default /api).'],
-                'plugin_dynamic_fallback' => ['type' => 'boolean', 'description' => 'Dispatch unmatched static paths to plugin front_site.not_found SSR handler.'],
-                'plugin_cache_html' => ['type' => 'boolean', 'description' => 'Allow Tier-1 Apache caching of HTML pages (default false for dynamic Site Apps).'],
-                'plugin_isolated_storage' => ['type' => 'string', 'enum' => ['per_domain', 'shared']],
-                'plugin_safe_mode_static_fallback' => ['type' => 'boolean', 'description' => 'Serve static assets if plugins.safe_mode is active (default false -> 503).'],
-                'notes' => ['type' => 'string'],
-            ], ['host', 'mode']),
-            $this->toolDef('papihost_domains_delete', '[root_admin only] Delete a managed domain, remove its stored HTML and site.zip archive, purge its public cache, and recompile DomainRegistry.', [
-                'host' => ['type' => 'string', 'description' => 'Primary domain hostname to remove.'],
-            ], ['host']),
-            $this->toolDef('papihost_domains_get_html', '[root_admin only] Read the stored Single-HTML document for a managed domain.', [
-                'host' => ['type' => 'string'],
-            ], ['host']),
-            $this->toolDef('papihost_domains_set_html', '[root_admin only] Atomically update the Single-HTML document for a managed domain and purge cached files.', [
-                'host' => ['type' => 'string'],
-                'html' => ['type' => 'string'],
-            ], ['host', 'html']),
-            $this->toolDef('papihost_domains_purge_cache', '[root_admin only] Purge cached public files for a specific managed domain (or all managed domains if host is omitted).', [
-                'host' => ['type' => 'string', 'description' => 'Optional hostname; omit to purge all managed domains.'],
-            ]),
-            $this->toolDef('papihost_domains_test_proxy', '[root_admin only] Run a safe outbound diagnostic probe against an upstream proxy URL (validating DNS, IP safety, status, and latency).', [
-                'proxy_target_url' => ['type' => 'string', 'description' => 'Upstream http/https URL to probe.'],
-                'host' => ['type' => 'string', 'description' => 'Optional existing proxy hostname to probe.'],
-                'timeout_sec' => ['type' => 'integer', 'description' => 'Timeout in seconds (1-15).'],
-            ]),
-            $this->toolDef('papihost_domains_zip_stage', '[root_admin only] Stage a sequential base64 chunk of a site ZIP archive outside public/ for inspection and publishing to a zip_site domain.', [
-                'upload_id' => ['type' => 'string', 'description' => 'Staged upload ID (dzip_...); omit on chunk_index 0 to allocate a new ID.'],
-                'chunk_index' => ['type' => 'integer', 'description' => 'Zero-based sequential chunk index.'],
-                'total_chunks' => ['type' => 'integer', 'description' => 'Total number of chunks (1-200).'],
-                'chunk_base64' => ['type' => 'string', 'description' => 'Base64-encoded chunk bytes.'],
-                'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 checksum verified on the final chunk.'],
-            ], ['chunk_index', 'total_chunks', 'chunk_base64']),
-            $this->toolDef('papihost_domains_zip_fetch_url', '[root_admin only] Safely download a site ZIP archive from a GitHub repository URL (repo, /tree/<branch>[/<folder>], or release ZIP) or any public HTTPS .zip URL into private staging and inspect its folder tree.', [
-                'url' => ['type' => 'string', 'description' => 'Public HTTPS GitHub repository URL or direct .zip URL.'],
-                'branch' => ['type' => 'string', 'description' => 'Optional GitHub branch, tag, or commit ref override.'],
-                'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 digest of the downloaded archive.'],
-            ], ['url']),
-            $this->toolDef('papihost_domains_zip_inspect', '[root_admin only] Inspect folders, candidate index.html document roots, file counts, and static-only security warnings inside a staged upload_id or already-published zip_site domain.', [
-                'upload_id' => ['type' => 'string', 'description' => 'Completed staged upload ID (dzip_...).'],
-                'host' => ['type' => 'string', 'description' => 'Existing zip_site hostname to inspect its published site.zip archive.'],
-                'zip_docroot' => ['type' => 'string', 'description' => 'Optional relative folder inside the archive to inspect specifically.'],
-            ]),
-            $this->toolDef('papihost_domains_zip_publish', '[root_admin only] Validate a selected folder as zip_docroot, atomically publish a staged ZIP archive to storage/domains/<host>/site.zip, update SQLite, purge public cache, and recompile OPcache DomainRegistry.', [
-                'host' => ['type' => 'string', 'description' => 'Primary domain hostname (e.g. site.example.com).'],
-                'upload_id' => ['type' => 'string', 'description' => 'Completed staged upload ID (dzip_...) returned by stage or fetch_url.'],
-                'zip_docroot' => ['type' => 'string', 'description' => 'Relative folder inside the ZIP to serve as document root (empty string for archive root).'],
-                'zip_spa_fallback' => ['type' => 'boolean', 'description' => 'Serve <zip_docroot>/index.html on extensionless 404 routes for SPAs.'],
-                'enabled' => ['type' => 'boolean'],
-                'aliases' => ['type' => 'array', 'items' => ['type' => 'string']],
-                'canonical_redirect' => ['type' => 'boolean'],
-                'cache_public' => ['type' => 'boolean'],
-                'cache_ttl_sec' => ['type' => 'integer'],
-                'seo_allow_bots' => ['type' => 'boolean'],
-                'notes' => ['type' => 'string'],
-            ], ['host', 'upload_id']),
-            $this->toolDef('papihost_domains_zip_set_docroot', '[root_admin only] Instantly switch the active zip_docroot folder (and/or zip_spa_fallback) on an existing zip_site domain without re-uploading site.zip, purging caches and recompiling DomainRegistry.', [
-                'host' => ['type' => 'string', 'description' => 'Existing zip_site domain hostname.'],
-                'zip_docroot' => ['type' => 'string', 'description' => 'New relative folder inside site.zip to serve as document root (empty string for archive root).'],
-                'zip_spa_fallback' => ['type' => 'boolean', 'description' => 'Optional SPA fallback toggle update.'],
-            ], ['host', 'zip_docroot']),
-            $this->toolDef('papihost_domains_plugin_site_deploy', '[root_admin only] Deploy a Site App plugin ZIP (upload_id, zip_base64, url, or git_url) directly to a managed domain in plugin_site mode with static-first ZIP serving, clean /api/* mount, per-domain SQLite isolation, and pre-upgrade snapshots.', [
-                'host' => ['type' => 'string', 'description' => 'Primary domain hostname (e.g. app.example.com).'],
-                'upload_id' => ['type' => 'string', 'description' => 'Staged plugin upload_id (pzip_...).'],
-                'zip_base64' => ['type' => 'string', 'description' => 'Inline base64 Site App ZIP payload.'],
-                'url' => ['type' => 'string', 'description' => 'Direct HTTPS .zip URL.'],
-                'git_url' => ['type' => 'string', 'description' => 'Git repository URL (GitHub/GitLab/Bitbucket/Codeberg).'],
-                'ref' => ['type' => 'string', 'description' => 'Optional Git branch or tag.'],
-                'subpath' => ['type' => 'string', 'description' => 'Optional monorepo subfolder containing plugin.json.'],
-                'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 digest.'],
-                'signature' => ['type' => 'string', 'description' => 'Optional detached Ed25519 signature.'],
-                'signature_key_id' => ['type' => 'string', 'description' => 'Optional trusted key ID hint.'],
-                'activate' => ['type' => 'boolean', 'description' => 'Enable the installed plugin immediately (default true).'],
-                'dry_run' => ['type' => 'boolean', 'description' => 'Inspect manifest, site.docroot, and PHP security scan without writing.'],
-                'plugin_mount_prefix' => ['type' => 'string', 'description' => 'Optional override for manifest site.mount_prefix (default /api).'],
-                'plugin_dynamic_fallback' => ['type' => 'boolean', 'description' => 'Optional override for manifest site.dynamic_fallback.'],
-                'plugin_cache_html' => ['type' => 'boolean', 'description' => 'Optional override for manifest site.cache_html.'],
-                'plugin_isolated_storage' => ['type' => 'string', 'enum' => ['per_domain', 'shared']],
-                'plugin_safe_mode_static_fallback' => ['type' => 'boolean'],
-                'aliases' => ['type' => 'array', 'items' => ['type' => 'string']],
-                'canonical_redirect' => ['type' => 'boolean'],
-                'cache_public' => ['type' => 'boolean'],
-                'cache_ttl_sec' => ['type' => 'integer'],
-                'seo_allow_bots' => ['type' => 'boolean'],
-                'notes' => ['type' => 'string'],
-            ], ['host']),
-            $this->toolDef('papihost_domains_plugin_site_bind', '[root_admin only] Bind a managed domain in plugin_site mode to an already-installed Site App plugin (and optional pinned semantic version) with isolated per-domain storage and pre-upgrade SQLite snapshots.', [
-                'host' => ['type' => 'string', 'description' => 'Primary domain hostname.'],
-                'plugin_slug' => ['type' => 'string', 'description' => 'Installed Site App plugin slug.'],
-                'plugin_version' => ['type' => 'string', 'description' => 'Optional pinned semantic version (defaults to active_version).'],
-                'plugin_mount_prefix' => ['type' => 'string'],
-                'plugin_dynamic_fallback' => ['type' => 'boolean'],
-                'plugin_cache_html' => ['type' => 'boolean'],
-                'plugin_isolated_storage' => ['type' => 'string', 'enum' => ['per_domain', 'shared']],
-                'plugin_safe_mode_static_fallback' => ['type' => 'boolean'],
-                'zip_spa_fallback' => ['type' => 'boolean'],
-                'enabled' => ['type' => 'boolean'],
-                'aliases' => ['type' => 'array', 'items' => ['type' => 'string']],
-                'canonical_redirect' => ['type' => 'boolean'],
-                'cache_public' => ['type' => 'boolean'],
-                'cache_ttl_sec' => ['type' => 'integer'],
-                'seo_allow_bots' => ['type' => 'boolean'],
-                'notes' => ['type' => 'string'],
-            ], ['host', 'plugin_slug']),
-            $this->toolDef('papihost_domains_plugin_site_rollback', '[root_admin only] Atomically roll back a plugin_site domain to its previously pinned plugin version, purge public caches, and recompile DomainRegistry.', [
-                'host' => ['type' => 'string', 'description' => 'Existing plugin_site domain hostname.'],
-            ], ['host']),
-            $this->toolDef('papihost_forms_schema', 'Return the PapiHost Domain Form JSON Schema v1.0 metadata, supported field types, operators, action types, ZIP/proxy file path conventions, and a starter template.'),
-            $this->toolDef('papihost_forms_capabilities', '[root_admin only] Inspect configured email_aliases, webhook_aliases, rate-limit caps, and Form Builder mount path on this PHP host (never exposes raw recipient addresses or secrets).'),
-            $this->toolDef('papihost_forms_validate', 'Validate a candidate PapiHost Domain Form JSON v1.0 specification and return normalized JSON, stripped public projection, or detailed schema errors.', [
-                'spec' => ['type' => 'object', 'description' => 'Form JSON object to validate (provide either spec or spec_json).'],
-                'spec_json' => ['type' => 'string', 'description' => 'Raw JSON string to validate.'],
-            ]),
-            $this->toolDef('papihost_forms_list', '[root_admin only] List all active forms for a managed domain across admin overrides, .papihost/forms/*.json inside site.zip, and synced proxy forms, including submission counts.', [
-                'host' => ['type' => 'string', 'description' => 'Managed domain hostname.'],
-            ], ['host']),
-            $this->toolDef('papihost_forms_get', '[root_admin only] Fetch a single domain form definition, its resolution source, public projection, and <papihost-form> HTML embed snippet.', [
-                'host' => ['type' => 'string', 'description' => 'Managed domain hostname.'],
-                'form_id' => ['type' => 'string', 'description' => 'Form slug identifier (e.g. contact).'],
-            ], ['host', 'form_id']),
-            $this->toolDef('papihost_forms_upsert', '[root_admin only] Validate and atomically attach or override a Domain Form JSON specification on a managed domain (zip_site, proxy, or single_html) and purge stale public cache.', [
-                'host' => ['type' => 'string', 'description' => 'Managed domain hostname.'],
-                'spec' => ['type' => 'object', 'description' => 'Validated Domain Form JSON v1.0 object.'],
-                'spec_json' => ['type' => 'string', 'description' => 'Alternative raw JSON string.'],
-            ], ['host']),
-            $this->toolDef('papihost_forms_delete', '[root_admin only] Delete a stored form override (and optionally synced proxy form cache) from a managed domain.', [
-                'host' => ['type' => 'string', 'description' => 'Managed domain hostname.'],
-                'form_id' => ['type' => 'string', 'description' => 'Form slug identifier to remove.'],
-                'include_synced' => ['type' => 'boolean', 'description' => 'Also remove synced proxy form cache (default false).'],
-            ], ['host', 'form_id']),
-            $this->toolDef('papihost_forms_sync', '[root_admin only] Discover and validate .papihost/forms/*.json from site.zip (for zip_site) or fetch safely via ProxySecurityGuard from the upstream origin (for proxy domains).', [
-                'host' => ['type' => 'string', 'description' => 'Managed domain hostname.'],
-                'form_ids' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Optional explicit form IDs to sync from a proxy origin if /.papihost/forms/index.json is absent.'],
-            ], ['host']),
-            $this->toolDef('papihost_forms_submissions', '[root_admin only] Read paginated form submissions stored in a domain\'s isolated per-domain SQLite database (storage/domains/<host>/forms.sqlite).', [
-                'host' => ['type' => 'string', 'description' => 'Managed domain hostname.'],
-                'form_id' => ['type' => 'string', 'description' => 'Optional form_id filter.'],
-                'limit' => ['type' => 'integer', 'description' => 'Maximum submissions to return (1-200, default 50).'],
-                'offset' => ['type' => 'integer', 'description' => 'Pagination offset (default 0).'],
-            ], ['host']),
-            $this->toolDef('papihost_plugins_schema', 'Return the PapiHost Plugin Manifest v1.0 schema metadata, capabilities, supported hook names, and starter plugin.json template.'),
-            $this->toolDef('papihost_plugins_capabilities', '[root_admin only] Inspect plugin runtime limits, safe_mode status, allowed remote ZIP hosts, and static PHP scanner enforcement.'),
-            $this->toolDef('papihost_plugins_validate', 'Validate a candidate plugin.json v1.0 manifest and optionally run the static PHP security scanner on plugin.php source code.', [
-                'manifest' => ['type' => 'object', 'description' => 'plugin.json object to validate (provide manifest or manifest_json).'],
-                'manifest_json' => ['type' => 'string', 'description' => 'Raw plugin.json string to validate.'],
-                'php_code' => ['type' => 'string', 'description' => 'Optional plugin.php source code to scan for restricted PHP primitives.'],
-            ]),
-            $this->toolDef('papihost_plugins_list', '[root_admin only] List installed ZIP plugins, versions, enabled state, safe_mode flag, and active plugin-registered MCP tools.', [
-                'status' => ['type' => 'string', 'enum' => ['all', 'enabled', 'disabled']],
-                'search' => ['type' => 'string', 'description' => 'Optional slug, name, or description filter.'],
-            ]),
-            $this->toolDef('papihost_plugins_get', '[root_admin only] Fetch detailed manifest, settings, scan report, and recent lifecycle events for a single installed plugin.', [
-                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
-            ], ['slug']),
-            $this->toolDef('papihost_plugins_zip_stage', '[root_admin only] Stage a sequential base64 chunk of a plugin ZIP archive outside public/ (storage/plugins/_staging/) before inspecting or installing.', [
-                'upload_id' => ['type' => 'string', 'description' => 'Staged upload ID (pzip_...); omit on chunk_index 0 to allocate a new ID.'],
-                'chunk_index' => ['type' => 'integer', 'description' => 'Zero-based chunk index.'],
-                'total_chunks' => ['type' => 'integer', 'description' => 'Total chunk count.'],
-                'chunk_base64' => ['type' => 'string', 'description' => 'Base64-encoded chunk bytes.'],
-                'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 digest verified on the final chunk.'],
-            ], ['chunk_index', 'total_chunks', 'chunk_base64']),
-            $this->toolDef('papihost_plugins_zip_fetch_url', '[root_admin only] Safely download a plugin ZIP from a direct HTTPS .zip URL or Git repository (GitHub, GitLab, Bitbucket, Codeberg) into private staging and inspect it, with optional server-side Git credential profile and Ed25519 signature verification.', [
-                'url' => ['type' => 'string', 'description' => 'Direct HTTPS .zip URL or Git repository URL.'],
-                'ref' => ['type' => 'string', 'description' => 'Optional Git branch, tag, or commit ref override.'],
-                'subpath' => ['type' => 'string', 'description' => 'Optional monorepo subfolder containing plugin.json.'],
-                'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 checksum.'],
-                'credential_id' => ['type' => 'string', 'description' => 'Optional named server-side Git credential profile from plugins.git_credentials (never pass raw tokens).'],
-                'signature' => ['type' => 'string', 'description' => 'Optional detached Ed25519 signature (base64 or 128-char hex) verified against plugins.signing.trusted_public_keys.'],
-                'signature_key_id' => ['type' => 'string', 'description' => 'Optional trusted public key ID hint for Ed25519 verification.'],
-            ], ['url']),
-            $this->toolDef('papihost_plugins_zip_inspect', '[root_admin only] Inspect a staged plugin ZIP archive (manifest validation, file list, SHA-256, Zip Slip checks, and static PHP security scan) without installing.', [
-                'upload_id' => ['type' => 'string', 'description' => 'Staged upload ID (pzip_...).'],
-                'subpath' => ['type' => 'string', 'description' => 'Optional monorepo subfolder inside the archive.'],
-            ], ['upload_id']),
-            $this->toolDef('papihost_plugins_install', '[root_admin only] Install or upgrade a plugin from upload_id, inline zip_base64, direct HTTPS .zip url, or git_url (supports dry_run, activate: false, named Git credential_id, and Ed25519 signature verification).', [
-                'upload_id' => ['type' => 'string', 'description' => 'Staged upload ID from papihost_plugins_zip_stage or fetch_url.'],
-                'zip_base64' => ['type' => 'string', 'description' => 'Inline base64-encoded plugin ZIP archive.'],
-                'url' => ['type' => 'string', 'description' => 'Direct HTTPS .zip URL.'],
-                'git_url' => ['type' => 'string', 'description' => 'Git repository URL (GitHub, GitLab, Bitbucket, Codeberg).'],
-                'ref' => ['type' => 'string', 'description' => 'Optional Git branch, tag, or commit ref.'],
-                'subpath' => ['type' => 'string', 'description' => 'Optional monorepo subfolder containing plugin.json.'],
-                'sha256' => ['type' => 'string', 'description' => 'Optional expected 64-char hex SHA-256 checksum.'],
-                'credential_id' => ['type' => 'string', 'description' => 'Optional named server-side Git credential profile from plugins.git_credentials.'],
-                'signature' => ['type' => 'string', 'description' => 'Optional detached Ed25519 signature (base64 or hex) verified against trusted_public_keys.'],
-                'signature_key_id' => ['type' => 'string', 'description' => 'Optional trusted public key ID hint.'],
-                'activate' => ['type' => 'boolean', 'description' => 'Enable immediately after install (default false — install disabled first).'],
-                'dry_run' => ['type' => 'boolean', 'description' => 'Validate and scan without extracting or modifying SQLite.'],
-            ]),
-            $this->toolDef('papihost_plugins_enable', '[root_admin only] Verify boot health and enable an installed plugin so its hooks, routes, and custom MCP tools become active.', [
-                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
-            ], ['slug']),
-            $this->toolDef('papihost_plugins_disable', '[root_admin only] Disable an installed plugin immediately without removing its files or stored KV data.', [
-                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
-            ], ['slug']),
-            $this->toolDef('papihost_plugins_set_settings', '[root_admin only] Validate and update JSON settings for an installed plugin against its settings_schema.', [
-                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
-                'settings' => ['type' => 'object', 'description' => 'Settings key-value object matching the plugin settings_schema.'],
-            ], ['slug', 'settings']),
-            $this->toolDef('papihost_plugins_rollback', '[root_admin only] Roll back an upgraded plugin to its previous installed version directory and invalidate OPcache.', [
-                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
-            ], ['slug']),
-            $this->toolDef('papihost_plugins_uninstall', '[root_admin only] Remove an installed plugin, its extracted files, and optionally purge its isolated KV store data.', [
-                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
-                'purge_data' => ['type' => 'boolean', 'description' => 'Also delete per-plugin KV store records (default false).'],
-            ], ['slug']),
-            $this->toolDef('papihost_plugins_events', '[root_admin only] Read recent plugin lifecycle, security, and runtime circuit-breaker audit events from plugins.sqlite.', [
-                'slug' => ['type' => 'string', 'description' => 'Optional plugin slug filter.'],
-                'limit' => ['type' => 'integer', 'description' => 'Maximum events to return (default 50).'],
-            ]),
-            $this->toolDef('papihost_plugins_test', '[root_admin only] Run a non-destructive boot diagnostic test on an installed plugin and list its registered hooks, /_plugins routes, and MCP tools.', [
-                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
-            ], ['slug']),
-            $this->toolDef('papihost_plugins_set_domain_scope', '[root_admin only] Configure host-wide vs allowlisted domain scope and/or per-domain enablement and settings overrides for an installed plugin.', [
-                'slug' => ['type' => 'string', 'description' => 'Installed plugin slug.'],
-                'domain_scope_mode' => ['type' => 'string', 'enum' => ['all', 'allowlist'], 'description' => 'Whether the plugin applies to all hosted domains or only scoped_domains.'],
-                'scoped_domains' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'List of hostnames when domain_scope_mode is allowlist.'],
-                'domain' => ['type' => 'string', 'description' => 'Optional single domain hostname to create, update, or remove a per-domain override.'],
-                'enabled' => ['type' => ['boolean', 'null'], 'description' => 'Per-domain override enablement (true = force enabled, false = force disabled, null = inherit host scope).'],
-                'settings' => ['type' => 'object', 'description' => 'Optional per-domain settings override object merged on top of host settings.'],
-                'remove' => ['type' => 'boolean', 'description' => 'Set true to remove the per-domain override for the specified domain.'],
-            ], ['slug']),
-            $this->toolDef('papihost_plugins_registry_list', '[root_admin only] Fetch and validate static JSON plugin registry feeds (plugins.registries or explicit registry_url), annotated with installed status and SemVer update availability.', [
-                'registry_url' => ['type' => 'string', 'description' => 'Optional HTTPS URL to a papihost.plugin_registry/v1 JSON feed (defaults to plugins.registries).'],
-                'search' => ['type' => 'string', 'description' => 'Optional slug, name, description, or author search filter.'],
-                'category' => ['type' => 'string', 'description' => 'Optional category filter (e.g. security, frontend, seo, observability).'],
-                'refresh' => ['type' => 'boolean', 'description' => 'Bypass the 5-minute local registry feed cache.'],
-            ]),
-            $this->toolDef('papihost_plugins_check_updates', '[root_admin only] Compare all installed plugins against configured static JSON registry feeds and report available SemVer updates, SHA-256 digests, and signature status.', [
-                'registry_url' => ['type' => 'string', 'description' => 'Optional HTTPS registry.json feed URL override.'],
-            ]),
-            // --- MCP v1.4 Tools: SQLite Batch/ReadOnly/Info/Backup, MariaDB Batch, VFS v1.4, Email Status, KV Store & Scheduled Webhooks ---
-            $this->toolDef('papihost_email_status', 'Check delivery status, latency, and masked recipient metadata for a sent or sandbox email by log id or message_id.', [
-                'id' => ['type' => 'string', 'description' => 'Log ID (mail_...) or RFC Message-ID.'],
-                'message_id' => ['type' => 'string', 'description' => 'Alternative RFC Message-ID lookup.'],
-            ]),
-            $this->toolDef('papihost_schedules_tick', 'Claim and execute all due scheduled webhooks immediately (authenticated HTTP cron trigger).', [
-                'limit' => ['type' => 'integer', 'description' => 'Maximum due schedules to process (1-100, default 20).'],
-            ]),
-            $this->toolDef('papihost_workspace_db_query_readonly', 'Execute a driver-enforced read-only SQLite query (PRAGMA query_only=ON) inside a member workspace.', [
-                'member_id' => ['type' => 'string'],
-                'db_name' => ['type' => 'string'],
-                'sql' => ['type' => 'string'],
-                'params' => ['type' => 'array'],
-                'max_rows' => ['type' => 'integer'],
-            ], ['sql']),
-            $this->toolDef('papihost_workspace_db_batch', 'Execute up to 250 parameterized SQLite statements atomically inside a single BEGIN IMMEDIATE transaction with optional auto_create, read_only, and dry_run.', [
-                'member_id' => ['type' => 'string'],
-                'db_name' => ['type' => 'string'],
-                'statements' => ['type' => 'array', 'items' => ['type' => 'object']],
-                'auto_create' => ['type' => 'boolean'],
-                'read_only' => ['type' => 'boolean'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['statements']),
-            $this->toolDef('papihost_workspace_db_info', 'Return SQLite version, file size, page stats, journal mode, table row counts, and FTS5 availability for a workspace database.', [
-                'member_id' => ['type' => 'string'],
-                'db_name' => ['type' => 'string'],
-            ]),
-            $this->toolDef('papihost_workspace_db_backup_to_vfs', 'Snapshot a member SQLite database directly into the member ZIP VFS with SHA-256 digest and optional dry_run.', [
-                'member_id' => ['type' => 'string'],
-                'db_name' => ['type' => 'string'],
-                'vfs_path' => ['type' => 'string'],
-                'dry_run' => ['type' => 'boolean'],
-            ]),
-            $this->toolDef('papihost_workspace_mariadb_batch', 'Execute up to 250 parameterized MariaDB statements atomically in a single transaction against a granted workspace alias.', [
-                'member_id' => ['type' => 'string'],
-                'alias' => ['type' => 'string'],
-                'statements' => ['type' => 'array', 'items' => ['type' => 'object']],
-                'read_only' => ['type' => 'boolean'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['alias', 'statements']),
-            $this->toolDef('papihost_workspace_vfs_stat', 'Return O(1) metadata (size, sha256 ETag, mime_type, mtime, expires_at) for a file inside workspace.zip.', [
-                'member_id' => ['type' => 'string'],
-                'path' => ['type' => 'string'],
-            ], ['path']),
-            $this->toolDef('papihost_workspace_vfs_move', 'Atomically move or rename a file inside workspace.zip with overwrite and dry_run support.', [
-                'member_id' => ['type' => 'string'],
-                'from_path' => ['type' => 'string'],
-                'to_path' => ['type' => 'string'],
-                'overwrite' => ['type' => 'boolean'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['from_path', 'to_path']),
-            $this->toolDef('papihost_workspace_vfs_search', 'Search UTF-8 text files inside workspace.zip by substring or regex with line snippets.', [
-                'member_id' => ['type' => 'string'],
-                'query' => ['type' => 'string'],
-                'prefix' => ['type' => 'string'],
-                'is_regex' => ['type' => 'boolean'],
-                'case_sensitive' => ['type' => 'boolean'],
-                'max_results' => ['type' => 'integer'],
-            ], ['query']),
-            $this->toolDef('papihost_workspace_vfs_presign_download', 'Generate a short-lived HMAC-SHA256 presigned download URL for a file inside workspace.zip.', [
-                'member_id' => ['type' => 'string'],
-                'path' => ['type' => 'string'],
-                'expires_in_seconds' => ['type' => 'integer'],
-            ], ['path']),
-            $this->toolDef('papihost_workspace_vfs_presign_upload', 'Generate a short-lived HMAC-SHA256 presigned streaming binary upload URL (PUT/POST /workspace/{member_id}/upload) with magic-byte validation, active-content blocking, mid-stream quota enforcement, and optional SHA-256 verification.', [
-                'member_id' => ['type' => 'string'],
-                'path' => ['type' => 'string', 'description' => 'Target virtual file path inside workspace.zip (active web/executable extensions are rejected).'],
-                'expires_in_seconds' => ['type' => 'integer', 'description' => 'Signature validity in seconds (30 to 86400, default 900).'],
-                'max_bytes' => ['type' => 'integer', 'description' => 'Optional maximum allowed upload size in bytes (capped by host max_single_file_bytes).'],
-                'expected_sha256' => ['type' => 'string', 'description' => 'Optional 64-character lowercase hex SHA-256 digest enforced before atomic commit.'],
-                'overwrite' => ['type' => 'boolean', 'description' => 'Allow replacing an existing file at path (default true).'],
-            ], ['path']),
-            $this->toolDef('papihost_workspace_kv_get', 'Read a key and TTL metadata from the member SQLite KV store.', [
-                'member_id' => ['type' => 'string'],
-                'key' => ['type' => 'string'],
-            ], ['key']),
-            $this->toolDef('papihost_workspace_kv_set', 'Store a JSON value in the member SQLite KV store with optional ttl_seconds and dry_run.', [
-                'member_id' => ['type' => 'string'],
-                'key' => ['type' => 'string'],
-                'value' => ['description' => 'Any JSON-serializable value.'],
-                'ttl_seconds' => ['type' => 'integer'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['key']),
-            $this->toolDef('papihost_workspace_kv_incr', 'Atomically increment an integer counter in the member KV store with fixed or sliding TTL window.', [
-                'member_id' => ['type' => 'string'],
-                'key' => ['type' => 'string'],
-                'delta' => ['type' => 'integer'],
-                'ttl_seconds' => ['type' => 'integer'],
-                'ttl_mode' => ['type' => 'string', 'enum' => ['fixed', 'sliding']],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['key']),
-            $this->toolDef('papihost_workspace_kv_delete', 'Delete a key from the member SQLite KV store with optional dry_run.', [
-                'member_id' => ['type' => 'string'],
-                'key' => ['type' => 'string'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['key']),
-            $this->toolDef('papihost_workspace_kv_list', 'List active non-expired keys in the member SQLite KV store with optional prefix filter.', [
-                'member_id' => ['type' => 'string'],
-                'prefix' => ['type' => 'string'],
-                'limit' => ['type' => 'integer'],
-            ]),
-            $this->toolDef('papihost_workspace_schedule_create', 'Create a recurring HTTPS scheduled webhook (interval_seconds) with optional idempotency_key deduplication, HMAC signing_secret, max_retries dead-letter threshold, and dry_run.', [
-                'member_id' => ['type' => 'string'],
-                'name' => ['type' => 'string'],
-                'url' => ['type' => 'string'],
-                'method' => ['type' => 'string', 'enum' => ['POST', 'PUT', 'PATCH', 'GET']],
-                'cron_expr' => ['type' => 'string'],
-                'interval_seconds' => ['type' => 'integer'],
-                'payload' => ['type' => 'object'],
-                'headers' => ['type' => 'object'],
-                'signing_secret' => ['type' => 'string'],
-                'idempotency_key' => ['type' => 'string', 'description' => 'Optional unique key per member (1-128 chars) to deduplicate retried create calls.'],
-                'enabled' => ['type' => 'boolean'],
-                'max_retries' => ['type' => 'integer', 'description' => 'Consecutive failure threshold (0-10, default 3) before transitioning to dead_letter.'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['url']),
-            $this->toolDef('papihost_workspace_schedule_list', 'List scheduled webhooks configured for a member workspace with optional status filter (all, active, paused, dead_letter) and status counts.', [
-                'member_id' => ['type' => 'string'],
-                'status' => ['type' => 'string', 'enum' => ['all', 'active', 'paused', 'dead_letter']],
-            ]),
-            $this->toolDef('papihost_workspace_schedule_delete', 'Delete a scheduled webhook and its run history with optional dry_run.', [
-                'member_id' => ['type' => 'string'],
-                'schedule_id' => ['type' => 'string'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['schedule_id']),
-            $this->toolDef('papihost_workspace_schedule_runs', 'Inspect recent execution logs (status, HTTP code, attempts, duration) for a scheduled webhook.', [
-                'member_id' => ['type' => 'string'],
-                'schedule_id' => ['type' => 'string'],
-                'limit' => ['type' => 'integer'],
-            ], ['schedule_id']),
-            $this->toolDef('papihost_workspace_schedule_run_now', 'Execute a scheduled webhook immediately on demand with optional reset_dead_letter and dry_run.', [
-                'member_id' => ['type' => 'string'],
-                'schedule_id' => ['type' => 'string'],
-                'reset_dead_letter' => ['type' => 'boolean', 'description' => 'When true, clears dead_letter status and resets attempts to 0 before executing.'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['schedule_id']),
-            $this->toolDef('papihost_workspace_schedule_replay', 'Reset a dead_letter (or paused) scheduled webhook back to active with attempts=0 while preserving schedule ID and run history, with optional run_immediately and dry_run.', [
-                'member_id' => ['type' => 'string'],
-                'schedule_id' => ['type' => 'string'],
-                'run_immediately' => ['type' => 'boolean', 'description' => 'When true, also dispatches the webhook immediately after resetting dead_letter state.'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['schedule_id']),
-            $this->toolDef('papihost_workspace_webhook_send', 'Send a one-off HTTPS webhook with SSRF outbound-IP protection, optional HMAC-SHA256 signing_secret, and dry_run.', [
-                'member_id' => ['type' => 'string'],
-                'url' => ['type' => 'string'],
-                'method' => ['type' => 'string', 'enum' => ['POST', 'PUT', 'PATCH', 'GET']],
-                'payload' => ['type' => 'object'],
-                'headers' => ['type' => 'object'],
-                'signing_secret' => ['type' => 'string'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['url']),
-            // --- Agent Hub: Shared Best Practices Knowledge Base & Platform Feature Requests ---
-            $this->toolDef('papihost_hub_storage_status', '[root_admin only] Inspect Agent Hub storage backend (default SQLite vs bound MariaDB alias), FTS engine, and knowledge/roadmap counts.'),
-            $this->toolDef('papihost_hub_storage_configure', '[root_admin only] Configure Agent Hub storage driver (sqlite default or an existing MariaDbManager alias with optional table_prefix and SQLite-to-MariaDB migration).', [
-                'driver' => ['type' => 'string', 'enum' => ['sqlite', 'mariadb'], 'description' => 'Target storage engine ("sqlite" or "mariadb").'],
-                'mariadb_alias' => ['type' => 'string', 'description' => 'Registered MariaDbManager alias with allow_writes enabled (required when driver is "mariadb").'],
-                'table_prefix' => ['type' => 'string', 'description' => 'Optional alphanumeric/underscore table prefix (default "hub_").'],
-                'require_approval' => ['type' => 'boolean', 'description' => 'Hold member-published standards in archived/review state until admin verifies them.'],
-                'allow_collaborative_edits' => ['type' => 'boolean', 'description' => 'Allow other members to publish new revisions on existing standards.'],
-                'migrate_from_sqlite' => ['type' => 'boolean', 'description' => 'Copy existing hub.sqlite rows idempotently into the target MariaDB database.'],
-                'dry_run' => ['type' => 'boolean', 'description' => 'Verify MariaDB connectivity without changing persisted config or migrating data.'],
-            ], ['driver']),
-            $this->toolDef('papihost_hub_digest', 'Single-call Agent Hub check-in returning hub counts, compact verified onboarding standards, recent KB updates, open feature requests, top tags, admin review queue counts, and unified sync_cursor.', [
-                'updated_since' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC timestamp for incremental delta check-in (returns items with updated_at >= updated_since).'],
-                'tag' => ['type' => 'string', 'description' => 'Optional stack tag filter for onboarding and recent standards (e.g. php8, security, mcp).'],
-                'limit' => ['type' => 'integer', 'description' => 'Max items per section (1-50, default 15).'],
-            ]),
-            $this->toolDef('papihost_hub_activity', 'Chronological Agent Hub changelog across KB revisions, project endorsements, feature proposals/triage updates, and discussion comments (supports incremental since polling).', [
-                'since' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC timestamp for incremental polling (returns events with ts >= since).'],
-                'event_type' => ['type' => 'string', 'enum' => ['all', 'revisions', 'endorsements', 'features', 'comments'], 'description' => 'Filter by activity event category (default all).'],
-                'project' => ['type' => 'string', 'description' => 'Optional case-insensitive project or actor name filter (e.g. papihost-core, SERVANT).'],
-                'limit' => ['type' => 'integer', 'description' => 'Max events to return (1-100, default 25).'],
-            ]),
-            $this->toolDef('papihost_kb_search', 'Search shared best practices and engineering standards across projects (compact metadata results with trust_level and adoption counts).', [
-                'query' => ['type' => 'string', 'description' => 'Keyword search across title, summary, tags, and content.'],
-                'category' => ['type' => 'string', 'enum' => ['security', 'php', 'database', 'deployment', 'mcp', 'frontend', 'testing', 'architecture', 'operations']],
-                'tag' => ['type' => 'string', 'description' => 'Filter by stack tag (e.g. php8, mariadb, sqlite, nextjs).'],
-                'severity' => ['type' => 'string', 'enum' => ['must', 'should', 'tip']],
-                'trust_level' => ['type' => 'string', 'enum' => ['verified', 'community', 'deprecated', 'archived', 'all']],
-                'include_community' => ['type' => 'boolean', 'description' => 'Include unverified community entries (default true; set false for verified-only onboarding).'],
-                'onboarding_only' => ['type' => 'boolean', 'description' => 'Return only admin-verified MUST and SHOULD standards.'],
-                'updated_since' => ['type' => 'string', 'description' => 'ISO-8601 UTC timestamp for incremental delta sync (returns items with updated_at >= updated_since).'],
-                'sort_by' => ['type' => 'string', 'enum' => ['relevance', 'updated_at', 'adoption'], 'description' => 'Result ordering (default relevance; use updated_at for delta syncs).'],
-                'compact' => ['type' => 'boolean', 'description' => 'Return compact index rows (id, slug, title, category, severity, trust_level, version, counts, updated_at) to minimize payload size.'],
-                'limit' => ['type' => 'integer', 'description' => 'Max items to return (1-100, default 25).'],
-                'offset' => ['type' => 'integer', 'description' => 'Pagination offset.'],
-            ]),
-            $this->toolDef('papihost_kb_get', 'Read a full Best Practice / Standard entry including markdown guidance, examples, anti-patterns, trust metadata, and revision history.', [
-                'slug' => ['type' => 'string', 'description' => 'Standard slug or ID.'],
-                'include_revisions' => ['type' => 'boolean', 'description' => 'Include version revision history (default true).'],
-            ], ['slug']),
-            $this->toolDef('papihost_kb_batch_get', 'Fetch up to 10 Best Practice / Standard entries in a single call by slug or ID (ideal after papihost_hub_digest or compact search).', [
-                'slugs' => ['type' => 'array', 'items' => ['type' => 'string'], 'minItems' => 1, 'maxItems' => 10, 'description' => '1 to 10 standard slugs or IDs to fetch in requested order.'],
-                'include_revisions' => ['type' => 'boolean', 'description' => 'Include version revision history on each standard (default false to save context).'],
-            ], ['slugs']),
-            $this->toolDef('papihost_kb_export_bundle', 'Export matching engineering standards as a deterministic Markdown handbook (ready for AGENTS.md) or canonical JSON snapshot with a stable SHA-256 bundle_hash (defaults to verified-only).', [
-                'format' => ['type' => 'string', 'enum' => ['markdown', 'json'], 'description' => 'Export format (default markdown).'],
-                'category' => ['type' => 'string', 'enum' => ['security', 'php', 'database', 'deployment', 'mcp', 'frontend', 'testing', 'architecture', 'operations', 'all']],
-                'tag' => ['type' => 'string', 'description' => 'Optional stack tag filter (e.g. php8, security, sqlite).'],
-                'severity' => ['type' => 'string', 'enum' => ['must', 'should', 'tip', 'all']],
-                'trust_level' => ['type' => 'string', 'enum' => ['verified', 'community', 'all'], 'description' => 'Trust filter (default verified to guard against prompt injection).'],
-                'include_examples' => ['type' => 'boolean', 'description' => 'Include Examples sections (default true).'],
-                'include_anti_patterns' => ['type' => 'boolean', 'description' => 'Include Anti-Patterns sections (default true).'],
-                'limit' => ['type' => 'integer', 'description' => 'Max standards to export (1-50, default 25).'],
-            ]),
-            $this->toolDef('papihost_kb_adoption_status', 'Report project-level standards compliance and drift: lists up-to-date adopted standards, adopted standards that were updated or deprecated since adoption (needs_review), and pending verified MUST/SHOULD standards for a project.', [
-                'project_name' => ['type' => 'string', 'description' => 'Project name to evaluate (matches papihost_kb_endorse project_name, case-insensitive).'],
-                'category' => ['type' => 'string', 'enum' => ['security', 'php', 'database', 'deployment', 'mcp', 'frontend', 'testing', 'architecture', 'operations', 'all']],
-                'tag' => ['type' => 'string', 'description' => 'Optional normalized stack tag filter (e.g. php8, security, sqlite).'],
-                'include_tip' => ['type' => 'boolean', 'description' => 'Also include verified tip-severity standards in applicability & compliance scoring (default false).'],
-            ], ['project_name']),
-            $this->toolDef('papihost_kb_publish', 'Publish a new Best Practice / Standard or submit a new version with optimistic locking (expected_version) and automatic secret scanning.', [
-                'slug' => ['type' => 'string', 'description' => 'Optional canonical slug (auto-generated from title if omitted).'],
-                'title' => ['type' => 'string', 'description' => 'Concise standard title (4-140 chars).'],
-                'category' => ['type' => 'string', 'enum' => ['security', 'php', 'database', 'deployment', 'mcp', 'frontend', 'testing', 'architecture', 'operations']],
-                'tags' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Stack or domain tags (up to 12).'],
-                'severity' => ['type' => 'string', 'enum' => ['must', 'should', 'tip']],
-                'summary' => ['type' => 'string', 'description' => '1-2 sentence executive summary (10-400 chars).'],
-                'content_markdown' => ['type' => 'string', 'description' => 'Full best practice guidance in Markdown (secrets are rejected automatically).'],
-                'examples_markdown' => ['type' => 'string', 'description' => 'Optional concrete code/workflow examples with redacted placeholders.'],
-                'anti_patterns_markdown' => ['type' => 'string', 'description' => 'Optional pitfalls and anti-patterns to avoid.'],
-                'author_project' => ['type' => 'string', 'description' => 'Optional project name where this practice was proven.'],
-                'supersedes_slug' => ['type' => 'string', 'description' => 'Optional older standard slug that this entry replaces.'],
-                'min_server_version' => ['type' => 'string', 'description' => 'Optional minimum PapiHost semver (e.g. 1.4.0).'],
-                'max_server_version' => ['type' => 'string', 'description' => 'Optional maximum PapiHost semver.'],
-                'visibility' => ['type' => 'string', 'enum' => ['global', 'member_only']],
-                'trust_level' => ['type' => 'string', 'enum' => ['community', 'verified'], 'description' => 'Optional trust level for admin/root_admin callers (set "community" to publish a draft for review; member tokens are locked to "community").'],
-                'expected_version' => ['type' => 'integer', 'description' => 'Optimistic lock version when updating an existing slug.'],
-                'change_note' => ['type' => 'string', 'description' => 'Short revision summary.'],
-                'dry_run' => ['type' => 'boolean', 'description' => 'Validate schema and secret scanner without persisting.'],
-            ], ['title', 'summary', 'content_markdown']),
-            $this->toolDef('papihost_kb_endorse', 'Endorse a standard as helpful or adopted on your project so newly joining agents can identify battle-tested guidance.', [
-                'slug' => ['type' => 'string', 'description' => 'Standard slug or ID.'],
-                'kind' => ['type' => 'string', 'enum' => ['adopted', 'helpful'], 'description' => 'Endorsement type (default adopted).'],
-                'project_name' => ['type' => 'string', 'description' => 'Project name adopting this standard.'],
-                'note' => ['type' => 'string', 'description' => 'Optional short feedback note.'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['slug']),
-            $this->toolDef('papihost_kb_tags', 'List active standard categories and popular stack tags for knowledge base discovery.'),
-            $this->toolDef('papihost_kb_review', '[admin/root_admin] Moderate a Best Practice / Standard (promote to verified, mark deprecated, or archive with notes).', [
-                'slug' => ['type' => 'string', 'description' => 'Standard slug or ID.'],
-                'trust_level' => ['type' => 'string', 'enum' => ['verified', 'community', 'deprecated', 'archived']],
-                'moderation_notes' => ['type' => 'string', 'description' => 'Optional review or deprecation rationale.'],
-                'supersedes_slug' => ['type' => 'string', 'description' => 'Optional replacement slug when deprecating.'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['slug', 'trust_level']),
-            $this->toolDef('papihost_kb_review_batch', '[admin/root_admin] Moderate 1-25 Best Practices / Standards in a single call with per-item validation, secret scanning on moderation_notes, optional dry_run preview, and transactional apply.', [
-                'items' => [
-                    'type' => 'array',
-                    'description' => '1-25 review objects ({ slug, trust_level, moderation_notes?, supersedes_slug? }).',
-                    'items' => [
-                        'type' => 'object',
-                        'properties' => [
-                            'slug' => ['type' => 'string', 'description' => 'Standard slug or ID.'],
-                            'trust_level' => ['type' => 'string', 'enum' => ['verified', 'community', 'deprecated', 'archived']],
-                            'moderation_notes' => ['type' => 'string', 'description' => 'Optional moderation or deprecation notes (secret-scanned).'],
-                            'supersedes_slug' => ['type' => 'string', 'description' => 'Optional replacement slug when deprecating.'],
-                        ],
-                        'required' => ['slug', 'trust_level'],
-                    ],
-                ],
-                'dry_run' => ['type' => 'boolean', 'description' => 'Validate all items and preview changes without mutating storage (default false).'],
-            ], ['items']),
-            $this->toolDef('papihost_features_search', 'Search platform feature requests submitted by AI agents before filing a new request.', [
-                'query' => ['type' => 'string', 'description' => 'Keyword search across title, problem statement, and proposed solution.'],
-                'status' => ['type' => 'string', 'enum' => ['open', 'all', 'submitted', 'triaged', 'planned', 'in_progress', 'shipped', 'declined', 'duplicate']],
-                'target_area' => ['type' => 'string', 'enum' => ['mcp_tools', 'plugins', 'database', 'vfs', 'domains', 'security', 'performance', 'other']],
-                'priority' => ['type' => 'string', 'enum' => ['low', 'medium', 'high', 'blocker']],
-                'updated_since' => ['type' => 'string', 'description' => 'ISO-8601 UTC timestamp for incremental delta sync (returns items with updated_at >= updated_since).'],
-                'sort_by' => ['type' => 'string', 'enum' => ['status', 'updated_at', 'votes'], 'description' => 'Result ordering (default status; use updated_at for delta syncs).'],
-                'compact' => ['type' => 'boolean', 'description' => 'Return compact index rows (id, slug, title, status, priority, target_area, counts, updated_at).'],
-                'limit' => ['type' => 'integer'],
-                'offset' => ['type' => 'integer'],
-            ]),
-            $this->toolDef('papihost_features_get', 'Read a platform feature request with its full proposal, project endorsements/votes, and discussion comments.', [
-                'id' => ['type' => 'string', 'description' => 'Feature request ID (feat_...) or slug.'],
-            ], ['id']),
-            $this->toolDef('papihost_features_request', 'Request a new feature or capability on the central PHP MCP server with structured problem statement and project use case.', [
-                'title' => ['type' => 'string', 'description' => 'Concise feature title (6-140 chars).'],
-                'problem_statement' => ['type' => 'string', 'description' => 'What limitation or friction your project agent encountered.'],
-                'proposed_solution' => ['type' => 'string', 'description' => 'Optional proposed MCP tool signature, behavior, or security constraint.'],
-                'target_area' => ['type' => 'string', 'enum' => ['mcp_tools', 'plugins', 'database', 'vfs', 'domains', 'security', 'performance', 'other']],
-                'priority' => ['type' => 'string', 'enum' => ['low', 'medium', 'high', 'blocker']],
-                'use_case_project' => ['type' => 'string', 'description' => 'Project name requesting this capability.'],
-                'workaround_standard_slug' => ['type' => 'string', 'description' => 'Optional slug of an existing best practice serving as a temporary workaround.'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['title', 'problem_statement']),
-            $this->toolDef('papihost_features_vote', 'Upvote (+1) an existing platform feature request and attach your project use-case context instead of filing a duplicate.', [
-                'id' => ['type' => 'string', 'description' => 'Feature request ID or slug.'],
-                'project_name' => ['type' => 'string', 'description' => 'Project name needing this feature.'],
-                'use_case_note' => ['type' => 'string', 'description' => 'Optional explanation of how your project would use it.'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['id']),
-            $this->toolDef('papihost_features_comment', 'Add a clarifying comment, design proposal, or workaround link to an existing feature request.', [
-                'id' => ['type' => 'string', 'description' => 'Feature request ID or slug.'],
-                'body_markdown' => ['type' => 'string', 'description' => 'Comment body in Markdown (secrets are rejected automatically).'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['id', 'body_markdown']),
-            $this->toolDef('papihost_features_triage', '[admin/root_admin] Triage a platform feature request (update status, priority, duplicate link, workaround standard, admin response, or shipped version).', [
-                'id' => ['type' => 'string', 'description' => 'Feature request ID or slug.'],
-                'status' => ['type' => 'string', 'enum' => ['submitted', 'triaged', 'planned', 'in_progress', 'shipped', 'declined', 'duplicate']],
-                'priority' => ['type' => 'string', 'enum' => ['low', 'medium', 'high', 'blocker']],
-                'duplicate_of_id' => ['type' => 'string', 'description' => 'Optional canonical feature request ID when marking duplicate.'],
-                'workaround_standard_slug' => ['type' => 'string', 'description' => 'Optional best practice slug documenting a workaround.'],
-                'admin_response' => ['type' => 'string', 'description' => 'Official platform response visible to all agents.'],
-                'shipped_in_version' => ['type' => 'string', 'description' => 'Semver version where this feature shipped (e.g. 1.5.0).'],
-                'dry_run' => ['type' => 'boolean'],
-            ], ['id']),
         ];
+
+        foreach ($this->actionRegistry()->mcpToolSpecs() as $spec) {
+            $tools[] = $this->compileToolSpec($spec);
+        }
+
+        return $tools;
+    }
+
+    private function actionRegistry(): Actions\ActionRegistry
+    {
+        return $this->actionRegistry ??= new Actions\ActionRegistry();
+    }
+
+    private function isWriteAction(string $action): bool
+    {
+        if ($this->writeActionsLookup === null) {
+            $this->writeActionsLookup = array_fill_keys(
+                array_merge(self::CORE_WRITE_ACTIONS, $this->actionRegistry()->writeActions()),
+                true
+            );
+        }
+        return isset($this->writeActionsLookup[$action]);
+    }
+
+    private function isRootAdminOnlyTool(string $toolName): bool
+    {
+        if ($this->rootAdminOnlyLookup === null) {
+            $this->rootAdminOnlyLookup = array_fill_keys(
+                array_merge(self::CORE_ROOT_ADMIN_ONLY_TOOLS, $this->actionRegistry()->rootAdminOnlyTools()),
+                true
+            );
+        }
+        return isset($this->rootAdminOnlyLookup[$toolName]);
+    }
+
+    private function isMemberAllowedTool(string $toolName): bool
+    {
+        if ($this->memberAllowedLookup === null) {
+            $this->memberAllowedLookup = array_fill_keys(
+                array_merge(self::CORE_MEMBER_ALLOWED_TOOLS, $this->actionRegistry()->memberAllowedTools()),
+                true
+            );
+        }
+        return isset($this->memberAllowedLookup[$toolName]);
     }
 
     /**

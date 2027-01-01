@@ -4,12 +4,12 @@ declare(strict_types=1);
 namespace PapiHost\Plugins;
 
 use PapiHost\Cache\CacheConfig;
+use PapiHost\Cache\DomainRegistry;
 use PapiHost\Cache\PublicPageCache;
 use PapiHost\Cache\SafePath;
 use PapiHost\Core\AgentConfig;
 use PapiHost\Core\HardenedHttpClient;
 use PapiHost\Core\SqliteConnectionFactory;
-use PapiHost\Domains\DomainRegistry;
 use PapiHost\Domains\ProxySecurityGuard;
 use PapiHost\MailService;
 use PapiHost\MariaDbManager;
@@ -432,7 +432,7 @@ final class PluginContext
         }
 
         $safeHost = SafePath::sanitizeHost($host);
-        $domainConfig = $this->domainRegistry()->resolve($safeHost);
+        $domainConfig = $this->domainRegistry()->resolveHost($safeHost);
         if (!is_array($domainConfig)) {
             return [];
         }
@@ -724,7 +724,7 @@ final class PluginContext
 
     private function domainRegistry(): DomainRegistry
     {
-        return $this->domainRegistry ??= new DomainRegistry($this->config);
+        return $this->domainRegistry ??= new DomainRegistry(CacheConfig::fromArray($this->config));
     }
 
     private function publicPageCache(): PublicPageCache

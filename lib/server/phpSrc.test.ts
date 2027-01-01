@@ -435,13 +435,30 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 153-tool parity with php-sr
   assert.ok(frontControllerPhp.content.includes("'/vfs/upload'"));
   assert.ok(frontControllerPhp.content.includes('WORKSPACE_UPLOAD_ROUTE_REGEX'));
 
-  const phpToolNames = Array.from(
+  const actionGroupPaths = [
+    'src/Actions/MariaDbActionGroup.php',
+    'src/Actions/WorkspaceActionGroup.php',
+    'src/Actions/DomainsActionGroup.php',
+    'src/Actions/PluginsActionGroup.php',
+    'src/Actions/HubActionGroup.php',
+  ];
+  const corePhpTools = Array.from(
     mcpServerPhp.content.matchAll(/\$this->toolDef\(\s*'([^']+)'/g),
     (m) => m[1]
   );
+  const groupPhpTools: string[] = [];
+  for (const groupPath of actionGroupPaths) {
+    const groupFile = readPhpSrcFile(groupPath);
+    assert.ok(groupFile, `Expected domain action group ${groupPath} to exist`);
+    for (const m of groupFile.content.matchAll(/ToolSpec::def\(\s*'([^']+)'/g)) {
+      groupPhpTools.push(m[1]);
+    }
+  }
+  const phpToolNames = [...corePhpTools, ...groupPhpTools];
   const docToolNames = PHP_MCP_TOOLS.map((t) => t.name);
 
-  assert.equal(phpToolNames.length, 153, `Expected 153 tools in McpServer.php, found ${phpToolNames.length}`);
+  assert.equal(phpToolNames.length, 153, `Expected 153 tools across McpServer.php + src/Actions/*ActionGroup.php, found ${phpToolNames.length}`);
+  assert.equal(new Set(phpToolNames).size, 153, 'Duplicate MCP tool definitions detected across McpServer.php and ActionGroups');
   assert.equal(docToolNames.length, 153, `Expected 153 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
 
   const docSet = new Set(docToolNames);
@@ -451,12 +468,12 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 153-tool parity with php-sr
 
   assert.deepEqual(missingInDocs, [], `Tools missing in mcpDocsData.ts: ${missingInDocs.join(', ')}`);
   assert.deepEqual(extraInDocs, [], `Extra tools in mcpDocsData.ts: ${extraInDocs.join(', ')}`);
-  assert.ok(phpSet.has('papihost_workspace_vfs_write_batch'), 'Expected papihost_workspace_vfs_write_batch in PHP McpServer.php');
-  assert.ok(phpSet.has('papihost_workspace_vfs_presign_upload'), 'Expected papihost_workspace_vfs_presign_upload in PHP McpServer.php');
-  assert.ok(phpSet.has('papihost_workspace_schedule_replay'), 'Expected papihost_workspace_schedule_replay in PHP McpServer.php');
-  assert.ok(phpSet.has('papihost_agent_upgrade'), 'Expected papihost_agent_upgrade in PHP McpServer.php');
-  assert.ok(phpSet.has('papihost_agent_rollback'), 'Expected papihost_agent_rollback in PHP McpServer.php');
-  assert.ok(phpSet.has('papihost_kb_review_batch'), 'Expected papihost_kb_review_batch in PHP McpServer.php');
+  assert.ok(phpSet.has('papihost_workspace_vfs_write_batch'), 'Expected papihost_workspace_vfs_write_batch in PHP MCP tools');
+  assert.ok(phpSet.has('papihost_workspace_vfs_presign_upload'), 'Expected papihost_workspace_vfs_presign_upload in PHP MCP tools');
+  assert.ok(phpSet.has('papihost_workspace_schedule_replay'), 'Expected papihost_workspace_schedule_replay in PHP MCP tools');
+  assert.ok(phpSet.has('papihost_agent_upgrade'), 'Expected papihost_agent_upgrade in PHP MCP tools');
+  assert.ok(phpSet.has('papihost_agent_rollback'), 'Expected papihost_agent_rollback in PHP MCP tools');
+  assert.ok(phpSet.has('papihost_kb_review_batch'), 'Expected papihost_kb_review_batch in PHP MCP tools');
   assert.equal(
     PHP_MCP_TOOLS.filter((t) => t.category === 'domains').length,
     16,
@@ -475,15 +492,18 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 153-tool parity with php-sr
 
   const wsPhp = readPhpSrcFile('src/WorkspaceManager.php');
   const appPhp = readPhpSrcFile('src/Application.php');
+  const wsGroupPhp = readPhpSrcFile('src/Actions/WorkspaceActionGroup.php');
+  const hubGroupPhp = readPhpSrcFile('src/Actions/HubActionGroup.php');
   const deployerPhp = readPhpSrcFile('src/Deployer.php');
   const memberPhp = readPhpSrcFile('src/MemberManager.php');
   const schedulePhp = readPhpSrcFile('src/ScheduleManager.php');
   assert.ok(wsPhp && wsPhp.content.includes('function writeVfsFilesBatch('), 'WorkspaceManager.php must implement writeVfsFilesBatch');
   assert.ok(wsPhp.content.includes('function upsertVfsMetaBatch('), 'WorkspaceManager.php must batch sidecar metadata updates');
-  assert.ok(appPhp && appPhp.content.includes("'workspace.vfs.write_batch'"), 'Application.php must route workspace.vfs.write_batch');
-  assert.ok(appPhp.content.includes("'workspace.schedule.replay'"), 'Application.php must route workspace.schedule.replay');
+  assert.ok(appPhp && appPhp.content.includes('Actions\\ActionRegistry'), 'Application.php must delegate domain actions to Actions\\ActionRegistry');
+  assert.ok(wsGroupPhp && wsGroupPhp.content.includes("'workspace.vfs.write_batch'"), 'WorkspaceActionGroup.php must route workspace.vfs.write_batch');
+  assert.ok(wsGroupPhp.content.includes("'workspace.schedule.replay'"), 'WorkspaceActionGroup.php must route workspace.schedule.replay');
   assert.ok(appPhp.content.includes("'agent.rollback'"), 'Application.php must route agent.rollback');
-  assert.ok(appPhp.content.includes("'hub.kb.review_batch'"), 'Application.php must route hub.kb.review_batch');
+  assert.ok(hubGroupPhp && hubGroupPhp.content.includes("'hub.kb.review_batch'"), 'HubActionGroup.php must route hub.kb.review_batch');
   assert.ok(schedulePhp && schedulePhp.content.includes('function ensureSchemaMigrations('), 'ScheduleManager.php must migrate existing SQLite schedules table');
   assert.ok(schedulePhp.content.includes('idempotency_key'), 'ScheduleManager.php must support idempotency_key deduplication');
   assert.ok(schedulePhp.content.includes('dead_letter'), 'ScheduleManager.php must track dead_letter failure status');
@@ -546,9 +566,11 @@ test('PHP Core framework primitives and front-site strategies are strict-typed, 
   assert.ok(upgradePaths.has('src/Domains/FrontSiteHandlerInterface.php'));
   assert.ok(upgradePaths.has('src/Domains/StaticSiteHandler.php'));
 
-  // Application kernel uses lazy ServiceContainer + withActiveMember helper
+  // Application kernel uses lazy ServiceContainer + ActionRegistry; WorkspaceActionGroup owns withActiveMember
+  const wsGroup = readPhpSrcFile('src/Actions/WorkspaceActionGroup.php');
   assert.ok(app && app.content.includes('new Core\\ServiceContainer($security, $config)'));
-  assert.ok(app.content.includes('private function withActiveMember('));
+  assert.ok(app.content.includes('new Actions\\ActionRegistry()'));
+  assert.ok(wsGroup && wsGroup.content.includes('private function withActiveMember('));
 
   // FrontController delegates static sites to StaticSiteHandler & management check to AgentConfig
   assert.ok(fc && fc.content.includes('StaticSiteHandler::resolveFile('));
@@ -774,6 +796,18 @@ test('PHP static method cross-reference integrity, PHP 8.1 strictness, and stati
   }
   assert.deepEqual(brokenCalls, [], `Broken PHP static method calls detected:\n${brokenCalls.join('\n')}`);
 
+  // Pass 2b: verify every `use PapiHost\*` import resolves to an existing PHP class/interface/trait/enum
+  const brokenImports: string[] = [];
+  for (const entry of allFiles) {
+    const meta = fileImports.get(entry.path)!;
+    for (const [, fqcn] of meta.aliases) {
+      if (fqcn.startsWith('PapiHost\\') && !classMap.has(fqcn)) {
+        brokenImports.push(`${entry.path}: use ${fqcn}; (not found in php-src/src)`);
+      }
+    }
+  }
+  assert.deepEqual(brokenImports, [], `Broken PapiHost\\* use imports detected:\n${brokenImports.join('\n')}`);
+
   // Pass 3: verify every static-only concrete class declares private function __construct()
   const instantiableStaticOnly: string[] = [];
   for (const info of classMap.values()) {
@@ -794,6 +828,9 @@ test('PHP static method cross-reference integrity, PHP 8.1 strictness, and stati
   const hubMgr = readPhpSrcFile('src/AgentHubManager.php')!;
   const proxyGuard = readPhpSrcFile('src/Domains/ProxySecurityGuard.php')!;
   const domainMgr = readPhpSrcFile('src/Domains/DomainManager.php')!;
+  assert.ok(pluginCtx.content.includes('use PapiHost\\Cache\\DomainRegistry;'));
+  assert.ok(pluginCtx.content.includes('new DomainRegistry(CacheConfig::fromArray($this->config))'));
+  assert.ok(pluginCtx.content.includes('->resolveHost($safeHost)'));
   assert.ok(pluginCtx.content.includes('CacheConfig::fromArray('));
   assert.ok(pluginCtx.content.includes('SqliteConnectionFactory::open('));
   assert.ok(pluginCtx.content.includes('HardenedHttpClient::send('));
@@ -805,8 +842,139 @@ test('PHP static method cross-reference integrity, PHP 8.1 strictness, and stati
   assert.ok(domainMgr.content.includes("'domain.published'"));
 });
 
+test('PHP modular Actions\\ActionRegistry and domain ActionGroupInterface modules enforce strict typing, zero duplicates, RBAC/write-action parity, and upgrade packaging', async () => {
+  const actionFiles = [
+    'src/Actions/ActionGroupInterface.php',
+    'src/Actions/ToolSpec.php',
+    'src/Actions/ActionRegistry.php',
+    'src/Actions/DomainsActionGroup.php',
+    'src/Actions/PluginsActionGroup.php',
+    'src/Actions/HubActionGroup.php',
+    'src/Actions/MariaDbActionGroup.php',
+    'src/Actions/WorkspaceActionGroup.php',
+  ];
 
+  const upgradePaths = new Set(buildAgentUpgradeFiles().map((f) => f.path));
+  const zipBuf = await buildPhpSrcZip();
+  const zip = await JSZip.loadAsync(zipBuf);
+  const zipEntries = new Set(Object.keys(zip.files));
 
+  for (const rel of actionFiles) {
+    const file = readPhpSrcFile(rel);
+    assert.ok(file, `Expected Actions module missing: ${rel}`);
+    assert.ok(file.content.includes('declare(strict_types=1);'), `${rel} must declare strict_types=1`);
+    assert.ok(file.content.includes('namespace PapiHost\\Actions;'), `${rel} must use PapiHost\\Actions namespace`);
+    assert.equal(file.content.includes('readonly class'), false, `${rel} must stay PHP 8.1 compatible`);
+    assert.equal(isAllowedAgentRuntimePath(rel), true, `${rel} must be allowed in agent runtime path filter`);
+    assert.ok(upgradePaths.has(rel), `${rel} must be packaged in buildAgentUpgradeFiles()`);
+    assert.ok(zipEntries.has(`papihost-php/${rel}`), `${rel} must be packaged in buildPhpSrcZip()`);
+  }
 
+  // Helper to extract string literal arrays from PHP method bodies or class constants
+  const extractStringArray = (content: string, anchorRegex: RegExp): string[] => {
+    const m = content.match(anchorRegex);
+    assert.ok(m, `Could not locate array matching ${anchorRegex}`);
+    return Array.from(m[1].matchAll(/'([^']+)'/g), (item) => item[1]);
+  };
 
+  const mcpPhp = readPhpSrcFile('src/McpServer.php')!;
+  const appPhp = readPhpSrcFile('src/Application.php')!;
+  assert.ok(mcpPhp.content.includes('Actions\\ActionRegistry'));
+  assert.ok(mcpPhp.content.includes('modular_action_registry'));
+  assert.ok(appPhp.content.includes('$this->actionRegistry()->dispatchRest('));
 
+  const coreWriteActions = extractStringArray(mcpPhp.content, /private const CORE_WRITE_ACTIONS = \[([\s\S]*?)\];/);
+  const coreRootAdmin = extractStringArray(mcpPhp.content, /private const CORE_ROOT_ADMIN_ONLY_TOOLS = \[([\s\S]*?)\];/);
+  const coreMemberAllowed = extractStringArray(mcpPhp.content, /private const CORE_MEMBER_ALLOWED_TOOLS = \[([\s\S]*?)\];/);
+
+  const groupFiles = [
+    'src/Actions/DomainsActionGroup.php',
+    'src/Actions/PluginsActionGroup.php',
+    'src/Actions/HubActionGroup.php',
+    'src/Actions/MariaDbActionGroup.php',
+    'src/Actions/WorkspaceActionGroup.php',
+  ];
+
+  const allWriteActions = [...coreWriteActions];
+  const allRootAdmin = [...coreRootAdmin];
+  const allMemberAllowed = [...coreMemberAllowed];
+  const allRestActions: string[] = [];
+
+  // Extract core REST actions from Application.php match ($action)
+  const appMatchBlock = appPhp.content.match(/return match \(\$action\) \{([\s\S]*?)default =>/);
+  assert.ok(appMatchBlock, 'Expected match ($action) block in Application.php');
+  for (const m of appMatchBlock[1].matchAll(/^ {12}'([a-z0-9._-]+)'\s*=>/gm)) {
+    allRestActions.push(m[1]);
+  }
+
+  for (const rel of groupFiles) {
+    const src = readPhpSrcFile(rel)!.content;
+    assert.ok(src.includes('implements ActionGroupInterface'), `${rel} must implement ActionGroupInterface`);
+
+    const groupWrites = extractStringArray(src, /function writeActions\(\): array\s*\{\s*return \[([\s\S]*?)\];/);
+    const groupRootAdmin = extractStringArray(src, /function rootAdminOnlyTools\(\): array\s*\{\s*return \[([\s\S]*?)\];/);
+    const groupMemberAllowed = extractStringArray(src, /function memberAllowedTools\(\): array\s*\{\s*return \[([\s\S]*?)\];/);
+
+    allWriteActions.push(...groupWrites);
+    allRootAdmin.push(...groupRootAdmin);
+    allMemberAllowed.push(...groupMemberAllowed);
+
+    // Every ToolSpec::def() in the group must also be mapped in that group's mapMcpTool()
+    const specs = Array.from(src.matchAll(/ToolSpec::def\(\s*'([^']+)'/g), (m) => m[1]);
+    const mapBlock = src.match(/function mapMcpTool\([\s\S]*?return match \(\$toolName\) \{([\s\S]*?)default => null,/);
+    assert.ok(mapBlock, `Expected mapMcpTool match block in ${rel}`);
+    const mappedTools = new Set(Array.from(mapBlock[1].matchAll(/'(papihost_[a-z0-9_]+)'\s*=>/g), (m) => m[1]));
+    for (const specName of specs) {
+      assert.ok(mappedTools.has(specName), `${rel}: ToolSpec::def('${specName}') is missing from mapMcpTool()`);
+    }
+
+    const restBlock = src.match(/function dispatchRest\([\s\S]*?return match \(\$action\) \{([\s\S]*?)default => null,/);
+    assert.ok(restBlock, `Expected dispatchRest match block in ${rel}`);
+    for (const m of restBlock[1].matchAll(/^ {12}'([a-z0-9._-]+)'\s*=>/gm)) {
+      allRestActions.push(m[1]);
+    }
+  }
+
+  // Zero duplicate REST actions across Application + all 5 ActionGroups
+  assert.equal(
+    new Set(allRestActions).size,
+    allRestActions.length,
+    'Duplicate REST action routes detected across Application.php and ActionGroups'
+  );
+  assert.ok(allRestActions.length >= 150, `Expected >= 150 total REST actions, found ${allRestActions.length}`);
+
+  // Exact RBAC and write-action parity with pre-refactor McpServer
+  assert.equal(allWriteActions.length, 74, `Expected 74 total write actions, found ${allWriteActions.length}`);
+  assert.equal(new Set(allWriteActions).size, 74, 'Duplicate write actions detected');
+  assert.equal(allRootAdmin.length, 55, `Expected 55 total root_admin-only tools, found ${allRootAdmin.length}`);
+  assert.equal(new Set(allRootAdmin).size, 55, 'Duplicate root_admin-only tools detected');
+  assert.equal(allMemberAllowed.length, 58, `Expected 58 total member-allowed tools, found ${allMemberAllowed.length}`);
+  assert.equal(new Set(allMemberAllowed).size, 58, 'Duplicate member-allowed tools detected');
+
+  // Strict security invariant: no tool can ever be both root_admin-only and member-allowed
+  const rootSet = new Set(allRootAdmin);
+  const overlap = allMemberAllowed.filter((t) => rootSet.has(t));
+  assert.deepEqual(overlap, [], `Privilege escalation overlap between root_admin and member tool sets: ${overlap.join(', ')}`);
+
+  // Spot-check critical security-gated entries across domains
+  for (const requiredRootTool of [
+    'papihost_grant_member_admin',
+    'papihost_domains_upsert',
+    'papihost_plugins_install',
+    'papihost_mariadb_query',
+    'papihost_hub_storage_configure',
+  ]) {
+    assert.ok(rootSet.has(requiredRootTool), `Expected ${requiredRootTool} to remain root_admin-only`);
+  }
+  const writeSet = new Set(allWriteActions);
+  for (const requiredWriteAction of [
+    'files.write',
+    'domains.upsert',
+    'plugins.install',
+    'db.mariadb.upsert',
+    'workspace.vfs.write_batch',
+    'hub.kb.review_batch',
+  ]) {
+    assert.ok(writeSet.has(requiredWriteAction), `Expected ${requiredWriteAction} to remain write-guarded`);
+  }
+});

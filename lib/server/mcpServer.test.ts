@@ -183,24 +183,40 @@ test('admin scope lists all 145 MCP tools (including 25 domain/form, 21 plugin, 
     assert.ok(toolNames.has(required), `Missing expected MCP tool: ${required}`);
   }
 
-  // Verify exact parity with PHP McpServer.php for all papihost_domains_* and papihost_forms_* tools
+  // Verify exact parity with PHP McpServer.php + Actions/*ActionGroup.php modules
   const phpMcp = readPhpSrcFile('src/McpServer.php');
   assert.ok(phpMcp);
-  const phpDomainAndFormTools = Array.from(
-    phpMcp.content.matchAll(/\$this->toolDef\(\s*'(papihost_(?:domains|forms)_[^']+)'/g),
-    (m) => m[1]
-  ).sort();
+  const allPhpToolDefs: string[] = [
+    ...Array.from(phpMcp.content.matchAll(/\$this->toolDef\(\s*'([^']+)'/g), (m) => m[1]),
+  ];
+  for (const groupRel of [
+    'src/Actions/DomainsActionGroup.php',
+    'src/Actions/PluginsActionGroup.php',
+    'src/Actions/HubActionGroup.php',
+    'src/Actions/MariaDbActionGroup.php',
+    'src/Actions/WorkspaceActionGroup.php',
+  ]) {
+    const groupFile = readPhpSrcFile(groupRel);
+    assert.ok(groupFile, `Missing ${groupRel}`);
+    allPhpToolDefs.push(
+      ...Array.from(groupFile.content.matchAll(/ToolSpec::def\(\s*'([^']+)'/g), (m) => m[1])
+    );
+  }
+
+  // Verify exact parity for all papihost_domains_* and papihost_forms_* tools
+  const phpDomainAndFormTools = allPhpToolDefs
+    .filter((name) => name.startsWith('papihost_domains_') || name.startsWith('papihost_forms_'))
+    .sort();
   const nextDomainAndFormTools = MCP_TOOLS.map((t) => t.name)
     .filter((name) => name.startsWith('papihost_domains_') || name.startsWith('papihost_forms_'))
     .sort();
   assert.equal(phpDomainAndFormTools.length, 25);
   assert.deepEqual(nextDomainAndFormTools, phpDomainAndFormTools);
 
-  // Verify exact parity with PHP McpServer.php for all 14 MariaDB tools (11 admin + 3 workspace)
-  const phpMariaDbTools = Array.from(
-    phpMcp.content.matchAll(/\$this->toolDef\(\s*'(papihost_(?:workspace_)?mariadb_[^']+)'/g),
-    (m) => m[1]
-  ).sort();
+  // Verify exact parity for all 14 MariaDB tools (11 admin + 3 workspace)
+  const phpMariaDbTools = allPhpToolDefs
+    .filter((name) => name.startsWith('papihost_mariadb_') || name.startsWith('papihost_workspace_mariadb_'))
+    .sort();
   const nextMariaDbTools = MCP_TOOLS.map((t) => t.name)
     .filter((name) => name.includes('mariadb_'))
     .sort();
@@ -208,10 +224,9 @@ test('admin scope lists all 145 MCP tools (including 25 domain/form, 21 plugin, 
   assert.deepEqual(nextMariaDbTools, phpMariaDbTools);
 
   // Verify all 19 native PHP papihost_plugins_* tools exist in Control Plane MCP_TOOLS
-  const phpPluginTools = Array.from(
-    phpMcp.content.matchAll(/\$this->toolDef\(\s*'(papihost_plugins_[^']+)'/g),
-    (m) => m[1]
-  ).sort();
+  const phpPluginTools = allPhpToolDefs
+    .filter((name) => name.startsWith('papihost_plugins_'))
+    .sort();
   assert.equal(phpPluginTools.length, 19);
   for (const name of phpPluginTools) {
     assert.ok(toolNames.has(name), `Control plane MCP missing native PHP plugin tool: ${name}`);

@@ -135,6 +135,7 @@ Out of the box, `papihost://standards/onboarding` ships with admin-verified engi
 - `php-core-static-utilities-and-psr4-hygiene` (`MUST`) — Route SQLite, atomic writes, outbound HTTP, config paths, and host sanitization through canonical `Core\*` static facades, add `private function __construct()` to static-only classes, and verify all static method calls before shipping.
 - `dry-run-first-zip-upgrades-and-atomic-rollbacks` (`SHOULD`) — Preview ZIP upgrades with `dry_run: true` and retain rollback `snapshot_id`.
 - `plugin-psr4-autoloading-and-version-isolation` (`SHOULD`) — Structure multi-file plugins with Schema v1.2 `autoload.psr-4` under `PapiHostPlugin\<PascalSlug>\` (using versioned sub-namespaces for concurrently pinned Site Apps) and interact exclusively via `PluginContext`.
+- `modular-domain-action-and-mcp-tool-groups` (`SHOULD`) — Co-locate domain REST handlers, MCP tool schemas (`ToolSpec::def()`), write-action guards, and 3-tier RBAC lists inside PSR-4 `PapiHost\Actions\*ActionGroup` modules registered in `ActionRegistry` instead of growing monolithic switch tables in `Application.php` and `McpServer.php`.
 
 ---
 

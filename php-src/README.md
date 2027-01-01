@@ -14,6 +14,7 @@ php-src/
 │   ├── config.example.php     # Configuration template
 │   └── config.php             # Live secrets & credentials (generated or copied on server)
 ├── src/                       # Core PSR-4 classes (outside public/)
+│   ├── Actions/               # Modular domain REST + MCP action groups (ActionGroupInterface, ActionRegistry, ToolSpec + 5 domain groups)
 │   ├── AgentHubManager.php    # Shared multi-agent standards KB & feature requests (SQLite + MariaDB)
 │   ├── Application.php        # Signed REST API kernel & shared action router (/api, /api/<action>)
 │   ├── ContactMailer.php      # CSRF-protected contact form validator & mailer
@@ -66,6 +67,21 @@ Any standard MCP client (Gemini CLI, Claude Desktop, Cursor, VS Code, MCP Inspec
   }
 }
 ```
+
+### Modular Domain Action & MCP Tool Registry (`src/Actions/`)
+
+To keep `Application.php` and `McpServer.php` maintainable and minimize context overhead for AI coding agents, domain-specific REST handlers, MCP tool mappings, MCP JSON Schema definitions (`ToolSpec::def()`), write-action guards, and 3-tier RBAC lists are co-located in PSR-4 autoloaded domain modules under `src/Actions/`:
+
+- **`ActionGroupInterface.php` & `ToolSpec.php`**: Contract and static tool-schema builder shared across domain modules.
+- **`ActionRegistry.php`**: Prefix-routed, lazily instantiated dispatcher (`REST_PREFIX_MAP` and `MCP_PREFIX_MAP`) that only loads the specific domain group needed for a request and exposes `groupSummary()` in `papihost_server_status`.
+- **Domain Groups (5 cohesive modules)**:
+  - `DomainsActionGroup.php` (`domains.*`, `domains.forms.*` — 25 REST actions / 25 MCP tools)
+  - `PluginsActionGroup.php` (`plugins.*` — 21 REST actions / 19 MCP tools)
+  - `HubActionGroup.php` (`hub.*` — 21 REST actions / 20 MCP tools)
+  - `MariaDbActionGroup.php` (`db.mariadb.*` — 11 REST actions / 11 MCP tools)
+  - `WorkspaceActionGroup.php` (`workspace.*` — 36 REST actions / 36 MCP tools)
+
+Adding a new domain or tool requires editing only its single `src/Actions/<Domain>ActionGroup.php` file (and registering a new prefix in `ActionRegistry.php` if introducing a brand-new domain).
 
 ## Requirements
 
@@ -136,7 +152,7 @@ PapiHost includes an encrypted multi-database MariaDB registry (`storage/data/ma
 PapiHost includes a central multi-agent knowledge base and feature-request roadmap directly on `/mcp` so AI agents working across different projects can share proven engineering standards and request new central MCP server features:
 
 - **Dual Storage Backend**: Defaults to zero-config SQLite (`storage/data/hub.sqlite`, NFS-safe `DELETE` journal mode + FTS5) and supports optional `root_admin` binding to any registered MariaDB alias (`MariaDbManager`, InnoDB + `FULLTEXT`, configurable `table_prefix`, idempotent SQLite-to-MariaDB migration) without ever exposing raw hub SQL to member agents.
-- **Native MCP Surface**: Exposes 14 `papihost_kb_*` / `papihost_features_*` / `papihost_hub_storage_*` tools, 4 shared resources/templates (`papihost://standards/onboarding`, `papihost://standards`, `papihost://standards/{slug}`, `papihost://feature-requests`), and 3 workflow prompts (`onboard-project-agent`, `publish-best-practice`, `propose-platform-feature`).
+- **Native MCP Surface**: Exposes 20 `papihost_hub_*` / `papihost_kb_*` / `papihost_features_*` tools, 4 shared resources/templates (`papihost://standards/onboarding`, `papihost://standards`, `papihost://standards/{slug}`, `papihost://feature-requests`), and 3 workflow prompts (`onboard-project-agent`, `publish-best-practice`, `propose-platform-feature`).
 - **Built-In Guardrails**: Server-side secret scanner, verified-only onboarding bundle, optimistic version locking with revision history, and server-derived actor attribution.
 - **PHP Test Suite**: Run `php php-src/tests/agent_hub_test.php` on PHP 8.1+ (`pdo_sqlite`).
 - **Full Documentation**: See [`../docs/agent-hub/README.md`](../docs/agent-hub/README.md) and [`../docs/agent-hub/IMPLEMENTATION_PLAN.md`](../docs/agent-hub/IMPLEMENTATION_PLAN.md).
