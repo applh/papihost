@@ -429,11 +429,50 @@ final class McpServer
             ];
         }
 
+        $permittedTools = $this->getPermittedTools($context, $config);
+        $matchedToolDef = null;
+        foreach ($permittedTools as $pt) {
+            if (($pt['name'] ?? '') === $toolName) {
+                $matchedToolDef = $pt;
+                break;
+            }
+        }
+
+        if ($matchedToolDef !== null) {
+            $previewMapped = !str_starts_with($toolName, 'plugin_')
+                ? $this->mapToolToAction($toolName, [], 'meta')
+                : null;
+            $previewMutating = $previewMapped !== null
+                && ($this->isWriteAction($previewMapped['action']) || $previewMapped['action'] === 'email.send');
+            $argValidationError = McpProtocol::validateToolArguments($toolName, $rawArgs, $matchedToolDef, $previewMutating);
+            if ($argValidationError !== null) {
+                $security->writeAuditLog('mcp:' . $toolName, 'invalid_params', [
+                    'actor' => $actor,
+                    'tier' => $tier,
+                    'unexpected_keys' => $argValidationError['unexpected_keys'],
+                ]);
+                return [
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'error' => [
+                        'code' => -32602,
+                        'message' => $argValidationError['message'],
+                        'data' => [
+                            'code' => McpException::VALIDATION_ERROR,
+                            'tool' => $toolName,
+                            'unexpected_keys' => $argValidationError['unexpected_keys'],
+                            'allowed_keys' => $argValidationError['allowed_keys'],
+                        ],
+                    ],
+                ];
+            }
+        }
+
         // Built-in self-inspection tools available to all 3 tiers (root_admin, admin, member)
         if ($toolName === 'papihost_whoami') {
             $permittedNames = array_map(
                 static fn(array $t): string => (string) $t['name'],
-                $this->getPermittedTools($context, $config)
+                $permittedTools
             );
             return [
                 'jsonrpc' => '2.0',
@@ -469,6 +508,8 @@ final class McpServer
                     'php_version' => PHP_VERSION,
                     'tier' => $tier,
                     'read_only' => $security->isReadOnly() || !empty($policy['read_only']),
+                    'tools_count' => count($permittedTools),
+                    'tools_schema_hash' => McpProtocol::computeToolsSchemaHash($permittedTools),
                     'features' => [
                         'structured_content' => true,
                         'dry_run' => true,
@@ -481,6 +522,7 @@ final class McpServer
                         'scoped_token_policies' => true,
                         'agent_self_upgrade_mcp' => true,
                         'modular_action_registry' => true,
+                        'strict_arg_validation' => true,
                     ],
                     'action_groups' => $this->actionRegistry()->groupSummary(),
                 ]),
@@ -647,6 +689,10 @@ final class McpServer
                     ];
                 }
                 $data = $app->dispatchAction($action, $payload, $security, $config);
+                if ($action === 'hub.digest' && is_array($data)) {
+                    $data['tools_count'] = count($permittedTools);
+                    $data['tools_schema_hash'] = McpProtocol::computeToolsSchemaHash($permittedTools);
+                }
             }
             $security->writeAuditLog('mcp:' . $action, 'ok', ['actor' => $actor, 'tier' => $tier]);
             return [
@@ -803,25 +849,62 @@ final class McpServer
 
         try {
             if ($uri === 'mcp://health') {
+                $permittedTools = $this->getPermittedTools($context, $config);
                 $data = [
                     'server' => 'papihost-php-mcp',
                     'version' => McpProtocol::SERVER_VERSION,
                     'protocol_version' => McpProtocol::PROTOCOL_VERSION,
                     'tier' => $tier,
                     'member_id' => $memberId !== '' ? $memberId : null,
+                    'tools_count' => count($permittedTools),
+                    'tools_schema_hash' => McpProtocol::computeToolsSchemaHash($permittedTools),
                     'server_time_utc' => gmdate('c'),
                 ];
                 return $this->resourceJsonResponse($id, $uri, $data);
             }
 
-            if ($uri === 'mcp://quotas') {
+            if ($uri === 'mcp://quotas' || $uri === 'papihost://quotas') {
                 $mailPolicy = (new MailService($config))->getPolicy();
                 $workspaceStatus = $memberId !== ''
                     ? $app->dispatchAction('workspace.status', ['member_id' => $memberId], $security, $config)
                     : null;
+                $quota = is_array($workspaceStatus) && is_array($workspaceStatus['quota'] ?? null)
+                    ? $workspaceStatus['quota']
+                    : null;
+                $hostLimits = (new WorkspaceManager($security, $config))->getUploadLimits();
+
+                $maxSingleFileBytes = (int) ($quota['max_single_file_bytes'] ?? $hostLimits['max_single_file_bytes']);
+                $workspaceQuotaBytes = (int) ($quota['workspace_quota_bytes'] ?? $quota['quota_bytes'] ?? $hostLimits['workspace_quota_bytes']);
+                $usedBytes = $quota !== null ? (int) ($quota['used_bytes'] ?? $quota['total_bytes'] ?? 0) : null;
+                $freeBytes = $quota !== null
+                    ? (int) ($quota['free_bytes'] ?? max(0, $workspaceQuotaBytes - (int) $usedBytes))
+                    : null;
+                $activeFileCount = $quota !== null
+                    ? (int) ($quota['active_file_count'] ?? $quota['vfs_entries'] ?? 0)
+                    : null;
+                $disallowedExtensions = is_array($quota['disallowed_extensions'] ?? null)
+                    ? $quota['disallowed_extensions']
+                    : $hostLimits['disallowed_extensions'];
+
                 return $this->resourceJsonResponse($id, $uri, [
                     'tier' => $tier,
                     'member_id' => $memberId !== '' ? $memberId : null,
+                    'max_single_file_bytes' => $maxSingleFileBytes,
+                    'workspace_quota_bytes' => $workspaceQuotaBytes,
+                    'used_bytes' => $usedBytes,
+                    'free_bytes' => $freeBytes,
+                    'active_file_count' => $activeFileCount,
+                    'disallowed_extensions' => $disallowedExtensions,
+                    'upload_limits' => [
+                        'max_single_file_bytes' => $maxSingleFileBytes,
+                        'max_import_zip_bytes' => (int) ($quota['max_import_zip_bytes'] ?? $hostLimits['max_import_zip_bytes']),
+                        'max_vfs_entries' => (int) ($quota['max_vfs_entries'] ?? $hostLimits['max_vfs_entries']),
+                        'workspace_quota_bytes' => $workspaceQuotaBytes,
+                        'used_bytes' => $usedBytes,
+                        'free_bytes' => $freeBytes,
+                        'active_file_count' => $activeFileCount,
+                        'disallowed_extensions' => $disallowedExtensions,
+                    ],
                     'workspace' => $workspaceStatus,
                     'email_policy' => $mailPolicy,
                     'token_policy' => $policy,
@@ -891,7 +974,10 @@ final class McpServer
             }
 
             if ($uri === 'papihost://health') {
+                $permittedTools = $this->getPermittedTools($context, $config);
                 $data = $app->dispatchAction('health', [], $security, $config);
+                $data['tools_count'] = count($permittedTools);
+                $data['tools_schema_hash'] = McpProtocol::computeToolsSchemaHash($permittedTools);
                 return $this->resourceJsonResponse($id, $uri, $data);
             }
 
@@ -1406,8 +1492,9 @@ final class McpServer
      */
     private function getPermittedTools(array $context, ?array $config = null): array
     {
+        $tier = (string) ($context['tier'] ?? 'member');
         $all = $this->getAllTools();
-        if (($context['tier'] ?? 'member') === 'root_admin') {
+        if ($tier === 'root_admin') {
             if ($config !== null && (($config['plugins']['enabled'] ?? true) !== false)) {
                 try {
                     $runtime = (new Plugins\PluginManager($config))->runtime();
@@ -1422,12 +1509,48 @@ final class McpServer
                     // Non-fatal: plugin runtime failures must never block core MCP tools/list
                 }
             }
-            return $all;
+            return $this->applyTierSchemaRequirements($all, $tier);
         }
-        return array_values(array_filter(
+        $filtered = array_values(array_filter(
             $all,
             fn(array $tool): bool => $this->isToolPermitted((string) $tool['name'], $context)
         ));
+        return $this->applyTierSchemaRequirements($filtered, $tier);
+    }
+
+    /**
+     * Keeps `member_id` optional in WorkspaceActionGroup schemas for member-scoped tokens
+     * (auto-pinned by McpServer) while marking `member_id` required for admin/root_admin tokens.
+     *
+     * @param array<int, array<string, mixed>> $tools
+     * @return array<int, array<string, mixed>>
+     */
+    private function applyTierSchemaRequirements(array $tools, string $tier): array
+    {
+        if ($tier === 'member') {
+            return $tools;
+        }
+        foreach ($tools as &$tool) {
+            $name = (string) ($tool['name'] ?? '');
+            if (!str_starts_with($name, 'papihost_workspace_')) {
+                continue;
+            }
+            $schema = $tool['inputSchema'] ?? null;
+            if (!is_array($schema)) {
+                continue;
+            }
+            $props = $schema['properties'] ?? null;
+            if (!is_array($props) || !array_key_exists('member_id', $props)) {
+                continue;
+            }
+            $required = is_array($schema['required'] ?? null) ? $schema['required'] : [];
+            if (!in_array('member_id', $required, true)) {
+                array_unshift($required, 'member_id');
+                $tool['inputSchema']['required'] = array_values($required);
+            }
+        }
+        unset($tool);
+        return $tools;
     }
 
     /**
@@ -1529,13 +1652,18 @@ final class McpServer
      * @param string[] $required
      * @return array<string, mixed>
      */
-    private function toolDef(string $name, string $description, array $properties = [], array $required = []): array
-    {
-        return $this->compileToolSpec(Actions\ToolSpec::def($name, $description, $properties, $required));
+    private function toolDef(
+        string $name,
+        string $description,
+        array $properties = [],
+        array $required = [],
+        bool $additionalProperties = false
+    ): array {
+        return $this->compileToolSpec(Actions\ToolSpec::def($name, $description, $properties, $required, $additionalProperties));
     }
 
     /**
-     * @param array{name: string, description: string, properties: array<string, array<string, mixed>>, required: string[]} $spec
+     * @param array{name: string, description: string, properties: array<string, array<string, mixed>>, required: string[], additionalProperties?: bool} $spec
      * @return array<string, mixed>
      */
     private function compileToolSpec(array $spec): array
@@ -1699,6 +1827,10 @@ final class McpServer
                 'bcc' => ['type' => 'string'],
                 'reply_to' => ['type' => 'string'],
                 'from_name' => ['type' => 'string'],
+                'idempotency_key' => ['type' => 'string'],
+                'vfs_attachments' => ['type' => 'array', 'items' => ['type' => 'string']],
+                'dry_run' => ['type' => 'boolean'],
+                'sandbox' => ['type' => 'boolean'],
             ], ['to', 'subject']),
             $this->toolDef('papihost_schedules_tick', 'Claim and execute all due scheduled webhooks immediately (authenticated HTTP cron trigger).', [
                 'limit' => ['type' => 'integer', 'description' => 'Maximum due schedules to process (1-100, default 20).'],
@@ -1718,7 +1850,10 @@ final class McpServer
                 'role_expires_at' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC expiration when role is admin.'],
                 'admin_expires_in_hours' => ['type' => 'number'],
                 'admin_expires_in_days' => ['type' => 'number'],
+                'status' => ['type' => 'string', 'enum' => ['active', 'suspended']],
                 'quota_mb' => ['type' => 'integer'],
+                'quota_bytes' => ['type' => 'integer'],
+                'metadata' => ['type' => 'object'],
             ], ['name', 'email']),
             $this->toolDef('papihost_update_member', 'Update member status, quota, or profile fields (role changes require root_admin).', [
                 'member_id' => ['type' => 'string'],
@@ -1726,8 +1861,12 @@ final class McpServer
                 'email' => ['type' => 'string'],
                 'role' => ['type' => 'string', 'enum' => ['member', 'admin']],
                 'role_expires_at' => ['type' => 'string'],
+                'admin_expires_in_hours' => ['type' => 'number'],
+                'admin_expires_in_days' => ['type' => 'number'],
                 'status' => ['type' => 'string', 'enum' => ['active', 'suspended']],
                 'quota_mb' => ['type' => 'integer'],
+                'quota_bytes' => ['type' => 'integer'],
+                'metadata' => ['type' => 'object'],
             ], ['member_id']),
             $this->toolDef('papihost_delete_member', 'Delete a member, remove their MCP tokens, and optionally purge their isolated workspace.', [
                 'member_id' => ['type' => 'string'],

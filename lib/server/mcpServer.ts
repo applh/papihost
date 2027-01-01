@@ -27,6 +27,9 @@ import { runAgentSelfUpgrade, type AgentUpgradeStep } from './agentUpgrade';
 import { listPublicHosts, recordActivity } from './hosts';
 import {
   classifyError,
+  computeToolsSchemaHash,
+  DEFAULT_WORKSPACE_MAX_SINGLE_FILE_BYTES,
+  DEFAULT_WORKSPACE_QUOTA_BYTES,
   enforceMcpTokenPolicy,
   inferToolAnnotations,
   inferToolOutputSchema,
@@ -36,6 +39,8 @@ import {
   normalizeMcpArgs,
   toolError,
   toolSuccess,
+  validateToolArguments,
+  WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS,
   type McpTokenPolicy,
   type McpToolResultEnvelope,
 } from './mcpProtocol';
@@ -3037,11 +3042,117 @@ export function getPermittedToolsForScope(scope: McpTokenScope, policy?: McpToke
     ? baseTools.filter((tool) => enforceMcpTokenPolicy(policy, tool.name, {}).ok)
     : baseTools;
 
-  return filtered.map((tool) => ({
-    ...tool,
-    annotations: inferToolAnnotations(tool.name),
-    outputSchema: inferToolOutputSchema(tool.name),
-  }));
+  return filtered.map((tool) => {
+    const rawSchema = tool.inputSchema as {
+      readonly type: 'object';
+      readonly properties: Record<string, unknown>;
+      readonly required?: readonly string[];
+      readonly additionalProperties?: boolean;
+    };
+    let inputSchema: {
+      readonly type: 'object';
+      readonly properties: Record<string, unknown>;
+      readonly required?: readonly string[];
+      readonly additionalProperties?: boolean;
+    } = rawSchema;
+    if (
+      scope.kind === 'admin' &&
+      tool.name.startsWith('papihost_workspace_') &&
+      rawSchema &&
+      typeof rawSchema === 'object' &&
+      rawSchema.properties &&
+      'member_id' in rawSchema.properties
+    ) {
+      const existingReq = Array.isArray(rawSchema.required) ? [...rawSchema.required] : [];
+      if (!existingReq.includes('member_id')) {
+        inputSchema = {
+          ...rawSchema,
+          required: ['member_id', ...existingReq],
+        };
+      }
+    }
+    return {
+      ...tool,
+      inputSchema,
+      annotations: inferToolAnnotations(tool.name),
+      outputSchema: inferToolOutputSchema(tool.name),
+    };
+  });
+}
+
+function enrichWorkspaceQuotaPayload(raw: unknown): Record<string, unknown> {
+  const base: Record<string, unknown> =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? { ...(raw as Record<string, unknown>) }
+      : {};
+  const existingQuota =
+    base.quota && typeof base.quota === 'object' && !Array.isArray(base.quota)
+      ? { ...(base.quota as Record<string, unknown>) }
+      : {};
+
+  const maxSingleFileBytes =
+    typeof existingQuota.max_single_file_bytes === 'number'
+      ? existingQuota.max_single_file_bytes
+      : DEFAULT_WORKSPACE_MAX_SINGLE_FILE_BYTES;
+  const workspaceQuotaBytes =
+    typeof existingQuota.workspace_quota_bytes === 'number'
+      ? existingQuota.workspace_quota_bytes
+      : typeof existingQuota.quota_bytes === 'number'
+        ? existingQuota.quota_bytes
+        : typeof existingQuota.limit_bytes === 'number'
+          ? existingQuota.limit_bytes
+          : DEFAULT_WORKSPACE_QUOTA_BYTES;
+  const usedBytes =
+    typeof existingQuota.used_bytes === 'number'
+      ? existingQuota.used_bytes
+      : typeof existingQuota.total_bytes === 'number'
+        ? existingQuota.total_bytes
+        : 0;
+  const freeBytes =
+    typeof existingQuota.free_bytes === 'number'
+      ? existingQuota.free_bytes
+      : typeof existingQuota.remaining_bytes === 'number'
+        ? existingQuota.remaining_bytes
+        : Math.max(0, workspaceQuotaBytes - usedBytes);
+  const activeFileCount =
+    typeof existingQuota.active_file_count === 'number'
+      ? existingQuota.active_file_count
+      : typeof existingQuota.vfs_entries === 'number'
+        ? existingQuota.vfs_entries
+        : typeof existingQuota.vfs_entry_count === 'number'
+          ? existingQuota.vfs_entry_count
+          : 0;
+  const disallowedExtensions = Array.isArray(existingQuota.disallowed_extensions)
+    ? existingQuota.disallowed_extensions
+    : [...WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS];
+
+  const normalizedQuota: Record<string, unknown> = {
+    ...existingQuota,
+    max_single_file_bytes: maxSingleFileBytes,
+    quota_bytes: workspaceQuotaBytes,
+    workspace_quota_bytes: workspaceQuotaBytes,
+    total_bytes: usedBytes,
+    used_bytes: usedBytes,
+    free_bytes: freeBytes,
+    active_file_count: activeFileCount,
+    disallowed_extensions: disallowedExtensions,
+  };
+
+  return {
+    ...base,
+    quota: normalizedQuota,
+    upload_limits: {
+      ...(base.upload_limits && typeof base.upload_limits === 'object' && !Array.isArray(base.upload_limits)
+        ? (base.upload_limits as Record<string, unknown>)
+        : {}),
+      max_single_file_bytes: maxSingleFileBytes,
+      workspace_quota_bytes: workspaceQuotaBytes,
+      used_bytes: usedBytes,
+      free_bytes: freeBytes,
+      active_file_count: activeFileCount,
+      disallowed_extensions: disallowedExtensions,
+    },
+  };
 }
 
 export const MCP_PROMPTS = [
@@ -3301,12 +3412,15 @@ async function executeTool(
 
   if (name === 'papihost_server_status') {
     const hosts = scope.kind === 'admin' ? listPublicHosts() : [];
+    const permittedTools = getPermittedToolsForScope(scope, policy);
     const statusPayload: Record<string, unknown> = {
       ok: true,
       server: MCP_SERVER_NAME,
       version: MCP_SERVER_VERSION,
       protocolVersion: MCP_PROTOCOL_VERSION,
       scope: scope.kind,
+      tools_count: permittedTools.length,
+      tools_schema_hash: computeToolsSchemaHash(permittedTools),
       discoveryUrl: '/.well-known/mcp.json',
       capabilities: {
         structuredContent: true,
@@ -3319,6 +3433,7 @@ async function executeTool(
         mariadbBatch: true,
         sqliteBatch: true,
         agentHub: true,
+        strictArgValidation: true,
       },
       ...(scope.kind === 'admin' ? { registeredHostsCount: hosts.length } : {}),
     };
@@ -3381,22 +3496,43 @@ async function executeTool(
       }
       const forwardPayload: Record<string, unknown> = { ...args };
       delete forwardPayload.host_id;
-      return invokeHostAction(invokeAgent, targetHostId, remoteAction, forwardPayload, actor);
+      const remoteResult = await invokeHostAction(invokeAgent, targetHostId, remoteAction, forwardPayload, actor);
+      if (name === 'papihost_hub_digest' && !remoteResult.isError) {
+        const sc = remoteResult.structuredContent;
+        if (typeof sc.tools_count !== 'number' || typeof sc.tools_schema_hash !== 'string') {
+          const permittedTools = getPermittedToolsForScope(scope, policy);
+          return toolSuccess({
+            ...sc,
+            tools_count: typeof sc.tools_count === 'number' ? sc.tools_count : permittedTools.length,
+            tools_schema_hash:
+              typeof sc.tools_schema_hash === 'string'
+                ? sc.tools_schema_hash
+                : computeToolsSchemaHash(permittedTools),
+          });
+        }
+      }
+      return remoteResult;
     }
 
     try {
       let data: unknown;
       switch (name) {
-        case 'papihost_hub_digest':
-          data = getHubDigest(
-            {
-              updated_since: typeof args.updated_since === 'string' ? args.updated_since : undefined,
-              tag: typeof args.tag === 'string' ? args.tag : undefined,
-              limit: typeof args.limit === 'number' ? args.limit : undefined,
-            },
-            hubActor
-          );
+        case 'papihost_hub_digest': {
+          const permittedTools = getPermittedToolsForScope(scope, policy);
+          data = {
+            ...getHubDigest(
+              {
+                updated_since: typeof args.updated_since === 'string' ? args.updated_since : undefined,
+                tag: typeof args.tag === 'string' ? args.tag : undefined,
+                limit: typeof args.limit === 'number' ? args.limit : undefined,
+              },
+              hubActor
+            ),
+            tools_count: permittedTools.length,
+            tools_schema_hash: computeToolsSchemaHash(permittedTools),
+          };
           break;
+        }
         case 'papihost_hub_activity':
           data = getHubActivity(
             {
@@ -4260,7 +4396,11 @@ async function executeTool(
     if (!wsMapped) {
       return toolError('VALIDATION_ERROR', `Unknown workspace MCP tool: ${name}`);
     }
-    return invokeHostAction(invokeAgent, hostId, wsMapped.action, wsMapped.payload, actor);
+    const wsResult = await invokeHostAction(invokeAgent, hostId, wsMapped.action, wsMapped.payload, actor);
+    if (name === 'papihost_workspace_status' && !wsResult.isError) {
+      return toolSuccess(enrichWorkspaceQuotaPayload(wsResult.structuredContent));
+    }
+    return wsResult;
   }
 
   // --- MariaDB Multi-Database & Access Governance tools (Admin Scope Only) ---
@@ -5159,7 +5299,7 @@ export async function handleMcpJsonRpc(
     case 'tools/call': {
       const toolName = typeof params.name === 'string' ? params.name : '';
       const toolArgs =
-        params.arguments && typeof params.arguments === 'object'
+        params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
           ? (params.arguments as Record<string, unknown>)
           : {};
       if (!toolName) {
@@ -5168,6 +5308,30 @@ export async function handleMcpJsonRpc(
           id,
           error: { code: -32602, message: 'Missing required tool name.' },
         };
+      }
+      if (isToolPermitted(toolName, scope)) {
+        const permittedToolDef =
+          getPermittedToolsForScope(scope, options?.policy).find((t) => t.name === toolName) ??
+          MCP_TOOLS.find((t) => t.name === toolName);
+        if (permittedToolDef) {
+          const argValidation = validateToolArguments(toolName, toolArgs, permittedToolDef);
+          if (!argValidation.ok) {
+            return {
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: -32602,
+                message: argValidation.message,
+                data: {
+                  code: 'VALIDATION_ERROR',
+                  tool: toolName,
+                  unexpected_keys: argValidation.unexpected_keys,
+                  allowed_keys: argValidation.allowed_keys,
+                },
+              },
+            };
+          }
+        }
       }
       const result = await executeTool(
         toolName,
@@ -5372,7 +5536,18 @@ export async function handleMcpJsonRpc(
         }
       }
 
-      if (uri === 'mcp://health') {
+      if (uri === 'mcp://health' || uri === 'papihost://health') {
+        if (uri === 'papihost://health' && scope.kind === 'member') {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: {
+              code: -32001,
+              message: 'Host-level resources are restricted for member-scoped tokens.',
+            },
+          };
+        }
+        const permittedTools = getPermittedToolsForScope(scope, options?.policy);
         return {
           jsonrpc: '2.0',
           id,
@@ -5389,7 +5564,11 @@ export async function handleMcpJsonRpc(
                     protocolVersion: MCP_PROTOCOL_VERSION,
                     actor,
                     scope: scope.kind,
+                    tools_count: permittedTools.length,
+                    tools_schema_hash: computeToolsSchemaHash(permittedTools),
                     policy: options?.policy ?? null,
+                    server_time_utc: new Date().toISOString(),
+                    ...(scope.kind === 'admin' ? { registeredHostsCount: listPublicHosts().length } : {}),
                   },
                   null,
                   2
@@ -5400,7 +5579,65 @@ export async function handleMcpJsonRpc(
         };
       }
 
-      if (uri === 'mcp://quotas' || uri === 'mcp://sqlite/databases' || uri.startsWith('mcp://sqlite/') || uri.startsWith('mcp://vfs/')) {
+      if (uri === 'mcp://quotas' || uri === 'papihost://quotas') {
+        if (scope.kind !== 'member') {
+          const defaultPayload = {
+            scope: 'admin',
+            member_id: null,
+            max_single_file_bytes: DEFAULT_WORKSPACE_MAX_SINGLE_FILE_BYTES,
+            workspace_quota_bytes: DEFAULT_WORKSPACE_QUOTA_BYTES,
+            used_bytes: null,
+            free_bytes: null,
+            active_file_count: null,
+            disallowed_extensions: [...WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS],
+            upload_limits: {
+              max_single_file_bytes: DEFAULT_WORKSPACE_MAX_SINGLE_FILE_BYTES,
+              workspace_quota_bytes: DEFAULT_WORKSPACE_QUOTA_BYTES,
+              used_bytes: null,
+              free_bytes: null,
+              active_file_count: null,
+              disallowed_extensions: [...WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS],
+            },
+            workspace: null,
+            token_policy: options?.policy ?? null,
+          };
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(defaultPayload, null, 2) }],
+            },
+          };
+        }
+        const res = await invokeAgent(scope.hostId, 'workspace.status', { member_id: scope.memberId }, actor);
+        if (!res.ok) {
+          return { jsonrpc: '2.0', id, error: { code: -32002, message: res.error || 'Failed to read workspace quotas.' } };
+        }
+        const enriched = enrichWorkspaceQuotaPayload(res.data);
+        const quota = enriched.quota as Record<string, unknown>;
+        const quotaResponse = {
+          ...enriched,
+          scope: 'member',
+          member_id: scope.memberId,
+          max_single_file_bytes: quota.max_single_file_bytes,
+          workspace_quota_bytes: quota.workspace_quota_bytes,
+          used_bytes: quota.used_bytes,
+          free_bytes: quota.free_bytes,
+          active_file_count: quota.active_file_count,
+          disallowed_extensions: quota.disallowed_extensions,
+          workspace: enriched,
+          token_policy: options?.policy ?? null,
+        };
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(quotaResponse, null, 2) }],
+          },
+        };
+      }
+
+      if (uri === 'mcp://sqlite/databases' || uri.startsWith('mcp://sqlite/') || uri.startsWith('mcp://vfs/')) {
         if (scope.kind !== 'member') {
           return {
             jsonrpc: '2.0',
@@ -5413,20 +5650,6 @@ export async function handleMcpJsonRpc(
         }
         const hostId = scope.hostId;
         const memberId = scope.memberId;
-
-        if (uri === 'mcp://quotas') {
-          const res = await invokeAgent(hostId, 'workspace.status', { member_id: memberId }, actor);
-          if (!res.ok) {
-            return { jsonrpc: '2.0', id, error: { code: -32002, message: res.error || 'Failed to read workspace quotas.' } };
-          }
-          return {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(res.data, null, 2) }],
-            },
-          };
-        }
 
         if (uri === 'mcp://sqlite/databases') {
           const res = await invokeAgent(hostId, 'workspace.db.list', { member_id: memberId }, actor);

@@ -123,6 +123,27 @@ final class PluginManager
      */
     public function validateManifest(array $payload): array
     {
+        $allowedKeys = ['manifest', 'manifest_json', 'php_code'];
+        $unexpected = [];
+        foreach (array_keys($payload) as $key) {
+            $k = (string) $key;
+            if (!in_array($k, $allowedKeys, true)) {
+                $unexpected[] = $k;
+            }
+        }
+        if (count($unexpected) > 0) {
+            sort($unexpected, SORT_STRING);
+            $hint = in_array('code', $unexpected, true)
+                ? ' Use "php_code" instead of "code" so static PHP security scanning is never bypassed.'
+                : '';
+            throw new \InvalidArgumentException(sprintf(
+                'Unexpected argument(s) for plugins.validate: %s. Allowed arguments: %s.%s',
+                implode(', ', $unexpected),
+                implode(', ', $allowedKeys),
+                $hint
+            ));
+        }
+
         $raw = $payload['manifest'] ?? null;
         if ($raw === null && isset($payload['manifest_json']) && is_string($payload['manifest_json'])) {
             $decoded = json_decode($payload['manifest_json'], true);

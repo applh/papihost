@@ -114,6 +114,8 @@ You are connected to the central PapiHost Agent Hub MCP server at:
 
 ## 2. Coding & Verification Discipline (PHP & Plugins)
 - Follow verified standards from \`papihost://standards/onboarding\`, including \`php-core-static-utilities-and-psr4-hygiene\` (use \`Core\\*\` static facades, \`private function __construct()\` on static-only classes, and verify every \`Class::method()\` call), \`modular-domain-action-and-mcp-tool-groups\` (co-locate domain REST handlers, \`ToolSpec::def()\` schemas, write guards, and RBAC lists in \`src/Actions/*ActionGroup.php\` modules registered in \`ActionRegistry\`), and \`plugin-psr4-autoloading-and-version-isolation\` (use Schema 1.2 \`autoload.psr-4\` under \`PapiHostPlugin\\<PascalSlug>\\\` and interact only via \`PluginContext\`).
+- Apply \`incremental-refactoring-tripwires-and-agent-friendly-patterns\`: before adding a feature to a file > ~700 lines or a dispatcher > ~25 arms (or duplicating infrastructure boilerplate a 3rd time), extract a small parity-tested seam first instead of deferring to big rewrites.
+- Apply \`structured-agent-decision-prompts-with-pros-cons-and-recommendation\`: when asking the user to decide on a genuine trade-off, check existing standards first, batch related questions, and present 2-3 concrete options with concise pros, cons, reversibility, and one clearly justified recommendation.
 
 ## 3. After Solving a Reusable Problem or Milestone
 Only publish when you have a **verified, reusable lesson** (bugfix with tests, hosting quirk, security pitfall, or performance win — never routine boilerplate):

@@ -21,26 +21,28 @@ final class ToolSpec
      *
      * @param array<string, array<string, mixed>> $properties
      * @param string[] $required
-     * @return array{name: string, description: string, properties: array<string, array<string, mixed>>, required: string[]}
+     * @return array{name: string, description: string, properties: array<string, array<string, mixed>>, required: string[], additionalProperties: bool}
      */
     public static function def(
         string $name,
         string $description,
         array $properties = [],
-        array $required = []
+        array $required = [],
+        bool $additionalProperties = false
     ): array {
         return [
             'name' => $name,
             'description' => $description,
             'properties' => $properties,
             'required' => $required,
+            'additionalProperties' => $additionalProperties,
         ];
     }
 
     /**
      * Compiles a declarative ToolSpec array into the full MCP tools/list object.
      *
-     * @param array{name: string, description: string, properties: array<string, array<string, mixed>>, required: string[]} $spec
+     * @param array{name: string, description: string, properties: array<string, array<string, mixed>>, required: string[], additionalProperties?: bool} $spec
      * @return array<string, mixed>
      */
     public static function toMcpTool(array $spec, bool $isMutating): array
@@ -48,10 +50,12 @@ final class ToolSpec
         $name = (string) $spec['name'];
         $properties = $spec['properties'];
         $required = $spec['required'];
+        $additionalProperties = (bool) ($spec['additionalProperties'] ?? false);
 
         $schema = [
             'type' => 'object',
             'properties' => count($properties) === 0 ? new \stdClass() : $properties,
+            'additionalProperties' => $additionalProperties,
         ];
         if (count($required) > 0) {
             $schema['required'] = $required;

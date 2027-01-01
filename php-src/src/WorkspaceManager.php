@@ -97,7 +97,25 @@ final class WorkspaceManager
     }
 
     /**
-     * Lightweight usage snapshot included in member listings.
+     * Host-level workspace upload limit defaults (useful for admin callers reading mcp://quotas
+     * without a bound member workspace).
+     *
+     * @return array<string, mixed>
+     */
+    public function getUploadLimits(?int $quotaBytes = null): array
+    {
+        $resolvedQuota = $quotaBytes ?? MemberManager::DEFAULT_QUOTA_BYTES;
+        return [
+            'max_single_file_bytes' => $this->maxSingleFileBytes(),
+            'max_import_zip_bytes' => $this->maxImportZipBytes(),
+            'max_vfs_entries' => $this->maxVfsEntries(),
+            'workspace_quota_bytes' => $resolvedQuota,
+            'disallowed_extensions' => BinaryUploadValidator::disallowedExtensions(),
+        ];
+    }
+
+    /**
+     * Lightweight usage snapshot included in member listings, workspace.status, and mcp://quotas.
      *
      * @return array<string, mixed>
      */
@@ -112,25 +130,34 @@ final class WorkspaceManager
 
         $vfsInfo = $this->inspectZipStats($dirs['zip']);
         $totalBytes = $dbBytes + $vfsInfo['archive_bytes'];
+        $freeBytes = max(0, $quotaBytes - $totalBytes);
+        $activeFileCount = $this->countActiveVfsEntries($dirs, $vfsInfo['entries']);
+        $maxSingleFileBytes = $this->maxSingleFileBytes();
+        $disallowedExtensions = BinaryUploadValidator::disallowedExtensions();
 
         return [
             'db_count' => count($dbFiles),
             'max_dbs' => $this->maxDbsPerMember(),
             'db_bytes' => $dbBytes,
             'vfs_entries' => $vfsInfo['entries'],
+            'active_file_count' => $activeFileCount,
             'max_vfs_entries' => $this->maxVfsEntries(),
             'vfs_bytes' => $vfsInfo['archive_bytes'],
             'vfs_uncompressed_bytes' => $vfsInfo['uncompressed_bytes'],
-            'max_single_file_bytes' => $this->maxSingleFileBytes(),
+            'max_single_file_bytes' => $maxSingleFileBytes,
             'max_import_zip_bytes' => $this->maxImportZipBytes(),
             'total_bytes' => $totalBytes,
+            'used_bytes' => $totalBytes,
             'quota_bytes' => $quotaBytes,
+            'workspace_quota_bytes' => $quotaBytes,
+            'free_bytes' => $freeBytes,
             'usage_percent' => $quotaBytes > 0 ? round(min(100, ($totalBytes / $quotaBytes) * 100), 1) : 0.0,
+            'disallowed_extensions' => $disallowedExtensions,
         ];
     }
 
     /**
-     * Detailed workspace status including database list and VFS summary.
+     * Detailed workspace status including database list, quota metrics, and upload limits.
      *
      * @return array<string, mixed>
      */
@@ -143,10 +170,44 @@ final class WorkspaceManager
         return [
             'member_id' => $memberId,
             'quota' => $metrics,
+            'upload_limits' => [
+                'max_single_file_bytes' => $metrics['max_single_file_bytes'],
+                'max_import_zip_bytes' => $metrics['max_import_zip_bytes'],
+                'max_vfs_entries' => $metrics['max_vfs_entries'],
+                'workspace_quota_bytes' => $metrics['workspace_quota_bytes'],
+                'used_bytes' => $metrics['used_bytes'],
+                'free_bytes' => $metrics['free_bytes'],
+                'active_file_count' => $metrics['active_file_count'],
+                'disallowed_extensions' => $metrics['disallowed_extensions'],
+            ],
             'databases' => $dbs['databases'],
             'vfs_available' => class_exists(ZipArchive::class),
             'sqlite_available' => extension_loaded('pdo_sqlite'),
         ];
+    }
+
+    /**
+     * Counts non-expired active VFS files without mutating disk (safe in read-only mode).
+     *
+     * @param array{root: string, db: string, vfs: string, zip: string, lock: string} $dirs
+     */
+    private function countActiveVfsEntries(array $dirs, int $totalZipEntries): int
+    {
+        if ($totalZipEntries <= 0) {
+            return 0;
+        }
+        try {
+            $pdo = $this->openVfsMetaDb($dirs);
+            if ($pdo === null) {
+                return $totalZipEntries;
+            }
+            $stmt = $pdo->prepare('SELECT COUNT(*) FROM vfs_meta WHERE expires_at IS NOT NULL AND expires_at <= ?');
+            $stmt->execute([time()]);
+            $expiredCount = (int) $stmt->fetchColumn();
+            return max(0, $totalZipEntries - $expiredCount);
+        } catch (\Throwable) {
+            return $totalZipEntries;
+        }
     }
 
     // -------------------------------------------------------------------------

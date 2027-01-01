@@ -4,6 +4,9 @@ import { NextRequest } from 'next/server';
 import {
   buildWellKnownManifest,
   classifyError,
+  computeToolsSchemaHash,
+  DEFAULT_WORKSPACE_MAX_SINGLE_FILE_BYTES,
+  DEFAULT_WORKSPACE_QUOTA_BYTES,
   enforceMcpTokenPolicy,
   inferToolAnnotations,
   MCP_PROTOCOL_VERSION,
@@ -12,6 +15,8 @@ import {
   sanitizeMcpPolicy,
   toolError,
   toolSuccess,
+  validateToolArguments,
+  WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS,
 } from './mcpProtocol';
 import { createMcpToken, revokeMcpToken, verifyMcpAccess } from './security';
 
@@ -342,3 +347,173 @@ test('Control Plane token issuance, verification, expiration, revocation, and PA
     }
   }
 });
+
+test('computeToolsSchemaHash is deterministic across tool and key ordering and reacts to schema changes', () => {
+  const toolA = {
+    name: 'papihost_alpha',
+    description: 'Alpha tool',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        zeta: { type: 'string', description: 'Z' },
+        alpha: { type: 'number', description: 'A' },
+      },
+      required: ['alpha'],
+      additionalProperties: false,
+    },
+  };
+  const toolB = {
+    name: 'papihost_beta',
+    description: 'Beta tool',
+    inputSchema: {
+      additionalProperties: false,
+      required: ['beta'],
+      properties: {
+        beta: { description: 'B', type: 'boolean' },
+      },
+      type: 'object',
+    },
+  };
+
+  const hash1 = computeToolsSchemaHash([toolA, toolB]);
+  const hash2 = computeToolsSchemaHash([
+    {
+      description: 'Beta tool',
+      name: 'papihost_beta',
+      inputSchema: {
+        type: 'object',
+        properties: { beta: { type: 'boolean', description: 'B' } },
+        required: ['beta'],
+        additionalProperties: false,
+      },
+    },
+    {
+      inputSchema: {
+        additionalProperties: false,
+        required: ['alpha'],
+        properties: {
+          alpha: { description: 'A', type: 'number' },
+          zeta: { description: 'Z', type: 'string' },
+        },
+        type: 'object',
+      },
+      name: 'papihost_alpha',
+      description: 'Alpha tool',
+    },
+  ]);
+
+  assert.match(hash1, /^[a-f0-9]{64}$/);
+  assert.equal(hash1, hash2);
+
+  // Mutating any schema field changes the hash
+  const hashMutated = computeToolsSchemaHash([
+    toolA,
+    {
+      ...toolB,
+      inputSchema: {
+        ...toolB.inputSchema,
+        required: [],
+      },
+    },
+  ]);
+  assert.notEqual(hash1, hashMutated);
+});
+
+test('validateToolArguments enforces strict argument checking while preserving declared aliases', () => {
+  const validateDef = {
+    name: 'papihost_plugins_validate',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        hostId: { type: 'string' },
+        manifest: { type: 'object' },
+        manifest_json: { type: 'string' },
+        php_code: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  };
+
+  // Passing `code` instead of `php_code` must be rejected with an actionable hint
+  const badCode = validateToolArguments('papihost_plugins_validate', { code: '<?php exec("id");' }, validateDef);
+  assert.equal(badCode.ok, false);
+  if (!badCode.ok) {
+    assert.deepEqual(badCode.unexpected_keys, ['code']);
+    assert.ok(badCode.allowed_keys.includes('php_code'));
+    assert.match(badCode.message, /php_code/);
+  }
+
+  // Valid php_code passes
+  assert.equal(
+    validateToolArguments('papihost_plugins_validate', { php_code: '<?php echo 1;' }, validateDef).ok,
+    true
+  );
+
+  // Declared camelCase/shorthand aliases whose canonical target exists on the tool are allowed
+  const dbBatchDef = {
+    name: 'papihost_workspace_db_batch',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        member_id: { type: 'string' },
+        db_name: { type: 'string' },
+        statements: { type: 'array' },
+        dry_run: { type: 'boolean' },
+        auto_create: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  };
+  assert.equal(
+    validateToolArguments(
+      'papihost_workspace_db_batch',
+      { db: 'main', dryRun: true, autoCreate: true, memberId: 'ada', statements: [] },
+      dbBatchDef,
+      true
+    ).ok,
+    true
+  );
+
+  // Alias whose canonical target does NOT exist on that tool must still be rejected
+  const badAlias = validateToolArguments(
+    'papihost_plugins_validate',
+    { db: 'main' },
+    validateDef,
+    false
+  );
+  assert.equal(badAlias.ok, false);
+  if (!badAlias.ok) {
+    assert.deepEqual(badAlias.unexpected_keys, ['db']);
+  }
+
+  // Mutating tool rejects unknown arguments even if additionalProperties is omitted
+  const mutatingWithoutFlag = {
+    name: 'papihost_workspace_vfs_write',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        content: { type: 'string' },
+      },
+    },
+  };
+  const mutatingErr = validateToolArguments(
+    'papihost_workspace_vfs_write',
+    { path: 'a.txt', content: 'ok', sneaky: true },
+    mutatingWithoutFlag,
+    true
+  );
+  assert.equal(mutatingErr.ok, false);
+  if (!mutatingErr.ok) {
+    assert.deepEqual(mutatingErr.unexpected_keys, ['sneaky']);
+  }
+
+  // Workspace upload limit constants sanity check (25 MB matches PHP MemberManager::DEFAULT_QUOTA_BYTES)
+  assert.equal(DEFAULT_WORKSPACE_QUOTA_BYTES, 25 * 1024 * 1024);
+  assert.equal(DEFAULT_WORKSPACE_MAX_SINGLE_FILE_BYTES, 25 * 1024 * 1024);
+  assert.equal(WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS.length, 46);
+  assert.ok(WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS.includes('php'));
+  assert.ok(WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS.includes('svg'));
+  assert.equal(WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS.includes('bin'), false);
+});
+

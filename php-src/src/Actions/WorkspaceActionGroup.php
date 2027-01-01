@@ -530,39 +530,47 @@ final class WorkspaceActionGroup implements ActionGroupInterface
 
     public function mcpToolSpecs(): array
     {
+        $memberIdProp = [
+            'type' => 'string',
+            'description' => 'Target member ID (optional when authenticated with a member-scoped token, which is automatically pinned; required for admin tokens).',
+        ];
+
         return [
-            ToolSpec::def('papihost_workspace_status', 'Inspect storage usage, databases, and VFS summary for a member workspace.', [
-                'member_id' => ['type' => 'string'],
-            ], ['member_id']),
+            ToolSpec::def('papihost_workspace_status', 'Inspect storage usage, upload limits, databases, and VFS summary for a member workspace.', [
+                'member_id' => $memberIdProp,
+            ]),
             ToolSpec::def('papihost_workspace_db_list', 'List SQLite databases inside a member workspace.', [
-                'member_id' => ['type' => 'string'],
-            ], ['member_id']),
+                'member_id' => $memberIdProp,
+            ]),
             ToolSpec::def('papihost_workspace_db_create', 'Create a named SQLite database inside a member workspace.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'db_name' => ['type' => 'string'],
-            ], ['member_id', 'db_name']),
+            ], ['db_name']),
             ToolSpec::def('papihost_workspace_db_drop', 'Drop a named SQLite database inside a member workspace.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'db_name' => ['type' => 'string'],
-            ], ['member_id', 'db_name']),
+            ], ['db_name']),
             ToolSpec::def('papihost_workspace_db_query', 'List tables, describe schema, or run parameterized SQL on a member SQLite database.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'db_name' => ['type' => 'string'],
                 'mode' => ['type' => 'string', 'enum' => ['tables', 'describe', 'query']],
                 'table' => ['type' => 'string'],
                 'sql' => ['type' => 'string'],
                 'params' => ['type' => 'array'],
                 'max_rows' => ['type' => 'integer'],
-            ], ['member_id']),
+                'auto_create' => ['type' => 'boolean'],
+                'read_only' => ['type' => 'boolean'],
+                'dry_run' => ['type' => 'boolean'],
+            ]),
             ToolSpec::def('papihost_workspace_db_query_readonly', 'Execute a driver-enforced read-only SQLite query (PRAGMA query_only=ON) inside a member workspace.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'db_name' => ['type' => 'string'],
                 'sql' => ['type' => 'string'],
                 'params' => ['type' => 'array'],
                 'max_rows' => ['type' => 'integer'],
             ], ['sql']),
             ToolSpec::def('papihost_workspace_db_batch', 'Execute up to 250 parameterized SQLite statements atomically inside a single BEGIN IMMEDIATE transaction with optional auto_create, read_only, and dry_run.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'db_name' => ['type' => 'string'],
                 'statements' => ['type' => 'array', 'items' => ['type' => 'object']],
                 'auto_create' => ['type' => 'boolean'],
@@ -570,55 +578,59 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                 'dry_run' => ['type' => 'boolean'],
             ], ['statements']),
             ToolSpec::def('papihost_workspace_db_info', 'Return SQLite version, file size, page stats, journal mode, table row counts, and FTS5 availability for a workspace database.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'db_name' => ['type' => 'string'],
             ]),
             ToolSpec::def('papihost_workspace_db_backup_to_vfs', 'Snapshot a member SQLite database directly into the member ZIP VFS with SHA-256 digest and optional dry_run.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'db_name' => ['type' => 'string'],
                 'vfs_path' => ['type' => 'string'],
                 'dry_run' => ['type' => 'boolean'],
             ]),
             ToolSpec::def('papihost_workspace_mariadb_list', 'List MariaDB databases granted to a member workspace.', [
-                'member_id' => ['type' => 'string'],
-            ], ['member_id']),
+                'member_id' => $memberIdProp,
+            ]),
             ToolSpec::def('papihost_workspace_mariadb_query', 'List tables, describe schema, or run a grant-scoped parameterized SQL query against a MariaDB database assigned to a member workspace.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'alias' => ['type' => 'string'],
                 'mode' => ['type' => 'string', 'enum' => ['tables', 'describe', 'query']],
                 'table' => ['type' => 'string'],
                 'sql' => ['type' => 'string'],
                 'params' => ['type' => 'array'],
                 'max_rows' => ['type' => 'integer'],
-            ], ['member_id', 'alias']),
+            ], ['alias']),
             ToolSpec::def('papihost_workspace_mariadb_batch', 'Execute up to 250 parameterized MariaDB statements atomically in a single transaction against a granted workspace alias.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'alias' => ['type' => 'string'],
                 'statements' => ['type' => 'array', 'items' => ['type' => 'object']],
                 'read_only' => ['type' => 'boolean'],
                 'dry_run' => ['type' => 'boolean'],
             ], ['alias', 'statements']),
             ToolSpec::def('papihost_workspace_vfs_list', 'List files stored inside a member ZIP virtual filesystem.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'prefix' => ['type' => 'string'],
                 'search' => ['type' => 'string'],
-            ], ['member_id']),
+            ]),
             ToolSpec::def('papihost_workspace_vfs_read', 'Read a file from a member ZIP virtual filesystem.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'path' => ['type' => 'string'],
-            ], ['member_id', 'path']),
+            ], ['path']),
             ToolSpec::def('papihost_workspace_vfs_stat', 'Return O(1) metadata (size, sha256 ETag, mime_type, mtime, expires_at) for a file inside workspace.zip.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'path' => ['type' => 'string'],
             ], ['path']),
             ToolSpec::def('papihost_workspace_vfs_write', 'Write or update a file inside a member ZIP virtual filesystem.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'path' => ['type' => 'string'],
                 'content' => ['type' => 'string'],
                 'encoding' => ['type' => 'string', 'enum' => ['utf-8', 'base64']],
-            ], ['member_id', 'path', 'content']),
+                'if_match' => ['type' => 'string'],
+                'overwrite' => ['type' => 'boolean'],
+                'ttl_seconds' => ['type' => 'integer'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['path', 'content']),
             ToolSpec::def('papihost_workspace_vfs_write_batch', 'Atomically write or update up to 100 files inside a member ZIP virtual filesystem in a single ZipArchive flush with dry_run, overwrite, if_match, and ttl_seconds support.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'files' => [
                     'type' => 'array',
                     'description' => 'Array of { path, content, encoding?, if_match?, overwrite?, ttl_seconds? } file entries to commit atomically.',
@@ -640,14 +652,14 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                 'dry_run' => ['type' => 'boolean', 'description' => 'Validate all paths, quotas, overwrite flags, and if_match ETags without writing workspace.zip.'],
             ], ['files']),
             ToolSpec::def('papihost_workspace_vfs_move', 'Atomically move or rename a file inside workspace.zip with overwrite and dry_run support.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'from_path' => ['type' => 'string'],
                 'to_path' => ['type' => 'string'],
                 'overwrite' => ['type' => 'boolean'],
                 'dry_run' => ['type' => 'boolean'],
             ], ['from_path', 'to_path']),
             ToolSpec::def('papihost_workspace_vfs_search', 'Search UTF-8 text files inside workspace.zip by substring or regex with line snippets.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'query' => ['type' => 'string'],
                 'prefix' => ['type' => 'string'],
                 'is_regex' => ['type' => 'boolean'],
@@ -655,12 +667,12 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                 'max_results' => ['type' => 'integer'],
             ], ['query']),
             ToolSpec::def('papihost_workspace_vfs_presign_download', 'Generate a short-lived HMAC-SHA256 presigned download URL for a file inside workspace.zip.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'path' => ['type' => 'string'],
                 'expires_in_seconds' => ['type' => 'integer'],
             ], ['path']),
             ToolSpec::def('papihost_workspace_vfs_presign_upload', 'Generate a short-lived HMAC-SHA256 presigned streaming binary upload URL (PUT/POST /workspace/{member_id}/upload) with magic-byte validation, active-content blocking, mid-stream quota enforcement, and optional SHA-256 verification.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'path' => ['type' => 'string', 'description' => 'Target virtual file path inside workspace.zip (active web/executable extensions are rejected).'],
                 'expires_in_seconds' => ['type' => 'integer', 'description' => 'Signature validity in seconds (30 to 86400, default 900).'],
                 'max_bytes' => ['type' => 'integer', 'description' => 'Optional maximum allowed upload size in bytes (capped by host max_single_file_bytes).'],
@@ -668,31 +680,32 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                 'overwrite' => ['type' => 'boolean', 'description' => 'Allow replacing an existing file at path (default true).'],
             ], ['path']),
             ToolSpec::def('papihost_workspace_vfs_delete', 'Delete a file or prefix inside a member ZIP virtual filesystem.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'path' => ['type' => 'string'],
                 'recursive' => ['type' => 'boolean'],
-            ], ['member_id', 'path']),
+                'dry_run' => ['type' => 'boolean'],
+            ], ['path']),
             ToolSpec::def('papihost_workspace_vfs_export', 'Export a member ZIP virtual filesystem as base64.', [
-                'member_id' => ['type' => 'string'],
-            ], ['member_id']),
+                'member_id' => $memberIdProp,
+            ]),
             ToolSpec::def('papihost_workspace_vfs_import', 'Import a base64 ZIP archive into a member virtual filesystem.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'zip_base64' => ['type' => 'string'],
                 'mode' => ['type' => 'string', 'enum' => ['replace', 'merge']],
-            ], ['member_id', 'zip_base64']),
+            ], ['zip_base64']),
             ToolSpec::def('papihost_workspace_kv_get', 'Read a key and TTL metadata from the member SQLite KV store.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'key' => ['type' => 'string'],
             ], ['key']),
             ToolSpec::def('papihost_workspace_kv_set', 'Store a JSON value in the member SQLite KV store with optional ttl_seconds and dry_run.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'key' => ['type' => 'string'],
                 'value' => ['description' => 'Any JSON-serializable value.'],
                 'ttl_seconds' => ['type' => 'integer'],
                 'dry_run' => ['type' => 'boolean'],
             ], ['key']),
             ToolSpec::def('papihost_workspace_kv_incr', 'Atomically increment an integer counter in the member KV store with fixed or sliding TTL window.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'key' => ['type' => 'string'],
                 'delta' => ['type' => 'integer'],
                 'ttl_seconds' => ['type' => 'integer'],
@@ -700,17 +713,17 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                 'dry_run' => ['type' => 'boolean'],
             ], ['key']),
             ToolSpec::def('papihost_workspace_kv_delete', 'Delete a key from the member SQLite KV store with optional dry_run.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'key' => ['type' => 'string'],
                 'dry_run' => ['type' => 'boolean'],
             ], ['key']),
             ToolSpec::def('papihost_workspace_kv_list', 'List active non-expired keys in the member SQLite KV store with optional prefix filter.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'prefix' => ['type' => 'string'],
                 'limit' => ['type' => 'integer'],
             ]),
             ToolSpec::def('papihost_workspace_schedule_create', 'Create a recurring HTTPS scheduled webhook (interval_seconds) with optional idempotency_key deduplication, HMAC signing_secret, max_retries dead-letter threshold, and dry_run.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'name' => ['type' => 'string'],
                 'url' => ['type' => 'string'],
                 'method' => ['type' => 'string', 'enum' => ['POST', 'PUT', 'PATCH', 'GET']],
@@ -725,33 +738,33 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                 'dry_run' => ['type' => 'boolean'],
             ], ['url']),
             ToolSpec::def('papihost_workspace_schedule_list', 'List scheduled webhooks configured for a member workspace with optional status filter (all, active, paused, dead_letter) and status counts.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'status' => ['type' => 'string', 'enum' => ['all', 'active', 'paused', 'dead_letter']],
             ]),
             ToolSpec::def('papihost_workspace_schedule_delete', 'Delete a scheduled webhook and its run history with optional dry_run.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'schedule_id' => ['type' => 'string'],
                 'dry_run' => ['type' => 'boolean'],
             ], ['schedule_id']),
             ToolSpec::def('papihost_workspace_schedule_runs', 'Inspect recent execution logs (status, HTTP code, attempts, duration) for a scheduled webhook.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'schedule_id' => ['type' => 'string'],
                 'limit' => ['type' => 'integer'],
             ], ['schedule_id']),
             ToolSpec::def('papihost_workspace_schedule_run_now', 'Execute a scheduled webhook immediately on demand with optional reset_dead_letter and dry_run.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'schedule_id' => ['type' => 'string'],
                 'reset_dead_letter' => ['type' => 'boolean', 'description' => 'When true, clears dead_letter status and resets attempts to 0 before executing.'],
                 'dry_run' => ['type' => 'boolean'],
             ], ['schedule_id']),
             ToolSpec::def('papihost_workspace_schedule_replay', 'Reset a dead_letter (or paused) scheduled webhook back to active with attempts=0 while preserving schedule ID and run history, with optional run_immediately and dry_run.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'schedule_id' => ['type' => 'string'],
                 'run_immediately' => ['type' => 'boolean', 'description' => 'When true, also dispatches the webhook immediately after resetting dead_letter state.'],
                 'dry_run' => ['type' => 'boolean'],
             ], ['schedule_id']),
             ToolSpec::def('papihost_workspace_webhook_send', 'Send a one-off HTTPS webhook with SSRF outbound-IP protection, optional HMAC-SHA256 signing_secret, and dry_run.', [
-                'member_id' => ['type' => 'string'],
+                'member_id' => $memberIdProp,
                 'url' => ['type' => 'string'],
                 'method' => ['type' => 'string', 'enum' => ['POST', 'PUT', 'PATCH', 'GET']],
                 'payload' => ['type' => 'object'],
@@ -764,6 +777,7 @@ final class WorkspaceActionGroup implements ActionGroupInterface
 
     /**
      * Verifies an active member and invokes a workspace operation with resolved member ID and quota.
+     * Enforces that member_id is present (auto-pinned for member tokens by McpServer; required for admin tokens).
      *
      * @param array<string, mixed> $body
      * @param callable(string, int, WorkspaceManager): array<string, mixed> $handler
@@ -771,7 +785,11 @@ final class WorkspaceActionGroup implements ActionGroupInterface
      */
     private function withActiveMember(array $body, ServiceContainer $services, callable $handler): array
     {
-        $member = $services->members()->assertActiveMember((string) ($body['member_id'] ?? ''));
+        $memberId = trim((string) ($body['member_id'] ?? ''));
+        if ($memberId === '') {
+            throw new \InvalidArgumentException('Missing required "member_id" argument (required when using an admin token).');
+        }
+        $member = $services->members()->assertActiveMember($memberId);
         return $handler((string) $member['id'], (int) $member['quota_bytes'], $services->workspaces());
     }
 }

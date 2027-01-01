@@ -1,6 +1,64 @@
+import crypto from 'node:crypto';
+
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MCP_SERVER_NAME = 'papihost-mcp';
 export const MCP_SERVER_VERSION = '1.5.0';
+
+/**
+ * Canonical sorted list of file extensions blocked for workspace VFS/binary uploads.
+ * Must stay in 100% parity with php-src/src/Core/BinaryUploadValidator::disallowedExtensions().
+ */
+export const WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS: readonly string[] = [
+  'appimage',
+  'asp',
+  'aspx',
+  'bash',
+  'bat',
+  'cjs',
+  'class',
+  'cmd',
+  'com',
+  'csh',
+  'deb',
+  'dll',
+  'dylib',
+  'elf',
+  'exe',
+  'hta',
+  'htm',
+  'html',
+  'jar',
+  'js',
+  'jsp',
+  'jsx',
+  'ksh',
+  'mht',
+  'mhtml',
+  'mjs',
+  'msi',
+  'phar',
+  'php',
+  'php5',
+  'php7',
+  'php8',
+  'phtml',
+  'ps1',
+  'rpm',
+  'scr',
+  'sh',
+  'shtml',
+  'so',
+  'svg',
+  'svgz',
+  'swf',
+  'xhtml',
+  'xsl',
+  'xslt',
+  'zsh',
+] as const;
+
+export const DEFAULT_WORKSPACE_QUOTA_BYTES = 26_214_400; // 25 MB
+export const DEFAULT_WORKSPACE_MAX_SINGLE_FILE_BYTES = 26_214_400; // 25 MB
 
 export type McpErrorCode =
   | 'VALIDATION_ERROR'
@@ -484,6 +542,148 @@ export function normalizeMcpArgs(
     });
   }
   return normalized;
+}
+
+const STRICT_VALIDATOR_TOOLS = new Set<string>([
+  'papihost_plugins_validate',
+  'papihost_forms_validate',
+]);
+
+export interface ToolArgumentValidationError {
+  ok: false;
+  unexpected_keys: string[];
+  allowed_keys: string[];
+  message: string;
+}
+
+export type ToolArgumentValidationResult = { ok: true } | ToolArgumentValidationError;
+
+function resolveCanonicalArgAlias(toolName: string, key: string): string | null {
+  if (key in CAMEL_AND_SHORTHAND_ALIASES) {
+    return CAMEL_AND_SHORTHAND_ALIASES[key];
+  }
+  if (key === 'by' && toolName === 'papihost_workspace_kv_incr') {
+    return 'delta';
+  }
+  if (key === 'delta' && toolName === 'papihost_workspace_kv_incr') {
+    return 'by';
+  }
+  if (key === 'id' && toolName.includes('schedule')) {
+    return 'schedule_id';
+  }
+  if (key === 'items' && toolName === 'papihost_workspace_vfs_write_batch') {
+    return 'files';
+  }
+  if (toolName === 'papihost_workspace_vfs_move') {
+    if (key === 'from') return 'from_path';
+    if (key === 'to') return 'to_path';
+  }
+  if (toolName === 'papihost_workspace_vfs_presign_upload' && key === 'sha256') {
+    return 'expected_sha256';
+  }
+  if (toolName === 'papihost_get_member' && key === 'id') {
+    return 'member_id';
+  }
+  return null;
+}
+
+/**
+ * Strictly validates raw tool arguments against the tool's declared JSON Schema.
+ * Rejects unknown keys on tools declaring `additionalProperties: false`, security
+ * validators (such as `papihost_plugins_validate` so `code` vs `php_code` can never
+ * silently bypass `security_scan`), and mutating tools.
+ */
+export function validateToolArguments(
+  toolName: string,
+  rawArgs: Record<string, unknown> | undefined | null,
+  toolDef: { inputSchema?: { properties?: Record<string, unknown>; additionalProperties?: boolean } } | undefined,
+  mutating?: boolean
+): ToolArgumentValidationResult {
+  if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+    return { ok: true };
+  }
+
+  const schema = toolDef?.inputSchema;
+  const disallowAdditional = schema?.additionalProperties === false;
+  const isStrictValidator = STRICT_VALIDATOR_TOOLS.has(toolName);
+  const isMutating = mutating ?? isMutatingTool(toolName, rawArgs);
+
+  if (!disallowAdditional && !isStrictValidator && !isMutating) {
+    return { ok: true };
+  }
+
+  const props =
+    schema?.properties && typeof schema.properties === 'object' ? schema.properties : {};
+  const allowedSet = new Set<string>(Object.keys(props));
+
+  const unexpected: string[] = [];
+  for (const key of Object.keys(rawArgs)) {
+    if (allowedSet.has(key)) continue;
+    const canonical = resolveCanonicalArgAlias(toolName, key);
+    if (canonical && allowedSet.has(canonical)) continue;
+    unexpected.push(key);
+  }
+
+  if (unexpected.length === 0) {
+    return { ok: true };
+  }
+
+  unexpected.sort();
+  const allowedKeys = Array.from(allowedSet).sort();
+  const hint =
+    toolName === 'papihost_plugins_validate' && unexpected.includes('code')
+      ? ' Use "php_code" instead of "code" so static security scanning is never bypassed.'
+      : '';
+  const allowedSummary = allowedKeys.length > 0 ? allowedKeys.join(', ') : '(none)';
+  const message = `Invalid arguments for tool "${toolName}": unexpected argument(s): ${unexpected.join(', ')}. Allowed arguments: ${allowedSummary}.${hint}`;
+
+  return {
+    ok: false,
+    unexpected_keys: unexpected,
+    allowed_keys: allowedKeys,
+    message,
+  };
+}
+
+function canonicalizeForHash(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeForHash(item));
+  }
+  const obj = value as Record<string, unknown>;
+  const sortedKeys = Object.keys(obj).sort();
+  const out: Record<string, unknown> = {};
+  for (const key of sortedKeys) {
+    const val = obj[key];
+    if (val === undefined) continue;
+    out[key] = canonicalizeForHash(val);
+  }
+  return out;
+}
+
+/**
+ * Computes a deterministic 64-character lowercase SHA-256 hex digest over
+ * a canonicalized tools/list array (tools sorted by name, keys sorted recursively).
+ */
+export function computeToolsSchemaHash(tools: readonly unknown[]): string {
+  const sortedTools = [...tools].sort((a, b) => {
+    const nameA =
+      a && typeof a === 'object' && 'name' in a && typeof (a as { name?: unknown }).name === 'string'
+        ? (a as { name: string }).name
+        : '';
+    const nameB =
+      b && typeof b === 'object' && 'name' in b && typeof (b as { name?: unknown }).name === 'string'
+        ? (b as { name: string }).name
+        : '';
+    if (nameA < nameB) return -1;
+    if (nameA > nameB) return 1;
+    return 0;
+  });
+  const canonical = canonicalizeForHash(sortedTools);
+  const json = JSON.stringify(canonical);
+  return crypto.createHash('sha256').update(json, 'utf8').digest('hex');
 }
 
 export function classifyError(message: string, httpStatus?: number): McpErrorCode {

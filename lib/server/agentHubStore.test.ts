@@ -43,16 +43,18 @@ test('AgentHubStore seeds curated verified standards and defaults to sqlite stor
     const status = getHubStorageStatus();
     assert.equal(status.driver, 'sqlite');
     assert.equal(status.table_prefix, 'hub_');
-    assert.ok(status.counts.standards_verified >= 6);
+    assert.ok(status.counts.standards_verified >= 8);
     assert.ok(status.counts.features_total >= 4);
 
     const onboarding = getHubOnboardingBundle({ tier: 'member', actor: 'member:ada', memberId: 'ada' });
-    assert.ok(onboarding.count >= 6);
+    assert.ok(onboarding.count >= 8);
     assert.ok(onboarding.standards.every((s) => s.trust_level === 'verified'));
     const slugs = new Set(onboarding.standards.map((s) => s.slug));
     assert.ok(slugs.has('php-core-static-utilities-and-psr4-hygiene'));
     assert.ok(slugs.has('plugin-psr4-autoloading-and-version-isolation'));
     assert.ok(slugs.has('modular-domain-action-and-mcp-tool-groups'));
+    assert.ok(slugs.has('incremental-refactoring-tripwires-and-agent-friendly-patterns'));
+    assert.ok(slugs.has('structured-agent-decision-prompts-with-pros-cons-and-recommendation'));
 
     const registryFeatures = searchHubFeatures({ query: 'Monolithic Application' });
     const registryFeat = registryFeatures.feature_requests.find(
@@ -61,6 +63,17 @@ test('AgentHubStore seeds curated verified standards and defaults to sqlite stor
     assert.ok(registryFeat);
     assert.equal(registryFeat.status, 'shipped');
     assert.equal(registryFeat.shipped_in_version, '1.6.0');
+
+    const allSeedFeatures = searchHubFeatures({ limit: 50 }).feature_requests;
+    const strictFeat = allSeedFeatures.find((f) => f.id === 'feat_25811bda90459e47');
+    assert.ok(strictFeat, 'Expected feat_25811bda90459e47 in seed state');
+    assert.equal(strictFeat.status, 'shipped');
+    assert.equal(strictFeat.shipped_in_version, '1.6.1');
+
+    const quotaFeat = allSeedFeatures.find((f) => f.id === 'feat_065fa7294d915211');
+    assert.ok(quotaFeat, 'Expected feat_065fa7294d915211 in seed state');
+    assert.equal(quotaFeat.status, 'shipped');
+    assert.equal(quotaFeat.shipped_in_version, '1.6.1');
   });
 });
 

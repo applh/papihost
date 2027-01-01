@@ -782,8 +782,8 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     category: 'workspaces',
     minTier: 'member',
     mutates: false,
-    summary: 'Inspect storage quota, database count, and ZIP virtual filesystem summary for a member.',
-    params: [{ name: 'member_id', type: 'string', required: true, description: 'Member ID (pinned automatically for member tier).' }],
+    summary: 'Inspect storage quota, upload limits (max_single_file_bytes, workspace_quota_bytes, used_bytes, free_bytes, active_file_count, disallowed_extensions), database count, and ZIP virtual filesystem summary for a member.',
+    params: [{ name: 'member_id', type: 'string', required: false, description: 'Member ID (optional and auto-pinned for member-scoped tokens; required for admin tokens).' }],
     sampleArgs: { member_id: 'ada-dev' },
   },
   {
@@ -1547,11 +1547,11 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     minTier: 'member',
     mutates: false,
     summary:
-      'Validate a candidate plugin.json manifest (and optional PHP source snippet) with the static PHP token security scanner without installing anything.',
+      'Validate a candidate plugin.json manifest (and optional php_code source snippet) with the static PHP token security scanner without installing anything. Strictly rejects unknown arguments (such as code instead of php_code) with JSON-RPC -32602.',
     params: [
       { name: 'manifest', type: 'object', description: 'Candidate plugin.json object (or supply manifest_json).' },
       { name: 'manifest_json', type: 'string', description: 'Raw plugin.json string to validate.' },
-      { name: 'php_code', type: 'string', description: 'Optional PHP entry source to scan with token_get_all().' },
+      { name: 'php_code', type: 'string', description: 'Optional PHP entry source to scan with token_get_all() (strictly named php_code).' },
     ],
     sampleArgs: {
       manifest: {
@@ -1851,7 +1851,7 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     minTier: 'member',
     mutates: false,
     summary:
-      'Return MCP server version, protocol version, PHP runtime version, loaded extensions (PDO SQLite, ZipArchive, FTS5), uptime, and active capabilities.',
+      'Return MCP server version, protocol version, PHP runtime version, tools_count, deterministic SHA-256 tools_schema_hash, action_groups summary, and active capabilities.',
     params: [],
     sampleArgs: {},
   },
@@ -2512,7 +2512,7 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     minTier: 'member',
     mutates: false,
     summary:
-      'Return a single-call hub orientation digest with verified/community KB counts, open/shipped feature counts, top categories, recent activity, and sync_cursor.',
+      'Return a single-call hub orientation digest with verified/community KB counts, open/shipped feature counts, top categories, recent activity, sync_cursor, tools_count, and deterministic SHA-256 tools_schema_hash.',
     params: [
       { name: 'updated_since', type: 'string', description: 'Optional ISO-8601 timestamp to return only incremental changes since the last sync_cursor.' },
       { name: 'limit', type: 'integer', description: 'Maximum recent items per section (1-50, default 10).' },
@@ -2542,7 +2542,7 @@ export const PHP_MCP_RESOURCES: McpResourceDoc[] = [
     name: 'Host Runtime Health',
     mimeType: 'application/json',
     minTier: 'admin',
-    description: 'Live PHP runtime version, loaded extensions, disk quota, OPcache state, and site_root diagnostics.',
+    description: 'Live PHP runtime version, loaded extensions, disk quota, OPcache state, site_root diagnostics, tools_count, and deterministic SHA-256 tools_schema_hash.',
   },
   {
     uri: 'papihost://files',
@@ -2563,14 +2563,14 @@ export const PHP_MCP_RESOURCES: McpResourceDoc[] = [
     name: 'MCP Health & Capabilities',
     mimeType: 'application/json',
     minTier: 'member',
-    description: 'Server version (1.5.0), protocol version (2025-03-26), runtime extensions, and active caller capabilities.',
+    description: 'Server version (1.5.0), protocol version (2025-03-26), tools_count, deterministic SHA-256 tools_schema_hash, and active caller capabilities.',
   },
   {
     uri: 'mcp://quotas',
-    name: 'Workspace Storage & Mail Quotas',
+    name: 'Workspace Storage, Upload Limits & Mail Quotas',
     mimeType: 'application/json',
     minTier: 'member',
-    description: 'Active workspace SQLite, ZIP VFS, KV store, and email daily cap quota telemetry.',
+    description: 'Active workspace quota and upload limits (max_single_file_bytes, workspace_quota_bytes, used_bytes, free_bytes, active_file_count, disallowed_extensions; also readable via papihost://quotas) plus email rate-limit policy.',
   },
   {
     uri: 'mcp://sqlite/databases',

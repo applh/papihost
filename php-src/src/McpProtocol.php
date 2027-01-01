@@ -425,6 +425,187 @@ final class McpProtocol
     }
 
     /**
+     * Tools whose argument sets are strictly validated even if a caller attempts
+     * to pass plausible-looking alternative keys (e.g. `code` instead of `php_code`).
+     *
+     * @var string[]
+     */
+    private const STRICT_VALIDATOR_TOOLS = [
+        'papihost_plugins_validate',
+        'papihost_forms_validate',
+    ];
+
+    /**
+     * Validates raw caller arguments against the compiled MCP tool inputSchema.
+     * Enforces strict unknown-argument rejection on all tools declaring
+     * `additionalProperties: false`, all security validator tools, and all mutating tools.
+     * Recognized camelCase/shorthand aliases remain accepted ONLY when their canonical
+     * target exists in the tool's declared `inputSchema.properties`.
+     *
+     * @param array<string, mixed> $rawArgs
+     * @param array<string, mixed> $toolDef
+     * @return array{unexpected_keys: string[], allowed_keys: string[], message: string}|null
+     */
+    public static function validateToolArguments(
+        string $toolName,
+        array $rawArgs,
+        array $toolDef,
+        bool $isMutating = false
+    ): ?array {
+        $schema = isset($toolDef['inputSchema']) && is_array($toolDef['inputSchema'])
+            ? $toolDef['inputSchema']
+            : [];
+        $disallowAdditional = ($schema['additionalProperties'] ?? null) === false;
+        $isStrictValidator = in_array($toolName, self::STRICT_VALIDATOR_TOOLS, true);
+
+        if (!$disallowAdditional && !$isStrictValidator && !$isMutating) {
+            return null;
+        }
+
+        $rawProps = $schema['properties'] ?? [];
+        $allowedMap = [];
+        if (is_array($rawProps)) {
+            foreach (array_keys($rawProps) as $propKey) {
+                $allowedMap[(string) $propKey] = true;
+            }
+        } elseif ($rawProps instanceof \stdClass) {
+            foreach (array_keys(get_object_vars($rawProps)) as $propKey) {
+                $allowedMap[(string) $propKey] = true;
+            }
+        }
+
+        $unexpected = [];
+        foreach (array_keys($rawArgs) as $key) {
+            $k = (string) $key;
+            if (isset($allowedMap[$k])) {
+                continue;
+            }
+
+            $canonical = self::resolveCanonicalArgAlias($toolName, $k);
+            if ($canonical !== null && isset($allowedMap[$canonical])) {
+                continue;
+            }
+
+            $unexpected[] = $k;
+        }
+
+        if (count($unexpected) === 0) {
+            return null;
+        }
+
+        sort($unexpected, SORT_STRING);
+        $allowedKeys = array_keys($allowedMap);
+        sort($allowedKeys, SORT_STRING);
+
+        $hint = '';
+        if ($toolName === 'papihost_plugins_validate' && in_array('code', $unexpected, true)) {
+            $hint = ' Use "php_code" instead of "code" so static security scanning is never bypassed.';
+        }
+
+        $allowedSummary = count($allowedKeys) > 0 ? implode(', ', $allowedKeys) : '(none)';
+        $message = sprintf(
+            'Invalid arguments for tool "%s": unexpected argument(s): %s. Allowed arguments: %s.%s',
+            $toolName,
+            implode(', ', $unexpected),
+            $allowedSummary,
+            $hint
+        );
+
+        return [
+            'unexpected_keys' => $unexpected,
+            'allowed_keys' => $allowedKeys,
+            'message' => $message,
+        ];
+    }
+
+    /**
+     * Resolves a recognized alias key to its canonical snake_case property name for a tool.
+     */
+    private static function resolveCanonicalArgAlias(string $toolName, string $key): ?string
+    {
+        if (isset(self::ARG_ALIASES[$key])) {
+            return self::ARG_ALIASES[$key];
+        }
+        if ($key === 'by' && $toolName === 'papihost_workspace_kv_incr') {
+            return 'delta';
+        }
+        if ($key === 'delta' && $toolName === 'papihost_workspace_kv_incr') {
+            return 'by';
+        }
+        if ($key === 'id' && str_contains($toolName, 'schedule')) {
+            return 'schedule_id';
+        }
+        if ($key === 'items' && $toolName === 'papihost_workspace_vfs_write_batch') {
+            return 'files';
+        }
+        if ($toolName === 'papihost_workspace_vfs_move') {
+            if ($key === 'from') {
+                return 'from_path';
+            }
+            if ($key === 'to') {
+                return 'to_path';
+            }
+        }
+        if ($toolName === 'papihost_workspace_vfs_presign_upload' && $key === 'sha256') {
+            return 'expected_sha256';
+        }
+        if ($toolName === 'papihost_get_member' && $key === 'id') {
+            return 'member_id';
+        }
+        return null;
+    }
+
+    /**
+     * Computes a deterministic 64-character lowercase SHA-256 hex digest over
+     * a canonicalized tools/list array (tools sorted by name, object keys sorted recursively).
+     *
+     * @param array<int, array<string, mixed>> $tools
+     */
+    public static function computeToolsSchemaHash(array $tools): string
+    {
+        $sortedTools = array_values($tools);
+        usort($sortedTools, static function (mixed $a, mixed $b): int {
+            $nameA = is_array($a) ? (string) ($a['name'] ?? '') : '';
+            $nameB = is_array($b) ? (string) ($b['name'] ?? '') : '';
+            return strcmp($nameA, $nameB);
+        });
+
+        $canonical = self::canonicalizeForHash($sortedTools);
+        $json = json_encode($canonical, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        return hash('sha256', is_string($json) ? $json : '[]');
+    }
+
+    private static function canonicalizeForHash(mixed $value): mixed
+    {
+        if ($value instanceof \stdClass) {
+            $vars = get_object_vars($value);
+            if (count($vars) === 0) {
+                return new \stdClass();
+            }
+            $value = $vars;
+        }
+
+        if (!is_array($value)) {
+            return $value;
+        }
+
+        if (array_is_list($value)) {
+            $out = [];
+            foreach ($value as $item) {
+                $out[] = self::canonicalizeForHash($item);
+            }
+            return $out;
+        }
+
+        ksort($value, SORT_STRING);
+        $out = [];
+        foreach ($value as $k => $v) {
+            $out[(string) $k] = self::canonicalizeForHash($v);
+        }
+        return $out;
+    }
+
+    /**
      * @return array{code: string, message: string, details: array<string, mixed>}
      */
     public static function classifyException(\Throwable $e): array

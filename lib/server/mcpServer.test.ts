@@ -1766,5 +1766,402 @@ test('papihost_workspace_vfs_presign_upload forwards camelCase options and enfor
   assert.equal(calls.length, 1);
 });
 
+test('v1.6.1 strict unknown-argument validation rejects unexpected keys with JSON-RPC -32602', async () => {
+  const calls: Array<{ action: string; payload: Record<string, unknown> }> = [];
+  const invokeAgent = async (_hostId: string, action: string, payload: Record<string, unknown> = {}) => {
+    calls.push({ action, payload });
+    return { ok: true, action, data: { valid: true }, httpStatus: 200, latencyMs: 2 };
+  };
+
+  // Passing `code` instead of `php_code` to papihost_plugins_validate must fail with -32602 before invoking agent
+  const badValidate = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v161-bad-validate',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_plugins_validate',
+        arguments: { code: '<?php exec("id");' },
+      },
+    },
+    'test-admin',
+    ADMIN_SCOPE,
+    { invokeAgent }
+  );
+  assert.ok(badValidate?.error, 'Expected JSON-RPC error for unknown `code` argument');
+  assert.equal(badValidate.error.code, -32602);
+  assert.match(badValidate.error.message, /php_code/);
+  const errData = badValidate.error.data as {
+    code: string;
+    tool: string;
+    unexpected_keys: string[];
+    allowed_keys: string[];
+  };
+  assert.equal(errData.code, 'VALIDATION_ERROR');
+  assert.equal(errData.tool, 'papihost_plugins_validate');
+  assert.deepEqual(errData.unexpected_keys, ['code']);
+  assert.ok(errData.allowed_keys.includes('php_code'));
+  assert.equal(calls.length, 0);
+
+  // Valid `php_code` succeeds and forwards cleanly
+  const okValidate = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v161-ok-validate',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_plugins_validate',
+        arguments: { host_id: 'host-alpha', php_code: '<?php echo "ok";' },
+      },
+    },
+    'test-admin',
+    ADMIN_SCOPE,
+    { invokeAgent }
+  );
+  assert.ok(okValidate && !okValidate.error);
+  assert.equal((okValidate.result as { isError: boolean }).isError, false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, 'plugins.validate');
+
+  // Mutating tool rejects unexpected argument with -32602
+  const badMutate = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v161-bad-mutate',
+      method: 'tools/call',
+      params: {
+        name: 'papihost_workspace_vfs_write',
+        arguments: {
+          path: 'notes/a.txt',
+          content: 'hello',
+          unexpected_flag: true,
+        },
+      },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { invokeAgent }
+  );
+  assert.ok(badMutate?.error);
+  assert.equal(badMutate.error.code, -32602);
+  const mutErrData = badMutate.error.data as { unexpected_keys: string[] };
+  assert.deepEqual(mutErrData.unexpected_keys, ['unexpected_flag']);
+  assert.equal(calls.length, 1);
+});
+
+test('v1.6.1 exposes consistent tools_count and SHA-256 tools_schema_hash across server_status, health resources, and hub_digest', async () => {
+  const adminToolsRes = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 'v161-list-admin', method: 'tools/list' },
+    'test-admin',
+    ADMIN_SCOPE
+  );
+  const adminToolsCount = (adminToolsRes?.result as { tools: unknown[] }).tools.length;
+
+  const statusRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v161-status',
+      method: 'tools/call',
+      params: { name: 'papihost_server_status', arguments: {} },
+    },
+    'test-admin',
+    ADMIN_SCOPE
+  );
+  const statusData = (
+    statusRes?.result as {
+      structuredContent: {
+        tools_count: number;
+        tools_schema_hash: string;
+        capabilities: { strictArgValidation: boolean };
+      };
+    }
+  ).structuredContent;
+  assert.equal(statusData.tools_count, adminToolsCount);
+  assert.match(statusData.tools_schema_hash, /^[a-f0-9]{64}$/);
+  assert.equal(statusData.capabilities.strictArgValidation, true);
+
+  const mcpHealthRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v161-mcp-health',
+      method: 'resources/read',
+      params: { uri: 'mcp://health' },
+    },
+    'test-admin',
+    ADMIN_SCOPE
+  );
+  const mcpHealth = JSON.parse(
+    (mcpHealthRes?.result as { contents: Array<{ text: string }> }).contents[0].text
+  ) as { tools_count: number; tools_schema_hash: string };
+  assert.equal(mcpHealth.tools_count, adminToolsCount);
+  assert.equal(mcpHealth.tools_schema_hash, statusData.tools_schema_hash);
+
+  const papihostHealthRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v161-ph-health',
+      method: 'resources/read',
+      params: { uri: 'papihost://health' },
+    },
+    'test-admin',
+    ADMIN_SCOPE
+  );
+  assert.ok(papihostHealthRes && !papihostHealthRes.error);
+  const papihostHealth = JSON.parse(
+    (papihostHealthRes.result as { contents: Array<{ text: string }> }).contents[0].text
+  ) as { tools_count: number; tools_schema_hash: string };
+  assert.equal(papihostHealth.tools_count, adminToolsCount);
+  assert.equal(papihostHealth.tools_schema_hash, statusData.tools_schema_hash);
+
+  const digestRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v161-digest',
+      method: 'tools/call',
+      params: { name: 'papihost_hub_digest', arguments: {} },
+    },
+    'test-admin',
+    ADMIN_SCOPE
+  );
+  const digestData = (
+    digestRes?.result as {
+      structuredContent: { tools_count: number; tools_schema_hash: string };
+    }
+  ).structuredContent;
+  assert.equal(digestData.tools_count, adminToolsCount);
+  assert.equal(digestData.tools_schema_hash, statusData.tools_schema_hash);
+
+  // Member callers get member-scoped tools_count / tools_schema_hash on mcp://health
+  // and remain blocked (-32001) on admin-only papihost://health
+  const memberToolsRes = await handleMcpJsonRpc(
+    { jsonrpc: '2.0', id: 'v161-list-member', method: 'tools/list' },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  const memberToolsCount = (memberToolsRes?.result as { tools: unknown[] }).tools.length;
+  const memberHealth = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v161-member-health',
+      method: 'resources/read',
+      params: { uri: 'mcp://health' },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  const memberHealthJson = JSON.parse(
+    (memberHealth?.result as { contents: Array<{ text: string }> }).contents[0].text
+  ) as { tools_count: number; tools_schema_hash: string };
+  assert.equal(memberHealthJson.tools_count, memberToolsCount);
+  assert.match(memberHealthJson.tools_schema_hash, /^[a-f0-9]{64}$/);
+  assert.notEqual(memberHealthJson.tools_schema_hash, statusData.tools_schema_hash);
+
+  const memberBlockedPhHealth = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v161-member-ph-health-denied',
+      method: 'resources/read',
+      params: { uri: 'papihost://health' },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL
+  );
+  assert.equal(memberBlockedPhHealth?.error?.code, -32001);
+});
+
+test('v1.6.1 populates workspace upload limits in mcp://quotas, papihost://quotas, and papihost_workspace_status', async () => {
+  const invokeAgent = async (_hostId: string, action: string) => {
+    if (action === 'workspace.status') {
+      return {
+        ok: true,
+        action,
+        httpStatus: 200,
+        latencyMs: 3,
+        data: {
+          member_id: 'mem_alice',
+          quota: {
+            limit_bytes: 52428800,
+            total_bytes: 1048576,
+            remaining_bytes: 51380224,
+            vfs_entry_count: 7,
+          },
+        },
+      };
+    }
+    return { ok: true, action, httpStatus: 200, latencyMs: 1, data: {} };
+  };
+
+  for (const uri of ['mcp://quotas', 'papihost://quotas']) {
+    const memberQuotaRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: `v161-quota-${uri}`,
+        method: 'resources/read',
+        params: { uri },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL,
+      { invokeAgent }
+    );
+    assert.ok(memberQuotaRes && !memberQuotaRes.error, `${uri} should succeed for member`);
+    const parsed = JSON.parse(
+      (memberQuotaRes.result as { contents: Array<{ text: string }> }).contents[0].text
+    ) as {
+      max_single_file_bytes: number;
+      workspace_quota_bytes: number;
+      used_bytes: number;
+      free_bytes: number;
+      active_file_count: number;
+      disallowed_extensions: string[];
+      upload_limits: { max_single_file_bytes: number; disallowed_extensions: string[] };
+    };
+    assert.equal(parsed.max_single_file_bytes, 25 * 1024 * 1024);
+    assert.equal(parsed.workspace_quota_bytes, 52428800);
+    assert.equal(parsed.used_bytes, 1048576);
+    assert.equal(parsed.free_bytes, 51380224);
+    assert.equal(parsed.active_file_count, 7);
+    assert.equal(parsed.disallowed_extensions.length, 46);
+    assert.ok(parsed.disallowed_extensions.includes('php'));
+    assert.equal(parsed.upload_limits.max_single_file_bytes, 25 * 1024 * 1024);
+  }
+
+  // Admin reading papihost://quotas receives host-level upload limit defaults
+  const adminQuotaRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v161-admin-quotas',
+      method: 'resources/read',
+      params: { uri: 'papihost://quotas' },
+    },
+    'test-admin',
+    ADMIN_SCOPE
+  );
+  assert.ok(adminQuotaRes && !adminQuotaRes.error);
+  const adminQuota = JSON.parse(
+    (adminQuotaRes.result as { contents: Array<{ text: string }> }).contents[0].text
+  ) as {
+    max_single_file_bytes: number;
+    workspace_quota_bytes: number;
+    disallowed_extensions: string[];
+  };
+  assert.equal(adminQuota.max_single_file_bytes, 25 * 1024 * 1024);
+  assert.equal(adminQuota.workspace_quota_bytes, 25 * 1024 * 1024);
+  assert.equal(adminQuota.disallowed_extensions.length, 46);
+
+  // papihost_workspace_status enriches quota + upload_limits consistently
+  const wsStatusRes = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v161-ws-status',
+      method: 'tools/call',
+      params: { name: 'papihost_workspace_status', arguments: {} },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { invokeAgent }
+  );
+  const wsData = (
+    wsStatusRes?.result as {
+      isError: boolean;
+      structuredContent: {
+        quota: {
+          max_single_file_bytes: number;
+          workspace_quota_bytes: number;
+          used_bytes: number;
+          free_bytes: number;
+          active_file_count: number;
+          disallowed_extensions: string[];
+        };
+        upload_limits: { max_single_file_bytes: number };
+      };
+    }
+  ).structuredContent;
+  assert.equal(wsData.quota.max_single_file_bytes, 25 * 1024 * 1024);
+  assert.equal(wsData.quota.workspace_quota_bytes, 52428800);
+  assert.equal(wsData.quota.used_bytes, 1048576);
+  assert.equal(wsData.quota.free_bytes, 51380224);
+  assert.equal(wsData.quota.active_file_count, 7);
+  assert.equal(wsData.quota.disallowed_extensions.length, 46);
+  assert.equal(wsData.upload_limits.max_single_file_bytes, 25 * 1024 * 1024);
+});
+
+test('v1.6.1 keeps member_id optional for member tokens and required/validated for admin tokens across all workspace tools', async () => {
+  const memberTools = getPermittedToolsForScope(MEMBER_SCOPE_NO_EMAIL).filter((t) =>
+    t.name.startsWith('papihost_workspace_')
+  );
+  const adminTools = getPermittedToolsForScope(ADMIN_SCOPE).filter((t) =>
+    t.name.startsWith('papihost_workspace_')
+  );
+  assert.ok(memberTools.length >= 30);
+  assert.equal(memberTools.length, adminTools.length);
+
+  for (const tool of memberTools) {
+    const req = Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required : [];
+    assert.equal(
+      req.includes('member_id'),
+      false,
+      `Member schema for ${tool.name} must NOT require member_id`
+    );
+    assert.equal(
+      tool.inputSchema.additionalProperties,
+      false,
+      `${tool.name} should declare additionalProperties: false`
+    );
+  }
+
+  for (const tool of adminTools) {
+    const req = Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required : [];
+    assert.equal(
+      req.includes('member_id'),
+      true,
+      `Admin schema for ${tool.name} MUST require member_id`
+    );
+  }
+
+  // Runtime: member token omitting member_id auto-pins to mem_alice
+  const forwarded: Array<{ action: string; payload: Record<string, unknown> }> = [];
+  const invokeAgent = async (_hostId: string, action: string, payload: Record<string, unknown> = {}) => {
+    forwarded.push({ action, payload });
+    return { ok: true, action, httpStatus: 200, latencyMs: 1, data: { ok: true } };
+  };
+
+  const memberCall = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v161-member-omit',
+      method: 'tools/call',
+      params: { name: 'papihost_workspace_vfs_list', arguments: {} },
+    },
+    'mcp-member:mem_alice',
+    MEMBER_SCOPE_NO_EMAIL,
+    { invokeAgent }
+  );
+  assert.equal((memberCall?.result as { isError: boolean }).isError, false);
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].payload.member_id, 'mem_alice');
+
+  // Runtime: admin token omitting member_id is rejected with VALIDATION_ERROR
+  const adminOmit = await handleMcpJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'v161-admin-omit',
+      method: 'tools/call',
+      params: { name: 'papihost_workspace_vfs_list', arguments: { host_id: 'host-alpha' } },
+    },
+    'test-admin',
+    ADMIN_SCOPE,
+    { invokeAgent }
+  );
+  const adminOmitRes = adminOmit?.result as {
+    isError: boolean;
+    structuredContent: { code: string; error: string };
+  };
+  assert.equal(adminOmitRes.isError, true);
+  assert.equal(adminOmitRes.structuredContent.code, 'VALIDATION_ERROR');
+  assert.match(adminOmitRes.structuredContent.error, /member_id/i);
+  assert.equal(forwarded.length, 1);
+});
+
+
 
 

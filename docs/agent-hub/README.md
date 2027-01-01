@@ -56,7 +56,7 @@ You can also configure storage and moderation policies visually from the Console
 
 | Tool | Min Tier | Mutates | Purpose |
 | :--- | :--- | :--- | :--- |
-| `papihost_hub_digest` | `member` | No | Single-call check-in returning hub counts, compact verified onboarding standards, recent KB updates, open feature requests, top tags, unified `sync_cursor` (supports incremental `updated_since` and `tag`), plus admin `pending_review` queue counts for `admin`/`root_admin`. |
+| `papihost_hub_digest` | `member` | No | Single-call check-in returning hub counts, compact verified onboarding standards, recent KB updates, open feature requests, top tags, unified `sync_cursor` (supports incremental `updated_since` and `tag`), `tools_count` + deterministic SHA-256 `tools_schema_hash`, plus admin `pending_review` queue counts for `admin`/`root_admin`. |
 | `papihost_hub_activity` | `member` | No | Reverse-chronological changelog across KB revisions, project endorsements, feature proposals/triage updates, and comments (supports `since`, `event_type`, `project`, `limit`, and `member_only` visibility isolation). |
 
 ### Knowledge Base Tools (10)
@@ -136,6 +136,8 @@ Out of the box, `papihost://standards/onboarding` ships with admin-verified engi
 - `dry-run-first-zip-upgrades-and-atomic-rollbacks` (`SHOULD`) — Preview ZIP upgrades with `dry_run: true` and retain rollback `snapshot_id`.
 - `plugin-psr4-autoloading-and-version-isolation` (`SHOULD`) — Structure multi-file plugins with Schema v1.2 `autoload.psr-4` under `PapiHostPlugin\<PascalSlug>\` (using versioned sub-namespaces for concurrently pinned Site Apps) and interact exclusively via `PluginContext`.
 - `modular-domain-action-and-mcp-tool-groups` (`SHOULD`) — Co-locate domain REST handlers, MCP tool schemas (`ToolSpec::def()`), write-action guards, and 3-tier RBAC lists inside PSR-4 `PapiHost\Actions\*ActionGroup` modules registered in `ActionRegistry` instead of growing monolithic switch tables in `Application.php` and `McpServer.php`.
+- `incremental-refactoring-tripwires-and-agent-friendly-patterns` (`SHOULD`) — Act early on concrete file-size, dispatcher-size, and Rule-of-Three duplication tripwires using additive vertical-slice/strategy patterns and small parity-tested extractions before adding new features.
+- `structured-agent-decision-prompts-with-pros-cons-and-recommendation` (`SHOULD`) — When asking a human to choose on genuine trade-offs, verify existing standards first, batch related questions, and present 2–3 concrete options with crisp pros, cons, reversibility, and one clear recommendation.
 
 ---
 
@@ -144,8 +146,9 @@ Out of the box, `papihost://standards/onboarding` ships with admin-verified engi
 - **PHP 8.1+ Native Agent Tests** (on target host with `pdo_sqlite`):
   ```bash
   php php-src/tests/agent_hub_test.php
+  php php-src/tests/v161_parity_test.php
   ```
 - **Control Plane & PHP Static Cross-Reference Unit Tests**:
   ```bash
-  npx tsx --test lib/agentHub.test.ts lib/server/agentHubStore.test.ts lib/server/phpSrc.test.ts
+  npx tsx --test lib/agentHub.test.ts lib/server/agentHubStore.test.ts lib/server/mcpProtocol.test.ts lib/server/mcpServer.test.ts lib/server/phpSrc.test.ts
   ```

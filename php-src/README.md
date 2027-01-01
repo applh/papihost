@@ -79,9 +79,16 @@ To keep `Application.php` and `McpServer.php` maintainable and minimize context 
   - `PluginsActionGroup.php` (`plugins.*` — 21 REST actions / 19 MCP tools)
   - `HubActionGroup.php` (`hub.*` — 21 REST actions / 20 MCP tools)
   - `MariaDbActionGroup.php` (`db.mariadb.*` — 11 REST actions / 11 MCP tools)
-  - `WorkspaceActionGroup.php` (`workspace.*` — 36 REST actions / 36 MCP tools)
+  - `WorkspaceActionGroup.php` (`workspace.*` — 36 REST actions / 36 MCP tools; `member_id` is consistently optional for member-scoped tokens and required/validated for admin tokens)
 
 Adding a new domain or tool requires editing only its single `src/Actions/<Domain>ActionGroup.php` file (and registering a new prefix in `ActionRegistry.php` if introducing a brand-new domain).
+
+### Strict Argument Validation, Deterministic Schema Hash & Workspace Quotas (v1.6.1)
+
+- **Strict Unknown-Argument Validation (`additionalProperties: false`)**: Every compiled `ToolSpec` emits `additionalProperties: false`, and `McpProtocol::validateToolArguments()` rejects unexpected arguments with JSON-RPC `-32602` (`data.unexpected_keys` + `data.allowed_keys`) on security validators (including `papihost_plugins_validate` so `code` vs `php_code` can never silently skip `security_scan`) and mutating tools while continuing to normalize recognized camelCase/shorthand aliases whose canonical target exists on the tool.
+- **Deterministic `tools_schema_hash` & `tools_count`**: `McpProtocol::computeToolsSchemaHash()` computes a canonical SHA-256 digest over the sorted `tools/list` surface for the authenticated tier and exposes `tools_count` + `tools_schema_hash` in `papihost_server_status`, `mcp://health`, `papihost://health`, and `papihost_hub_digest`.
+- **Workspace Upload Limits in `mcp://quotas` (`papihost://quotas`) & `papihost_workspace_status`**: Populates `max_single_file_bytes`, `workspace_quota_bytes`, `used_bytes`, `free_bytes`, `active_file_count`, and `disallowed_extensions` (from `Core\BinaryUploadValidator::disallowedExtensions()`).
+- **PHP Verification Suite**: Run `php php-src/tests/v161_parity_test.php` on PHP 8.1+ (`pdo_sqlite` + `zip`).
 
 ## Requirements
 

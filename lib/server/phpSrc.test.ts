@@ -12,6 +12,7 @@ import {
   readPhpSrcFile,
 } from './phpSrc';
 import { PHP_MCP_TOOLS } from '../../components/papihost/mcpDocsData';
+import { WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS } from './mcpProtocol';
 import { stripPhpCommentsAndStrings } from '../pluginManifest';
 
 test('public/ document root contains ONLY minimal index.php, .htaccess front controller, and hardened public cache .htaccess', () => {
@@ -978,3 +979,108 @@ test('PHP modular Actions\\ActionRegistry and domain ActionGroupInterface module
     assert.ok(writeSet.has(requiredWriteAction), `Expected ${requiredWriteAction} to remain write-guarded`);
   }
 });
+
+test('PHP v1.6.1 strict validation, deterministic tools_schema_hash, workspace upload limits, and optional member_id maintain 100% parity with Next.js', () => {
+  const toolSpec = readPhpSrcFile('src/Actions/ToolSpec.php')!;
+  const mcpProtocol = readPhpSrcFile('src/McpProtocol.php')!;
+  const pluginMgr = readPhpSrcFile('src/Plugins/PluginManager.php')!;
+  const mcpServer = readPhpSrcFile('src/McpServer.php')!;
+  const binaryValidator = readPhpSrcFile('src/Core/BinaryUploadValidator.php')!;
+  const workspaceMgr = readPhpSrcFile('src/WorkspaceManager.php')!;
+  const wsGroup = readPhpSrcFile('src/Actions/WorkspaceActionGroup.php')!;
+  const v161Test = readPhpSrcFile('tests/v161_parity_test.php');
+
+  // 1. ToolSpec emits additionalProperties: false by default
+  assert.ok(toolSpec.content.includes('bool $additionalProperties = false'));
+  assert.ok(toolSpec.content.includes("'additionalProperties' => \$additionalProperties"));
+
+  // 2. McpProtocol implements strict argument validation and canonical tools_schema_hash
+  assert.ok(mcpProtocol.content.includes('public static function validateToolArguments('));
+  assert.ok(mcpProtocol.content.includes('public static function computeToolsSchemaHash('));
+  assert.ok(mcpProtocol.content.includes("'papihost_plugins_validate'"));
+  assert.ok(mcpProtocol.content.includes("Use \"php_code\" instead of \"code\""));
+
+  // 3. PluginManager::validateManifest enforces defense-in-depth unknown key checks
+  assert.ok(pluginMgr.content.includes("['manifest', 'manifest_json', 'php_code']"));
+
+  // 4. McpServer validates raw args with -32602, exposes tools_count & tools_schema_hash,
+  //    handles papihost://health + papihost://quotas, and enforces tier-aware member_id requirements
+  assert.ok(mcpServer.content.includes('McpProtocol::validateToolArguments('));
+  assert.ok(mcpServer.content.includes('-32602'));
+  assert.ok(mcpServer.content.includes('McpProtocol::computeToolsSchemaHash('));
+  assert.ok(mcpServer.content.includes("'tools_count'"));
+  assert.ok(mcpServer.content.includes("'tools_schema_hash'"));
+  assert.ok(mcpServer.content.includes("'strict_arg_validation' => true"));
+  assert.ok(mcpServer.content.includes("$uri === 'papihost://health'"));
+  assert.ok(mcpServer.content.includes("$uri === 'papihost://quotas'"));
+  assert.ok(mcpServer.content.includes('private function applyTierSchemaRequirements('));
+
+  // 5. BinaryUploadValidator::disallowedExtensions() exact 46-extension parity with Next.js
+  assert.ok(binaryValidator.content.includes('public static function disallowedExtensions(): array'));
+  const execBlock = binaryValidator.content.match(/private const BLOCKED_EXECUTABLE_EXTENSIONS = \[([\s\S]*?)\];/);
+  const webBlock = binaryValidator.content.match(/private const ACTIVE_WEB_EXTENSIONS = \[([\s\S]*?)\];/);
+  assert.ok(execBlock && webBlock, 'Expected extension tables in BinaryUploadValidator.php');
+  const phpDisallowed = new Set<string>();
+  for (const m of execBlock[1].matchAll(/'([a-z0-9]+)'\s*=>\s*(true|false)/g)) {
+    if (m[2] === 'true') phpDisallowed.add(m[1]);
+  }
+  for (const m of webBlock[1].matchAll(/'([a-z0-9]+)'\s*=>\s*(true|false)/g)) {
+    if (m[2] === 'true') phpDisallowed.add(m[1]);
+  }
+  const phpSorted = Array.from(phpDisallowed).sort();
+  assert.deepEqual(
+    phpSorted,
+    [...WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS],
+    'PHP BinaryUploadValidator::disallowedExtensions() must match Next.js WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS exactly'
+  );
+
+  // 6. WorkspaceManager populates all 6 upload limit & quota fields cleanly
+  assert.ok(workspaceMgr.content.includes('public function getUploadLimits('));
+  assert.ok(workspaceMgr.content.includes('private function countActiveVfsEntries('));
+  for (const key of [
+    'max_single_file_bytes',
+    'workspace_quota_bytes',
+    'used_bytes',
+    'free_bytes',
+    'active_file_count',
+    'disallowed_extensions',
+    'upload_limits',
+  ]) {
+    assert.ok(
+      workspaceMgr.content.includes(`'${key}'`),
+      `WorkspaceManager.php must populate '${key}'`
+    );
+  }
+
+  // 7. WorkspaceActionGroup marks member_id optional across all 36 tool specs and validates in withActiveMember()
+  const wsSpecsSection = wsGroup.content.match(/function mcpToolSpecs\(\): array[\s\S]*?return \[([\s\S]*?)\n        \];/);
+  assert.ok(wsSpecsSection, 'Expected mcpToolSpecs() in WorkspaceActionGroup.php');
+  const wsChunks = wsSpecsSection[1].split('ToolSpec::def(').slice(1);
+  assert.equal(wsChunks.length, 36, `Expected 36 workspace ToolSpec::def() calls, found ${wsChunks.length}`);
+  for (const chunk of wsChunks) {
+    const nameMatch = chunk.match(/^\s*'(papihost_workspace_[a-z0-9_]+)'/);
+    assert.ok(nameMatch, `Unexpected workspace ToolSpec chunk: ${chunk.slice(0, 60)}`);
+    const toolName = nameMatch[1];
+    // Look at the optional 4th argument ($required array) after the properties closing bracket
+    const reqMatch = chunk.match(/\n\s{16}\],\s*\n?\s*\[([^\]]*)\]\s*\)/);
+    if (reqMatch) {
+      assert.equal(
+        reqMatch[1].includes("'member_id'"),
+        false,
+        `WorkspaceActionGroup ToolSpec for ${toolName} must keep member_id optional (tier-enforced by McpServer)`
+      );
+    }
+  }
+  assert.ok(
+    wsGroup.content.includes('Missing required "member_id" argument'),
+    'WorkspaceActionGroup::withActiveMember() must throw clear error when member_id is empty'
+  );
+
+  // 8. Native PHP 8.1+ CLI parity test exists, is strict-typed, CLI-guarded, and excluded from agent upgrades
+  assert.ok(v161Test, 'Expected php-src/tests/v161_parity_test.php to exist');
+  assert.ok(v161Test.content.includes('declare(strict_types=1);'));
+  assert.ok(v161Test.content.includes("PHP_SAPI !== 'cli'"));
+  const upgradePaths = new Set(buildAgentUpgradeFiles().map((f) => f.path));
+  assert.equal(upgradePaths.has('tests/v161_parity_test.php'), false);
+});
+

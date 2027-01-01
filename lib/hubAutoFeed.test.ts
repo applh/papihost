@@ -28,6 +28,8 @@ test('buildAiStudioPromptSnippet references onboarding resource and project name
   assert.match(prompt, /https:\/\/applh\.com\/mcp/);
   assert.match(prompt, /papihost:\/\/standards\/onboarding/);
   assert.match(prompt, /papihost_kb_publish/);
+  assert.match(prompt, /incremental-refactoring-tripwires-and-agent-friendly-patterns/);
+  assert.match(prompt, /structured-agent-decision-prompts-with-pros-cons-and-recommendation/);
   assert.match(prompt, /applh-portal/);
 });
 

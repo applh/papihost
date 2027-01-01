@@ -494,6 +494,30 @@ final class BinaryUploadValidator
         return false;
     }
 
+    /**
+     * Canonical sorted list of file extensions rejected for workspace VFS/binary uploads
+     * (blocked executable extensions plus active web content extensions).
+     *
+     * @return string[]
+     */
+    public static function disallowedExtensions(): array
+    {
+        $blocked = [];
+        foreach (self::BLOCKED_EXECUTABLE_EXTENSIONS as $ext => $isBlocked) {
+            if ($isBlocked === true) {
+                $blocked[$ext] = true;
+            }
+        }
+        foreach (self::ACTIVE_WEB_EXTENSIONS as $ext => $isBlocked) {
+            if ($isBlocked === true) {
+                $blocked[$ext] = true;
+            }
+        }
+        $list = array_keys($blocked);
+        sort($list, SORT_STRING);
+        return $list;
+    }
+
     private static function stripBomAndLeadingWhitespace(string $bytes): string
     {
         if (str_starts_with($bytes, "\xEF\xBB\xBF")) {
