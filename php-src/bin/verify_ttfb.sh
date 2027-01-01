@@ -15,8 +15,8 @@
 #   # Explicit domains from remote workstation:
 #   bash php-src/bin/verify_ttfb.sh --domains="example.com,blog.example.com" --runs=10
 #
-#   # Pre-DNS cutover against IONOS server IP:
-#   bash php-src/bin/verify_ttfb.sh --domains="example.com" --resolve=217.160.0.10 --runs=8
+#   # Pre-DNS cutover against server IP (RFC 5737 example):
+#   bash php-src/bin/verify_ttfb.sh --domains="example.com" --resolve=203.0.113.10 --runs=8
 #
 #   # Analyze an Apache access log containing HIT/MISS & %D microseconds:
 #   bash php-src/bin/verify_ttfb.sh --apache-log=/var/log/apache2/access.log

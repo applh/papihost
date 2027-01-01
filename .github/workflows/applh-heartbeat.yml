@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   heartbeat:
+    if: github.repository == 'applh/papihost'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

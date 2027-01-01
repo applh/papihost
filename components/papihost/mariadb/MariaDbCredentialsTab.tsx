@@ -851,7 +851,7 @@ export default function MariaDbCredentialsTab({
                         setTimeout(() => applyQuickPasteSnippet(pasted), 0);
                       }
                     }}
-                    placeholder={`define( 'DB_NAME', 'dbs16478200' );\ndefine( 'DB_USER', 'dbu1309699' );\ndefine( 'DB_PASSWORD', '<Veuillez saisir ici votre mot de passe.>' );\ndefine( 'DB_HOST', 'db5022209917.hosting-data.io' );`}
+                    placeholder={`define( 'DB_NAME', 'dbs12345678' );\ndefine( 'DB_USER', 'dbu1234567' );\ndefine( 'DB_PASSWORD', '<Veuillez saisir ici votre mot de passe.>' );\ndefine( 'DB_HOST', 'db5000000000.hosting-data.io' );`}
                     className="w-full p-2.5 font-mono text-xs bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
                   />
 

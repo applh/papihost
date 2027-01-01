@@ -1,0 +1,162 @@
+{
+  "schema_version": "1.0",
+  "project_name": "papihost-core",
+  "display_title": "PapiHost Control Plane & Shared-Hosting PHP MCP Agent",
+  "summary": "Central multi-agent hosting platform combining a Next.js Control Plane with a zero-dependency PHP 8.1+ shared-hosting agent, isolated member workspaces (SQLite, KV, ZIP VFS, revocable shares), plugin system, and the shared Agent Hub MCP server.",
+  "repository_url": "https://github.com/applh/papihost",
+  "visibility": "private",
+  "project_kind": "hub_server_and_control_plane",
+  "primary_language": "TypeScript / PHP 8.1+",
+  "stack": [
+    "Next.js 16 (App Router)",
+    "React 19",
+    "TypeScript 6",
+    "Tailwind CSS 4",
+    "PHP 8.1+ (strict_types)",
+    "SQLite (DELETE journal mode)",
+    "MariaDB (optional encrypted registry)",
+    "MCP Streamable HTTP (2025-03-26)"
+  ],
+  "runtime": {
+    "control_plane_framework": "next@16.5.3",
+    "node_test_runner": "node:test via tsx",
+    "php_agent_min_version": "8.1",
+    "mcp_server_version": "1.7.0",
+    "mcp_protocol_version": "2025-03-26",
+    "mcp_tools_count": 106,
+    "plugin_manifest_schema_version": "1.2",
+    "domain_forms_schema_version": "1.0"
+  },
+  "agent_hub": {
+    "compatible": true,
+    "role": "hub_server",
+    "min_hub_version": "1.7.0",
+    "protocol_version": "2025-03-26",
+    "embedded_mcp_server": true,
+    "endpoints": {
+      "control_plane_mcp": "/api/mcp",
+      "direct_php_mcp": "/mcp"
+    },
+    "adopted_features": [
+      "papihost_hub_digest_and_activity",
+      "papihost_kb_batch_get_export_adoption_review_batch",
+      "strict_mcp_argument_validation_and_tools_schema_hash",
+      "scoped_hashed_mcp_token_policies",
+      "vfs_incremental_changes_seq_tombstones",
+      "vfs_batch_stat_and_batch_presign",
+      "vfs_server_side_copy_with_ttl_and_if_match",
+      "vfs_revocable_hmac_shares_and_cross_member_prefix_grants",
+      "opt_in_sandboxed_inline_preview_allowlist"
+    ],
+    "companion_standards": [
+      "project-manifest-json-agent-hub-repo-convention",
+      "strict-mcp-tool-argument-validation-and-canonical-tools-schema-hash",
+      "scoped-mcp-token-policies-and-argument-alias-normalization",
+      "multi-agent-kb-prompt-injection-and-secret-scanning-guardrails",
+      "monotonic-vfs-change-feeds-batch-stat-and-atomic-share-grants",
+      "cross-app-vfs-sync-and-revocable-share-contract",
+      "allowlisted-readonly-repo-fetch-vs-open-url-proxy"
+    ]
+  },
+  "entrypoints": {
+    "readme": "php-src/README.md",
+    "agent_spec": "AGENTS.md",
+    "compatibility_guide": "docs/AGENT_HUB_COMPATIBILITY.md",
+    "agent_hub_guide": "docs/agent-hub/README.md",
+    "php_bootstrap": "php-src/bootstrap.php",
+    "php_mcp_server": "php-src/src/McpServer.php",
+    "php_mcp_protocol": "php-src/src/McpProtocol.php",
+    "php_action_registry": "php-src/src/Actions/ActionRegistry.php",
+    "control_plane_mcp_route": "app/api/mcp/route.ts",
+    "ci_workflows": [
+      ".github/workflows/applh-heartbeat.yml"
+    ]
+  },
+  "docs_index": [
+    {
+      "path": "docs/AGENT_HUB_COMPATIBILITY.md",
+      "doc_type": "compatibility",
+      "title": "Agent Hub Compatibility & Manifest Maintenance Guide"
+    },
+    {
+      "path": "docs/agent-hub/README.md",
+      "doc_type": "architecture",
+      "title": "PapiHost Shared Multi-Agent Hub Reference"
+    },
+    {
+      "path": "docs/agent-hub/IMPLEMENTATION_PLAN.md",
+      "doc_type": "plan",
+      "title": "Agent Hub Implementation Plan & Schema Blueprint"
+    },
+    {
+      "path": "php-src/README.md",
+      "doc_type": "guide",
+      "title": "PapiHost PHP Shared Hosting Agent Guide"
+    },
+    {
+      "path": "docs/plugins/README.md",
+      "doc_type": "guide",
+      "title": "PapiHost Plugin Architecture & Manifest Guide"
+    },
+    {
+      "path": "docs/plugins/PLUGIN_MANIFEST_V1.json",
+      "doc_type": "schema",
+      "title": "Plugin Manifest JSON Schema"
+    },
+    {
+      "path": "docs/domain-forms/README.md",
+      "doc_type": "guide",
+      "title": "Schema-Driven Domain Forms Guide"
+    },
+    {
+      "path": "docs/domain-forms/SCHEMA_V1.json",
+      "doc_type": "schema",
+      "title": "Domain Forms JSON Schema v1"
+    },
+    {
+      "path": "docs/mariadb/README.md",
+      "doc_type": "guide",
+      "title": "Encrypted MariaDB Registry & Scoped Grants"
+    },
+    {
+      "path": "docs/php-cache/README.md",
+      "doc_type": "guide",
+      "title": "Hybrid SQLite BLOB & Sharded Disk HTTP Cache"
+    },
+    {
+      "path": "docs/multi-domain/README.md",
+      "doc_type": "guide",
+      "title": "Multi-Domain Shared Hosting Routing & Isolation"
+    }
+  ],
+  "security_invariants": [
+    "Strict DocumentRoot isolation: config, SQLite databases, workspace ZIPs, and plugins live outside public/.",
+    "SQLite uses IONOS NFS-safe DELETE journal mode and busy_timeout=5000 via Core\\SqliteConnectionFactory.",
+    "Bearer tokens are stored strictly as SHA-256 hashes (0640) and verified with hash_equals; never logged or embedded in docs.",
+    "MCP tool arguments reject unknown keys (additionalProperties: false) with structured -32602 VALIDATION_ERROR diagnostics.",
+    "Agent Hub writes enforce server-side secret scanning, server-derived attribution, optimistic version locking, and untrusted_notice framing.",
+    "Outbound HTTP requests enforce HTTPS-only, DNS IP pinning (blocking loopback, RFC-1918, link-local, metadata IPs), and redirect host re-validation.",
+    "Workspace inline previews allow only static PNG, JPEG, WEBP, and PDF with sandbox CSP and nosniff; SVG and HTML are forced attachment."
+  ],
+  "verification_commands": [
+    "npx --yes tsx --test lib/projectManifest.test.ts lib/agentHub.test.ts lib/server/agentHubStore.test.ts lib/server/mcpProtocol.test.ts lib/server/mcpServer.test.ts lib/server/phpSrc.test.ts",
+    "npm run lint",
+    "npm run build",
+    "php php-src/tests/agent_hub_test.php",
+    "php php-src/tests/v161_parity_test.php",
+    "php php-src/tests/v170_vfs_sharing_test.php"
+  ],
+  "data_schemas": {
+    "hub_sqlite": "php-src/src/AgentHubManager.php",
+    "workspace_shares_sqlite": "php-src/src/WorkspaceShareManager.php",
+    "workspace_vfs_meta_sqlite": "php-src/src/WorkspaceManager.php",
+    "plugin_manifest_v1": "docs/plugins/PLUGIN_MANIFEST_V1.json",
+    "domain_forms_v1": "docs/domain-forms/SCHEMA_V1.json"
+  },
+  "limitations": [
+    "PHP native tests (php php-src/tests/*.php) require a PHP 8.1+ host with pdo_sqlite and zip extensions.",
+    "Shared hosting targets run synchronous PHP-FPM workers without persistent WebSocket daemons; MCP uses stateless Streamable HTTP POST.",
+    "v1.8.0 cross-project discovery tools (project profiles, handoff threads, allowlisted GitHub reader, schema changelog) are planned and not yet shipped in v1.7.0."
+  ],
+  "updated_at": "2027-01-01T14:25:00Z"
+}

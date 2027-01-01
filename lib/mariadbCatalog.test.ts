@@ -258,23 +258,23 @@ test('parseMariaDbCredentialsSnippet parses IONOS French wp-config define block 
 /* Réglages MySQL - Votre hébergeur doit vous fournir ces informations. */
 
 /* Nom de la base de données de WordPress. */
-define( 'DB_NAME', 'dbs16478200' );
+define( 'DB_NAME', 'dbs12345678' );
 
 /* Utilisateur de la base de données MySQL. */
-define( 'DB_USER', 'dbu1309699' );
+define( 'DB_USER', 'dbu1234567' );
 
 /* Mot de passe de la base de données MySQL. */
 define( 'DB_PASSWORD', '<Veuillez saisir ici votre mot de passe.>' );
 
 /* Adresse de l’hébergement MySQL. */
-define( 'DB_HOST', 'db5022209917.hosting-data.io' );
+define( 'DB_HOST', 'db5000000000.hosting-data.io' );
 `;
 
   const parsed = parseMariaDbCredentialsSnippet(ionosSnippet);
   assert.equal(parsed.detectedFormat, 'wp_define');
-  assert.equal(parsed.database, 'dbs16478200');
-  assert.equal(parsed.username, 'dbu1309699');
-  assert.equal(parsed.host, 'db5022209917.hosting-data.io');
+  assert.equal(parsed.database, 'dbs12345678');
+  assert.equal(parsed.username, 'dbu1234567');
+  assert.equal(parsed.host, 'db5000000000.hosting-data.io');
   assert.equal(parsed.password, undefined);
   assert.equal(parsed.passwordPlaceholderDetected, true);
   assert.equal(parsed.presetId, 'ionos');
@@ -283,17 +283,17 @@ define( 'DB_HOST', 'db5022209917.hosting-data.io' );
 
 test('parseMariaDbCredentialsSnippet parses PHP variable snippets, .env blocks, and mysql:// URLs', () => {
   const phpVars = `
-$host_name = 'db5022209917.hosting-data.io:3307';
-$database = 'dbs16478200';
-$user_name = 'dbu1309699';
+$host_name = 'db5000000000.hosting-data.io:3307';
+$database = 'dbs12345678';
+$user_name = 'dbu1234567';
 $password = 'RealP@ss\\'2026!';
 `;
   const parsedPhp = parseMariaDbCredentialsSnippet(phpVars);
   assert.equal(parsedPhp.detectedFormat, 'php_vars');
-  assert.equal(parsedPhp.host, 'db5022209917.hosting-data.io');
+  assert.equal(parsedPhp.host, 'db5000000000.hosting-data.io');
   assert.equal(parsedPhp.port, 3307);
-  assert.equal(parsedPhp.database, 'dbs16478200');
-  assert.equal(parsedPhp.username, 'dbu1309699');
+  assert.equal(parsedPhp.database, 'dbs12345678');
+  assert.equal(parsedPhp.username, 'dbu1234567');
   assert.equal(parsedPhp.password, "RealP@ss'2026!");
   assert.equal(parsedPhp.passwordPlaceholderDetected, false);
 
@@ -327,9 +327,9 @@ test('mergeSqlExplorerTargets merges remote PHP host vault aliases with local co
       {
         alias: 'papihost001',
         label: 'Local Label',
-        database: 'dbs16478200',
-        host: 'db5022209917.hosting-data.io',
-        username: 'dbu1309699',
+        database: 'dbs12345678',
+        host: 'db5000000000.hosting-data.io',
+        username: 'dbu1234567',
       },
       {
         alias: 'local_only',
@@ -343,9 +343,9 @@ test('mergeSqlExplorerTargets merges remote PHP host vault aliases with local co
       {
         alias: 'papihost001',
         label: 'Remote Label',
-        database: 'dbs16478200',
-        host: 'db5022209917.hosting-data.io',
-        username: 'dbu1309699',
+        database: 'dbs12345678',
+        host: 'db5000000000.hosting-data.io',
+        username: 'dbu1234567',
         source: 'php_host',
       },
       {
@@ -373,17 +373,17 @@ test('mergeSqlExplorerTargets merges remote PHP host vault aliases with local co
 
 test('diagnoseSqlConnectionError classifies IONOS 1045 errors accurately for default PDO vs alias', () => {
   const err =
-    "SQLSTATE[HY000] [1045] Access denied for user 'dbu922519'@'infong1630.clienthosting.eu' (using password: YES)";
+    "SQLSTATE[HY000] [1045] Access denied for user 'dbu0000001'@'worker0000.example-hosting.invalid' (using password: YES)";
 
   const onDefault = diagnoseSqlConnectionError(err, { kind: 'default' });
   assert.equal(onDefault.code, 'access_denied_1045');
-  assert.equal(onDefault.deniedUser, 'dbu922519');
+  assert.equal(onDefault.deniedUser, 'dbu0000001');
   assert.match(onDefault.title, /Default Host PDO/);
   assert.match(onDefault.hint, /config\/config\.php/);
 
   const onAlias = diagnoseSqlConnectionError(err, { kind: 'alias', alias: 'papihost001' });
   assert.equal(onAlias.code, 'access_denied_1045');
-  assert.equal(onAlias.deniedUser, 'dbu922519');
+  assert.equal(onAlias.deniedUser, 'dbu0000001');
   assert.match(onAlias.title, /papihost001/);
   assert.match(onAlias.hint, /hosting-data\.io/);
 });
