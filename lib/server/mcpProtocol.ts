@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MCP_SERVER_NAME = 'papihost-mcp';
-export const MCP_SERVER_VERSION = '1.5.0';
+export const MCP_SERVER_VERSION = '1.7.0';
 
 /**
  * Canonical sorted list of file extensions blocked for workspace VFS/binary uploads.
@@ -156,6 +156,9 @@ const READ_ONLY_TOOL_SUFFIXES = [
   '_digest',
   '_activity',
   '_export_bundle',
+  '_changes',
+  '_stat_batch',
+  '_presign_download_batch',
 ];
 
 const DESTRUCTIVE_TOOL_KEYWORDS = [
@@ -247,6 +250,15 @@ const CAMEL_AND_SHORTHAND_ALIASES: Record<string, string> = {
   supersedesSlug: 'supersedes_slug',
   resetDeadLetter: 'reset_dead_letter',
   runImmediately: 'run_immediately',
+  sinceCursor: 'since_cursor',
+  includeDeleted: 'include_deleted',
+  sourcePath: 'source_path',
+  destPath: 'dest_path',
+  pathOrPrefix: 'path_or_prefix',
+  targetMemberId: 'target_member_id',
+  ownerMemberId: 'owner_member_id',
+  maxDownloads: 'max_downloads',
+  shareId: 'share_id',
 };
 
 function normalizeStringList(
@@ -344,7 +356,7 @@ function inferToolCapability(toolName: string): string | null {
   if (META_TOOLS.has(toolName)) return null;
   if (toolName.includes('_mariadb_')) return 'mariadb';
   if (toolName.includes('_db_')) return 'sqlite';
-  if (toolName.includes('_vfs_')) return 'vfs';
+  if (toolName.includes('_vfs_') || toolName.includes('_share_')) return 'vfs';
   if (toolName.includes('_kv_')) return 'kv';
   if (toolName.includes('_schedule') || toolName.includes('_webhook')) return 'schedules';
   if (toolName.includes('email')) return 'email';
@@ -419,21 +431,45 @@ export function enforceMcpTokenPolicy(
     }
   }
 
-  if (policy.allowed_vfs_prefixes && policy.allowed_vfs_prefixes.length > 0 && toolName.includes('_vfs_')) {
+  if (
+    policy.allowed_vfs_prefixes &&
+    policy.allowed_vfs_prefixes.length > 0 &&
+    (toolName.includes('_vfs_') || toolName.includes('_share_'))
+  ) {
     const pathsToCheck: string[] = [];
-    for (const key of ['path', 'from_path', 'to_path', 'prefix']) {
+    for (const key of ['path', 'from_path', 'to_path', 'source_path', 'dest_path', 'path_or_prefix', 'prefix']) {
       if (typeof args[key] === 'string' && args[key].trim()) {
         pathsToCheck.push(args[key].trim().replace(/\\/g, '/').replace(/^\/+/, ''));
+      }
+    }
+    if (Array.isArray(args.paths)) {
+      for (let i = 0; i < args.paths.length; i++) {
+        const entry = args.paths[i];
+        if (typeof entry !== 'string' || !entry.trim()) {
+          return {
+            ok: false,
+            code: 'FORBIDDEN',
+            message: `Access denied by token policy: batch VFS path #${i} is invalid.`,
+          };
+        }
+        pathsToCheck.push(entry.trim().replace(/\\/g, '/').replace(/^\/+/, ''));
       }
     }
     const batchEntries = Array.isArray(args.files)
       ? args.files
       : Array.isArray(args.items)
         ? args.items
-        : null;
+        : Array.isArray(args.entries)
+          ? args.entries
+          : null;
     if (batchEntries !== null) {
       for (let i = 0; i < batchEntries.length; i++) {
-        const entry = batchEntries[i] as Record<string, unknown> | null;
+        const rawEntry = batchEntries[i];
+        if (typeof rawEntry === 'string' && rawEntry.trim()) {
+          pathsToCheck.push(rawEntry.trim().replace(/\\/g, '/').replace(/^\/+/, ''));
+          continue;
+        }
+        const entry = rawEntry as Record<string, unknown> | null;
         if (!entry || typeof entry !== 'object' || typeof entry.path !== 'string' || !entry.path.trim()) {
           return {
             ok: false,
@@ -507,6 +543,32 @@ export function normalizeMcpArgs(
   if ('id' in rawArgs && !('schedule_id' in normalized) && _toolName?.includes('schedule')) {
     normalized.schedule_id = rawArgs.id;
   }
+  if ('id' in rawArgs && !('share_id' in normalized) && _toolName?.includes('_share_')) {
+    normalized.share_id = rawArgs.id;
+  }
+  if (
+    (_toolName === 'papihost_workspace_vfs_presign_download_batch' ||
+      _toolName === 'papihost_workspace_vfs_presign_upload_batch') &&
+    Array.isArray(normalized.entries)
+  ) {
+    normalized.entries = normalized.entries.map((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+      const copy: Record<string, unknown> = { ...(entry as Record<string, unknown>) };
+      if ('expiresInSeconds' in copy && !('expires_in_seconds' in copy)) {
+        copy.expires_in_seconds = copy.expiresInSeconds;
+      }
+      if ('ttlSeconds' in copy && !('ttl_seconds' in copy)) {
+        copy.ttl_seconds = copy.ttlSeconds;
+      }
+      if ('maxBytes' in copy && !('max_bytes' in copy)) {
+        copy.max_bytes = copy.maxBytes;
+      }
+      if ('expectedSha256' in copy && !('expected_sha256' in copy)) {
+        copy.expected_sha256 = copy.expectedSha256;
+      }
+      return copy;
+    });
+  }
   if (_toolName === 'papihost_workspace_vfs_write_batch') {
     if ('items' in rawArgs && !('files' in normalized)) {
       normalized.files = rawArgs.items;
@@ -570,6 +632,9 @@ function resolveCanonicalArgAlias(toolName: string, key: string): string | null 
   }
   if (key === 'id' && toolName.includes('schedule')) {
     return 'schedule_id';
+  }
+  if (key === 'id' && toolName.includes('_share_')) {
+    return 'share_id';
   }
   if (key === 'items' && toolName === 'papihost_workspace_vfs_write_batch') {
     return 'files';

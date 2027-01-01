@@ -897,12 +897,16 @@ export const MCP_TOOLS = [
   {
     name: 'papihost_workspace_vfs_list',
     description:
-      'List files inside a member virtual workspace ZIP archive (workspace.zip), with optional folder prefix and filename search.',
+      'List files inside a member virtual workspace ZIP archive (workspace.zip), or a cross-member granted prefix via owner_member_id.',
     inputSchema: {
       type: 'object',
       properties: {
         host_id: { type: 'string', description: 'Target host ID.' },
         member_id: { type: 'string', description: 'Target member ID.' },
+        owner_member_id: {
+          type: 'string',
+          description: 'Optional owning member ID when listing via an active cross-member VFS prefix grant.',
+        },
         prefix: { type: 'string', description: 'Optional virtual directory prefix.' },
         search: { type: 'string', description: 'Optional case-insensitive path substring filter.' },
       },
@@ -910,14 +914,55 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'papihost_workspace_vfs_changes',
+    description:
+      'Return an incremental cursor-paginated VFS change feed (SHA-256, size, mime_type, mtime, expires_at, and soft-delete tombstones) since since_cursor or updated_since.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        owner_member_id: {
+          type: 'string',
+          description: 'Optional owning member ID when syncing a cross-member granted prefix.',
+        },
+        since_cursor: {
+          type: 'string',
+          description: 'Opaque monotonic change cursor from the previous sync page (e.g. "seq:42").',
+        },
+        updated_since: {
+          type: 'string',
+          description: 'Optional ISO-8601 UTC timestamp floor for changes.',
+        },
+        prefix: { type: 'string', description: 'Optional VFS directory prefix filter.' },
+        include_deleted: {
+          type: 'boolean',
+          description: 'Include soft-delete tombstones in the change feed (default true).',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 200,
+          description: 'Page size between 1 and 200 (default 100).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'papihost_workspace_vfs_read',
-    description: 'Read a file from a member ZIP archive virtual filesystem (UTF-8 text or base64 for binary).',
+    description:
+      'Read a file from a member ZIP archive virtual filesystem (UTF-8 text or base64 for binary), or a cross-member granted prefix via owner_member_id.',
     inputSchema: {
       type: 'object',
       required: ['path'],
       properties: {
         host_id: { type: 'string', description: 'Target host ID.' },
         member_id: { type: 'string', description: 'Target member ID.' },
+        owner_member_id: {
+          type: 'string',
+          description: 'Optional owning member ID when reading via an active cross-member VFS prefix grant.',
+        },
         path: { type: 'string', description: 'Virtual relative file path inside workspace.zip.' },
       },
       additionalProperties: false,
@@ -1066,7 +1111,36 @@ export const MCP_TOOLS = [
       properties: {
         host_id: { type: 'string', description: 'Target host ID.' },
         member_id: { type: 'string', description: 'Target member ID.' },
+        owner_member_id: {
+          type: 'string',
+          description: 'Optional owning member ID when statting via an active cross-member VFS prefix grant.',
+        },
         path: { type: 'string', description: 'Virtual file path inside workspace.zip.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_stat_batch',
+    description:
+      'Return O(1) metadata (exists, size, SHA-256 ETag, MIME type, mtime, expires_at) for 1 to 50 VFS paths in a single lock/open round-trip.',
+    inputSchema: {
+      type: 'object',
+      required: ['paths'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        owner_member_id: {
+          type: 'string',
+          description: 'Optional owning member ID when statting via an active cross-member VFS prefix grant.',
+        },
+        paths: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: { type: 'string' },
+          description: 'List of 1 to 50 virtual file paths to inspect.',
+        },
       },
       additionalProperties: false,
     },
@@ -1084,6 +1158,26 @@ export const MCP_TOOLS = [
         from_path: { type: 'string', description: 'Existing virtual file path.' },
         to_path: { type: 'string', description: 'Destination virtual file path.' },
         overwrite: { type: 'boolean', description: 'Allow overwriting an existing destination file (default false).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_copy',
+    description:
+      'Atomically copy a file server-side inside workspace.zip with quota enforcement, active-extension checks, optional ttl_seconds, if_match ETag guard, overwrite, and dry_run.',
+    inputSchema: {
+      type: 'object',
+      required: ['source_path', 'dest_path'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        source_path: { type: 'string', description: 'Existing source virtual path inside workspace.zip.' },
+        dest_path: { type: 'string', description: 'Target virtual path inside workspace.zip.' },
+        overwrite: { type: 'boolean', description: 'Allow replacing an existing file at dest_path (default true).' },
+        if_match: { type: 'string', description: 'Optional SHA-256 ETag precondition checked against existing dest_path.' },
+        ttl_seconds: { type: 'integer', minimum: 1, description: 'Optional expiration TTL in seconds (1-31536000).' },
+        dry_run: { type: 'boolean', description: 'Validate paths, quota headroom, overwrite, and if_match without modifying workspace.zip.' },
       },
       additionalProperties: false,
     },
@@ -1108,15 +1202,60 @@ export const MCP_TOOLS = [
   {
     name: 'papihost_workspace_vfs_presign_download',
     description:
-      'Mint a short-lived HMAC-SHA256 presigned download URL for a file inside a member ZIP VFS.',
+      'Mint a short-lived HMAC-SHA256 presigned download URL for a file inside a member ZIP VFS with optional safe inline preview headers (PNG/JPEG/WEBP/PDF only).',
     inputSchema: {
       type: 'object',
       required: ['path'],
       properties: {
         host_id: { type: 'string', description: 'Target host ID.' },
         member_id: { type: 'string', description: 'Target member ID.' },
+        owner_member_id: {
+          type: 'string',
+          description: 'Optional owning member ID when presigning via an active cross-member VFS prefix grant.',
+        },
         path: { type: 'string', description: 'Virtual file path inside workspace.zip.' },
-        ttl_seconds: { type: 'integer', minimum: 10, maximum: 86400, description: 'Signature validity in seconds (default 300).' },
+        expires_in_seconds: { type: 'integer', minimum: 30, maximum: 86400, description: 'Signature validity in seconds (default 900).' },
+        ttl_seconds: { type: 'integer', minimum: 10, maximum: 86400, description: 'Alias for expires_in_seconds.' },
+        disposition: {
+          type: 'string',
+          enum: ['attachment', 'inline'],
+          description: 'Safe inline preview headers are allowlisted strictly for PNG, JPEG, WEBP, and PDF.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_presign_download_batch',
+    description:
+      'Generate 1 to 50 short-lived HMAC-SHA256 presigned download URLs in a single round-trip with per-entry status isolation and optional safe inline preview headers.',
+    inputSchema: {
+      type: 'object',
+      required: ['entries'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        owner_member_id: {
+          type: 'string',
+          description: 'Optional owning member ID when presigning via an active cross-member VFS prefix grant.',
+        },
+        entries: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          description: 'Array of 1 to 50 { path, expires_in_seconds?, disposition? } objects (bare path strings also accepted).',
+          items: {
+            type: 'object',
+            required: ['path'],
+            properties: {
+              path: { type: 'string' },
+              expires_in_seconds: { type: 'integer', minimum: 30, maximum: 86400 },
+              disposition: { type: 'string', enum: ['attachment', 'inline'] },
+            },
+          },
+        },
+        expires_in_seconds: { type: 'integer', minimum: 30, maximum: 86400, description: 'Default signature TTL in seconds (default 900).' },
+        disposition: { type: 'string', enum: ['attachment', 'inline'], description: 'Default disposition (inline only for PNG/JPEG/WEBP/PDF).' },
       },
       additionalProperties: false,
     },
@@ -1137,6 +1276,123 @@ export const MCP_TOOLS = [
         max_bytes: { type: 'integer', minimum: 1, description: 'Optional maximum allowed upload size in bytes.' },
         expected_sha256: { type: 'string', description: 'Optional 64-character lowercase hex SHA-256 digest.' },
         overwrite: { type: 'boolean', description: 'Allow replacing an existing file at path (default true).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_presign_upload_batch',
+    description:
+      'Generate 1 to 50 short-lived HMAC-SHA256 presigned streaming binary upload URLs in a single round-trip with per-entry extension/quota validation.',
+    inputSchema: {
+      type: 'object',
+      required: ['entries'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        entries: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          description: 'Array of 1 to 50 { path, expires_in_seconds?, max_bytes?, expected_sha256?, overwrite? } objects (bare path strings also accepted).',
+          items: {
+            type: 'object',
+            required: ['path'],
+            properties: {
+              path: { type: 'string' },
+              expires_in_seconds: { type: 'integer', minimum: 30, maximum: 86400 },
+              max_bytes: { type: 'integer', minimum: 1 },
+              expected_sha256: { type: 'string' },
+              overwrite: { type: 'boolean' },
+            },
+          },
+        },
+        expires_in_seconds: { type: 'integer', minimum: 30, maximum: 86400, description: 'Default signature TTL in seconds (default 900).' },
+        max_bytes: { type: 'integer', minimum: 1, description: 'Default maximum upload size in bytes per entry.' },
+        overwrite: { type: 'boolean', description: 'Default overwrite behavior (default true).' },
+      },
+      additionalProperties: false,
+    },
+  },
+
+  // --- Member Virtual Workspace: Revocable Share Links & Cross-Member Read Grants (v1.7.0) ---
+  {
+    name: 'papihost_workspace_share_create',
+    description:
+      'Create a revocable HMAC-SHA256 external share link (with optional max_downloads and safe inline preview) or a scoped read-only cross-member VFS prefix grant.',
+    inputSchema: {
+      type: 'object',
+      required: ['path_or_prefix'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Owning member ID (auto-pinned for member tokens).' },
+        path_or_prefix: {
+          type: 'string',
+          description: 'Single VFS file path (for external link shares) or directory/file prefix (for cross-member grants).',
+        },
+        target_member_id: {
+          type: 'string',
+          description: 'Optional active member ID to grant read-only prefix access; omit to mint an external revocable HMAC link.',
+        },
+        expires_in_seconds: {
+          type: 'integer',
+          minimum: 30,
+          maximum: 2592000,
+          description: 'Share lifetime in seconds (30 to 2592000; default 3600 for links, 86400 for member grants).',
+        },
+        max_downloads: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 100000,
+          description: 'Optional atomic download cap (1 to 100000) for external link shares.',
+        },
+        disposition: {
+          type: 'string',
+          enum: ['attachment', 'inline'],
+          description: 'Download disposition for external link shares (inline allowlisted strictly for PNG, JPEG, WEBP, PDF).',
+        },
+        label: { type: 'string', description: 'Optional human-readable label (max 120 chars).' },
+        dry_run: { type: 'boolean', description: 'Validate target and preview share metadata without persisting.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_share_list',
+    description:
+      'List revocable external share links owned by this member and/or cross-member VFS read grants owned or received.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Target member ID.' },
+        scope: {
+          type: 'string',
+          enum: ['owned', 'received', 'all'],
+          description: 'Filter by owned shares, received cross-member grants, or all (default all).',
+        },
+        status: {
+          type: 'string',
+          enum: ['active', 'all'],
+          description: 'Show only active shares or include revoked/expired/exhausted history (default active).',
+        },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum records returned (default 100).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_workspace_share_revoke',
+    description:
+      'Immediately revoke an owned revocable share link or cross-member VFS prefix read grant by share_id.',
+    inputSchema: {
+      type: 'object',
+      required: ['share_id'],
+      properties: {
+        host_id: { type: 'string', description: 'Target host ID.' },
+        member_id: { type: 'string', description: 'Owning member ID.' },
+        share_id: { type: 'string', description: 'Share identifier (shr_...) to revoke immediately.' },
+        dry_run: { type: 'boolean', description: 'Preview share revocation without modifying state.' },
       },
       additionalProperties: false,
     },
@@ -2983,6 +3239,7 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_workspace_mariadb_query',
   'papihost_workspace_mariadb_batch',
   'papihost_workspace_vfs_list',
+  'papihost_workspace_vfs_changes',
   'papihost_workspace_vfs_read',
   'papihost_workspace_vfs_write',
   'papihost_workspace_vfs_write_batch',
@@ -2990,10 +3247,17 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_workspace_vfs_export',
   'papihost_workspace_vfs_import',
   'papihost_workspace_vfs_stat',
+  'papihost_workspace_vfs_stat_batch',
   'papihost_workspace_vfs_move',
+  'papihost_workspace_vfs_copy',
   'papihost_workspace_vfs_search',
   'papihost_workspace_vfs_presign_download',
+  'papihost_workspace_vfs_presign_download_batch',
   'papihost_workspace_vfs_presign_upload',
+  'papihost_workspace_vfs_presign_upload_batch',
+  'papihost_workspace_share_create',
+  'papihost_workspace_share_list',
+  'papihost_workspace_share_revoke',
   'papihost_workspace_kv_get',
   'papihost_workspace_kv_set',
   'papihost_workspace_kv_incr',
@@ -3434,6 +3698,10 @@ async function executeTool(
         sqliteBatch: true,
         agentHub: true,
         strictArgValidation: true,
+        vfsIncrementalSync: true,
+        vfsBatchOps: true,
+        vfsRevocableShares: true,
+        vfsSafeInlinePreview: true,
       },
       ...(scope.kind === 'admin' ? { registeredHostsCount: hosts.length } : {}),
     };
@@ -4134,16 +4402,40 @@ async function executeTool(
         action: 'workspace.vfs.list',
         payload: {
           member_id: memberId,
+          ...(typeof args.owner_member_id === 'string' && args.owner_member_id.trim()
+            ? { owner_member_id: args.owner_member_id.trim() }
+            : {}),
           prefix: typeof args.prefix === 'string' ? args.prefix : '',
           search: typeof args.search === 'string' ? args.search : '',
           ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
           ...(typeof args.cursor === 'string' ? { cursor: args.cursor } : {}),
         },
       },
+      papihost_workspace_vfs_changes: {
+        action: 'workspace.vfs.changes',
+        payload: {
+          member_id: memberId,
+          ...(typeof args.owner_member_id === 'string' && args.owner_member_id.trim()
+            ? { owner_member_id: args.owner_member_id.trim() }
+            : {}),
+          ...(typeof args.since_cursor === 'string' && args.since_cursor.trim()
+            ? { since_cursor: args.since_cursor.trim() }
+            : {}),
+          ...(typeof args.updated_since === 'string' && args.updated_since.trim()
+            ? { updated_since: args.updated_since.trim() }
+            : {}),
+          ...(typeof args.prefix === 'string' && args.prefix.trim() ? { prefix: args.prefix.trim() } : {}),
+          ...(typeof args.include_deleted === 'boolean' ? { include_deleted: args.include_deleted } : {}),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        },
+      },
       papihost_workspace_vfs_read: {
         action: 'workspace.vfs.read',
         payload: {
           member_id: memberId,
+          ...(typeof args.owner_member_id === 'string' && args.owner_member_id.trim()
+            ? { owner_member_id: args.owner_member_id.trim() }
+            : {}),
           path: typeof args.path === 'string' ? args.path : '',
           ...(typeof args.offset === 'number' ? { offset: args.offset } : {}),
           ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
@@ -4215,7 +4507,20 @@ async function executeTool(
         action: 'workspace.vfs.stat',
         payload: {
           member_id: memberId,
+          ...(typeof args.owner_member_id === 'string' && args.owner_member_id.trim()
+            ? { owner_member_id: args.owner_member_id.trim() }
+            : {}),
           path: typeof args.path === 'string' ? args.path : '',
+        },
+      },
+      papihost_workspace_vfs_stat_batch: {
+        action: 'workspace.vfs.stat_batch',
+        payload: {
+          member_id: memberId,
+          ...(typeof args.owner_member_id === 'string' && args.owner_member_id.trim()
+            ? { owner_member_id: args.owner_member_id.trim() }
+            : {}),
+          paths: Array.isArray(args.paths) ? args.paths : [],
         },
       },
       papihost_workspace_vfs_move: {
@@ -4225,6 +4530,20 @@ async function executeTool(
           from_path: typeof args.from_path === 'string' ? args.from_path : '',
           to_path: typeof args.to_path === 'string' ? args.to_path : '',
           overwrite: Boolean(args.overwrite),
+        },
+      },
+      papihost_workspace_vfs_copy: {
+        action: 'workspace.vfs.copy',
+        payload: {
+          member_id: memberId,
+          source_path: typeof args.source_path === 'string' ? args.source_path : '',
+          dest_path: typeof args.dest_path === 'string' ? args.dest_path : '',
+          ...(typeof args.overwrite === 'boolean' ? { overwrite: args.overwrite } : {}),
+          ...(typeof args.if_match === 'string' && args.if_match.trim()
+            ? { if_match: args.if_match.trim() }
+            : {}),
+          ...(typeof args.ttl_seconds === 'number' ? { ttl_seconds: args.ttl_seconds } : {}),
+          ...(typeof args.dry_run === 'boolean' ? { dry_run: args.dry_run } : {}),
         },
       },
       papihost_workspace_vfs_search: {
@@ -4240,8 +4559,35 @@ async function executeTool(
         action: 'workspace.vfs.presign_download',
         payload: {
           member_id: memberId,
+          ...(typeof args.owner_member_id === 'string' && args.owner_member_id.trim()
+            ? { owner_member_id: args.owner_member_id.trim() }
+            : {}),
           path: typeof args.path === 'string' ? args.path : '',
-          ttl_seconds: typeof args.ttl_seconds === 'number' ? args.ttl_seconds : 300,
+          expires_in_seconds:
+            typeof args.expires_in_seconds === 'number'
+              ? args.expires_in_seconds
+              : typeof args.ttl_seconds === 'number'
+                ? args.ttl_seconds
+                : 900,
+          ...(args.disposition === 'inline' || args.disposition === 'attachment'
+            ? { disposition: args.disposition }
+            : {}),
+        },
+      },
+      papihost_workspace_vfs_presign_download_batch: {
+        action: 'workspace.vfs.presign_download_batch',
+        payload: {
+          member_id: memberId,
+          ...(typeof args.owner_member_id === 'string' && args.owner_member_id.trim()
+            ? { owner_member_id: args.owner_member_id.trim() }
+            : {}),
+          entries: Array.isArray(args.entries) ? args.entries : [],
+          ...(typeof args.expires_in_seconds === 'number'
+            ? { expires_in_seconds: args.expires_in_seconds }
+            : {}),
+          ...(args.disposition === 'inline' || args.disposition === 'attachment'
+            ? { disposition: args.disposition }
+            : {}),
         },
       },
       papihost_workspace_vfs_presign_upload: {
@@ -4258,6 +4604,55 @@ async function executeTool(
           ...(typeof args.max_bytes === 'number' ? { max_bytes: args.max_bytes } : {}),
           ...(typeof args.expected_sha256 === 'string' ? { expected_sha256: args.expected_sha256 } : {}),
           ...(typeof args.overwrite === 'boolean' ? { overwrite: args.overwrite } : {}),
+        },
+      },
+      papihost_workspace_vfs_presign_upload_batch: {
+        action: 'workspace.vfs.presign_upload_batch',
+        payload: {
+          member_id: memberId,
+          entries: Array.isArray(args.entries) ? args.entries : [],
+          ...(typeof args.expires_in_seconds === 'number'
+            ? { expires_in_seconds: args.expires_in_seconds }
+            : {}),
+          ...(typeof args.max_bytes === 'number' ? { max_bytes: args.max_bytes } : {}),
+          ...(typeof args.overwrite === 'boolean' ? { overwrite: args.overwrite } : {}),
+        },
+      },
+      papihost_workspace_share_create: {
+        action: 'workspace.share.create',
+        payload: {
+          member_id: memberId,
+          path_or_prefix: typeof args.path_or_prefix === 'string' ? args.path_or_prefix : '',
+          ...(typeof args.target_member_id === 'string' && args.target_member_id.trim()
+            ? { target_member_id: args.target_member_id.trim() }
+            : {}),
+          ...(typeof args.expires_in_seconds === 'number'
+            ? { expires_in_seconds: args.expires_in_seconds }
+            : {}),
+          ...(typeof args.max_downloads === 'number' ? { max_downloads: args.max_downloads } : {}),
+          ...(args.disposition === 'inline' || args.disposition === 'attachment'
+            ? { disposition: args.disposition }
+            : {}),
+          ...(typeof args.label === 'string' && args.label.trim() ? { label: args.label.trim() } : {}),
+          ...(typeof args.dry_run === 'boolean' ? { dry_run: args.dry_run } : {}),
+          _actor: actor,
+        },
+      },
+      papihost_workspace_share_list: {
+        action: 'workspace.share.list',
+        payload: {
+          member_id: memberId,
+          ...(typeof args.scope === 'string' ? { scope: args.scope } : {}),
+          ...(typeof args.status === 'string' ? { status: args.status } : {}),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        },
+      },
+      papihost_workspace_share_revoke: {
+        action: 'workspace.share.revoke',
+        payload: {
+          member_id: memberId,
+          share_id: typeof args.share_id === 'string' ? args.share_id : '',
+          ...(typeof args.dry_run === 'boolean' ? { dry_run: args.dry_run } : {}),
         },
       },
       papihost_workspace_kv_get: {

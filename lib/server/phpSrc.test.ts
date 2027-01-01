@@ -422,7 +422,7 @@ test('generateConfigPhpContent and buildPhpSrcZip emit custom forms.email_aliase
   assert.ok(cfg.includes("'url' => 'https://hooks.slack.example/services/a/b/c',"));
 });
 
-test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 153-tool parity with php-src/src/McpServer.php', () => {
+test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 161-tool parity with php-src/src/McpServer.php', () => {
   const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
   assert.ok(mcpServerPhp);
   const validatorPhp = readPhpSrcFile('src/Core/BinaryUploadValidator.php');
@@ -458,9 +458,9 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 153-tool parity with php-sr
   const phpToolNames = [...corePhpTools, ...groupPhpTools];
   const docToolNames = PHP_MCP_TOOLS.map((t) => t.name);
 
-  assert.equal(phpToolNames.length, 153, `Expected 153 tools across McpServer.php + src/Actions/*ActionGroup.php, found ${phpToolNames.length}`);
-  assert.equal(new Set(phpToolNames).size, 153, 'Duplicate MCP tool definitions detected across McpServer.php and ActionGroups');
-  assert.equal(docToolNames.length, 153, `Expected 153 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
+  assert.equal(phpToolNames.length, 161, `Expected 161 tools across McpServer.php + src/Actions/*ActionGroup.php, found ${phpToolNames.length}`);
+  assert.equal(new Set(phpToolNames).size, 161, 'Duplicate MCP tool definitions detected across McpServer.php and ActionGroups');
+  assert.equal(docToolNames.length, 161, `Expected 161 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
 
   const docSet = new Set(docToolNames);
   const phpSet = new Set(phpToolNames);
@@ -471,6 +471,14 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 153-tool parity with php-sr
   assert.deepEqual(extraInDocs, [], `Extra tools in mcpDocsData.ts: ${extraInDocs.join(', ')}`);
   assert.ok(phpSet.has('papihost_workspace_vfs_write_batch'), 'Expected papihost_workspace_vfs_write_batch in PHP MCP tools');
   assert.ok(phpSet.has('papihost_workspace_vfs_presign_upload'), 'Expected papihost_workspace_vfs_presign_upload in PHP MCP tools');
+  assert.ok(phpSet.has('papihost_workspace_vfs_changes'), 'Expected papihost_workspace_vfs_changes in PHP MCP tools');
+  assert.ok(phpSet.has('papihost_workspace_vfs_stat_batch'), 'Expected papihost_workspace_vfs_stat_batch in PHP MCP tools');
+  assert.ok(phpSet.has('papihost_workspace_vfs_presign_download_batch'), 'Expected papihost_workspace_vfs_presign_download_batch in PHP MCP tools');
+  assert.ok(phpSet.has('papihost_workspace_vfs_presign_upload_batch'), 'Expected papihost_workspace_vfs_presign_upload_batch in PHP MCP tools');
+  assert.ok(phpSet.has('papihost_workspace_vfs_copy'), 'Expected papihost_workspace_vfs_copy in PHP MCP tools');
+  assert.ok(phpSet.has('papihost_workspace_share_create'), 'Expected papihost_workspace_share_create in PHP MCP tools');
+  assert.ok(phpSet.has('papihost_workspace_share_list'), 'Expected papihost_workspace_share_list in PHP MCP tools');
+  assert.ok(phpSet.has('papihost_workspace_share_revoke'), 'Expected papihost_workspace_share_revoke in PHP MCP tools');
   assert.ok(phpSet.has('papihost_workspace_schedule_replay'), 'Expected papihost_workspace_schedule_replay in PHP MCP tools');
   assert.ok(phpSet.has('papihost_agent_upgrade'), 'Expected papihost_agent_upgrade in PHP MCP tools');
   assert.ok(phpSet.has('papihost_agent_rollback'), 'Expected papihost_agent_rollback in PHP MCP tools');
@@ -944,13 +952,13 @@ test('PHP modular Actions\\ActionRegistry and domain ActionGroupInterface module
   );
   assert.ok(allRestActions.length >= 150, `Expected >= 150 total REST actions, found ${allRestActions.length}`);
 
-  // Exact RBAC and write-action parity with pre-refactor McpServer
-  assert.equal(allWriteActions.length, 74, `Expected 74 total write actions, found ${allWriteActions.length}`);
-  assert.equal(new Set(allWriteActions).size, 74, 'Duplicate write actions detected');
+  // Exact RBAC and write-action parity with v1.7.0 ActionGroups
+  assert.equal(allWriteActions.length, 77, `Expected 77 total write actions, found ${allWriteActions.length}`);
+  assert.equal(new Set(allWriteActions).size, 77, 'Duplicate write actions detected');
   assert.equal(allRootAdmin.length, 55, `Expected 55 total root_admin-only tools, found ${allRootAdmin.length}`);
   assert.equal(new Set(allRootAdmin).size, 55, 'Duplicate root_admin-only tools detected');
-  assert.equal(allMemberAllowed.length, 58, `Expected 58 total member-allowed tools, found ${allMemberAllowed.length}`);
-  assert.equal(new Set(allMemberAllowed).size, 58, 'Duplicate member-allowed tools detected');
+  assert.equal(allMemberAllowed.length, 66, `Expected 66 total member-allowed tools, found ${allMemberAllowed.length}`);
+  assert.equal(new Set(allMemberAllowed).size, 66, 'Duplicate member-allowed tools detected');
 
   // Strict security invariant: no tool can ever be both root_admin-only and member-allowed
   const rootSet = new Set(allRootAdmin);
@@ -974,6 +982,9 @@ test('PHP modular Actions\\ActionRegistry and domain ActionGroupInterface module
     'plugins.install',
     'db.mariadb.upsert',
     'workspace.vfs.write_batch',
+    'workspace.vfs.copy',
+    'workspace.share.create',
+    'workspace.share.revoke',
     'hub.kb.review_batch',
   ]) {
     assert.ok(writeSet.has(requiredWriteAction), `Expected ${requiredWriteAction} to remain write-guarded`);
@@ -1052,11 +1063,11 @@ test('PHP v1.6.1 strict validation, deterministic tools_schema_hash, workspace u
     );
   }
 
-  // 7. WorkspaceActionGroup marks member_id optional across all 36 tool specs and validates in withActiveMember()
+  // 7. WorkspaceActionGroup marks member_id optional across all 44 tool specs and validates in withActiveMember()
   const wsSpecsSection = wsGroup.content.match(/function mcpToolSpecs\(\): array[\s\S]*?return \[([\s\S]*?)\n        \];/);
   assert.ok(wsSpecsSection, 'Expected mcpToolSpecs() in WorkspaceActionGroup.php');
   const wsChunks = wsSpecsSection[1].split('ToolSpec::def(').slice(1);
-  assert.equal(wsChunks.length, 36, `Expected 36 workspace ToolSpec::def() calls, found ${wsChunks.length}`);
+  assert.equal(wsChunks.length, 44, `Expected 44 workspace ToolSpec::def() calls, found ${wsChunks.length}`);
   for (const chunk of wsChunks) {
     const nameMatch = chunk.match(/^\s*'(papihost_workspace_[a-z0-9_]+)'/);
     assert.ok(nameMatch, `Unexpected workspace ToolSpec chunk: ${chunk.slice(0, 60)}`);
@@ -1083,4 +1094,73 @@ test('PHP v1.6.1 strict validation, deterministic tools_schema_hash, workspace u
   const upgradePaths = new Set(buildAgentUpgradeFiles().map((f) => f.path));
   assert.equal(upgradePaths.has('tests/v161_parity_test.php'), false);
 });
+
+test('PHP v1.7.0 implements incremental VFS sync, batch stat/presign, server-side copy, safe inline previews, and revocable shares', async () => {
+  const shareMgr = readPhpSrcFile('src/WorkspaceShareManager.php');
+  const wsMgr = readPhpSrcFile('src/WorkspaceManager.php');
+  const responder = readPhpSrcFile('src/Cache/HttpFileResponder.php');
+  const fc = readPhpSrcFile('src/FrontController.php');
+  const mcpProto = readPhpSrcFile('src/McpProtocol.php');
+  const mcpSrv = readPhpSrcFile('src/McpServer.php');
+  const wsGroup = readPhpSrcFile('src/Actions/WorkspaceActionGroup.php');
+  const container = readPhpSrcFile('src/Core/ServiceContainer.php');
+  const v170Test = readPhpSrcFile('tests/v170_vfs_sharing_test.php');
+
+  assert.ok(shareMgr, 'Expected php-src/src/WorkspaceShareManager.php to exist');
+  assert.ok(shareMgr.content.includes('declare(strict_types=1);'));
+  assert.ok(shareMgr.content.includes('SqliteConnectionFactory::open('));
+  assert.ok(shareMgr.content.includes('BEGIN IMMEDIATE'));
+  assert.ok(shareMgr.content.includes('function createShare('));
+  assert.ok(shareMgr.content.includes('function listShares('));
+  assert.ok(shareMgr.content.includes('function revokeShare('));
+  assert.ok(shareMgr.content.includes('function verifyAndConsumeLinkShare('));
+  assert.ok(shareMgr.content.includes('function hasCrossMemberReadGrant('));
+  assert.ok(shareMgr.content.includes('function assertCrossMemberReadAllowed('));
+
+  assert.ok(container && container.content.includes('function shares(): WorkspaceShareManager'));
+
+  assert.ok(wsMgr);
+  assert.ok(wsMgr.content.includes('MAX_BATCH_OPERATIONS = 50'));
+  assert.ok(wsMgr.content.includes('MAX_CHANGES_LIMIT = 200'));
+  assert.ok(wsMgr.content.includes('SAFE_INLINE_PREVIEW_MIMES'));
+  assert.ok(wsMgr.content.includes('function listVfsChanges('));
+  assert.ok(wsMgr.content.includes('function statVfsFilesBatch('));
+  assert.ok(wsMgr.content.includes('function copyVfsFile('));
+  assert.ok(wsMgr.content.includes('function presignVfsDownloadBatch('));
+  assert.ok(wsMgr.content.includes('function presignVfsUploadBatch('));
+  assert.ok(wsMgr.content.includes('vfs_tombstones'));
+  assert.ok(wsMgr.content.includes('vfs_seq_counter'));
+
+  assert.ok(responder);
+  assert.ok(responder.content.includes("sandbox; default-src 'none'"));
+  assert.ok(responder.content.includes("'Referrer-Policy'"));
+  assert.ok(responder.content.includes("'no-referrer'"));
+  assert.ok(responder.content.includes("'X-Content-Type-Options' => 'nosniff'"));
+
+  assert.ok(fc);
+  assert.ok(fc.content.includes('verifyAndConsumeLinkShare('));
+  assert.ok(fc.content.includes("share_id"));
+
+  assert.ok(mcpProto && mcpProto.content.includes("SERVER_VERSION = '1.7.0'"));
+  assert.ok(mcpSrv);
+  assert.ok(mcpSrv.content.includes("'vfs_incremental_sync' =>"));
+  assert.ok(mcpSrv.content.includes("'vfs_batch_ops' =>"));
+  assert.ok(mcpSrv.content.includes("'vfs_revocable_shares' =>"));
+  assert.ok(mcpSrv.content.includes("'vfs_safe_inline_preview' => true"));
+
+  assert.ok(wsGroup && wsGroup.content.includes('private function resolveReadableTarget('));
+
+  assert.ok(v170Test, 'Expected php-src/tests/v170_vfs_sharing_test.php to exist');
+  assert.ok(v170Test.content.includes('declare(strict_types=1);'));
+  assert.ok(v170Test.content.includes("PHP_SAPI !== 'cli'"));
+
+  const upgradePaths = new Set(buildAgentUpgradeFiles().map((f) => f.path));
+  assert.ok(upgradePaths.has('src/WorkspaceShareManager.php'));
+  assert.equal(upgradePaths.has('tests/v170_vfs_sharing_test.php'), false);
+
+  const zipBuf = await buildPhpSrcZip();
+  const zip = await JSZip.loadAsync(zipBuf);
+  assert.ok('papihost-php/src/WorkspaceShareManager.php' in zip.files);
+});
+
 

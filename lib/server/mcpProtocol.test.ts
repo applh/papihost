@@ -517,3 +517,143 @@ test('validateToolArguments enforces strict argument checking while preserving d
   assert.equal(WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS.includes('bin'), false);
 });
 
+test('v1.7.0 MCP protocol enforces read_only, allowed_vfs_prefixes, vfs capability, aliases, and annotations for sync/batch/copy/share tools', () => {
+  assert.equal(MCP_SERVER_VERSION, '1.7.0');
+
+  const roPolicy = { read_only: true };
+  for (const roTool of [
+    'papihost_workspace_vfs_changes',
+    'papihost_workspace_vfs_stat_batch',
+    'papihost_workspace_vfs_presign_download_batch',
+    'papihost_workspace_share_list',
+  ]) {
+    assert.equal(enforceMcpTokenPolicy(roPolicy, roTool, {}).ok, true, `${roTool} must be allowed on read_only token`);
+    const hints = inferToolAnnotations(roTool);
+    assert.equal(hints.readOnlyHint, true, `${roTool} must advertise readOnlyHint=true`);
+    assert.equal(hints.destructiveHint, false);
+  }
+
+  for (const mutTool of [
+    'papihost_workspace_vfs_copy',
+    'papihost_workspace_vfs_presign_upload_batch',
+    'papihost_workspace_share_create',
+    'papihost_workspace_share_revoke',
+  ]) {
+    assert.equal(enforceMcpTokenPolicy(roPolicy, mutTool, {}).ok, false, `${mutTool} must be blocked on read_only token`);
+    assert.equal(
+      enforceMcpTokenPolicy(roPolicy, mutTool, { dry_run: true }).ok,
+      true,
+      `${mutTool} must allow dry_run on read_only token`
+    );
+  }
+
+  assert.equal(inferToolAnnotations('papihost_workspace_share_revoke').destructiveHint, true);
+
+  const vfsScopedPolicy = {
+    capabilities: ['vfs'],
+    allowed_vfs_prefixes: ['docs/'],
+  };
+  assert.equal(
+    enforceMcpTokenPolicy(vfsScopedPolicy, 'papihost_workspace_share_create', {
+      scope: 'link',
+      path_or_prefix: 'docs/report.pdf',
+    }).ok,
+    true
+  );
+  assert.equal(
+    enforceMcpTokenPolicy(vfsScopedPolicy, 'papihost_workspace_share_create', {
+      scope: 'link',
+      path_or_prefix: 'private/secret.pdf',
+    }).ok,
+    false
+  );
+  assert.equal(
+    enforceMcpTokenPolicy(vfsScopedPolicy, 'papihost_workspace_vfs_copy', {
+      source_path: 'docs/a.png',
+      dest_path: 'docs/b.png',
+    }).ok,
+    true
+  );
+  assert.equal(
+    enforceMcpTokenPolicy(vfsScopedPolicy, 'papihost_workspace_vfs_copy', {
+      source_path: 'docs/a.png',
+      dest_path: 'private/b.png',
+    }).ok,
+    false
+  );
+  assert.equal(
+    enforceMcpTokenPolicy(vfsScopedPolicy, 'papihost_workspace_vfs_stat_batch', {
+      paths: ['docs/a.png', 'docs/../private/b.png'],
+    }).ok,
+    false
+  );
+  assert.equal(
+    enforceMcpTokenPolicy(vfsScopedPolicy, 'papihost_workspace_vfs_presign_download_batch', {
+      entries: [{ path: 'docs/a.png' }, { path: 'private/b.png' }],
+    }).ok,
+    false
+  );
+  assert.equal(
+    enforceMcpTokenPolicy(vfsScopedPolicy, 'papihost_workspace_vfs_presign_upload_batch', {
+      entries: [{ path: 'docs/new.png' }],
+    }).ok,
+    true
+  );
+
+  // CamelCase and nested entries[] alias normalization
+  const copyArgs = normalizeMcpArgs(
+    { sourcePath: 'docs/a.png', destPath: 'docs/b.png', ttlSeconds: 3600, dryRun: true },
+    'papihost_workspace_vfs_copy'
+  );
+  assert.equal(copyArgs.source_path, 'docs/a.png');
+  assert.equal(copyArgs.dest_path, 'docs/b.png');
+  assert.equal(copyArgs.ttl_seconds, 3600);
+  assert.equal(copyArgs.dry_run, true);
+
+  const shareArgs = normalizeMcpArgs(
+    {
+      pathOrPrefix: 'docs/shared/',
+      targetMemberId: 'mem_bob',
+      maxDownloads: 5,
+      expiresInSeconds: 7200,
+    },
+    'papihost_workspace_share_create'
+  );
+  assert.equal(shareArgs.path_or_prefix, 'docs/shared/');
+  assert.equal(shareArgs.target_member_id, 'mem_bob');
+  assert.equal(shareArgs.max_downloads, 5);
+  assert.equal(shareArgs.expires_in_seconds, 7200);
+
+  const revokeArgs = normalizeMcpArgs({ id: 'shr_abc123' }, 'papihost_workspace_share_revoke');
+  assert.equal(revokeArgs.share_id, 'shr_abc123');
+
+  const changesArgs = normalizeMcpArgs(
+    { sinceCursor: '42', ownerMemberId: 'mem_alice', includeDeleted: true },
+    'papihost_workspace_vfs_changes'
+  );
+  assert.equal(changesArgs.since_cursor, '42');
+  assert.equal(changesArgs.owner_member_id, 'mem_alice');
+  assert.equal(changesArgs.include_deleted, true);
+
+  const uploadBatchArgs = normalizeMcpArgs(
+    {
+      entries: [
+        {
+          path: 'docs/photo.webp',
+          expiresInSeconds: 900,
+          maxBytes: 204800,
+          expectedSha256: 'a'.repeat(64),
+          ttlSeconds: 86400,
+        },
+      ],
+    },
+    'papihost_workspace_vfs_presign_upload_batch'
+  );
+  const firstEntry = (uploadBatchArgs.entries as Array<Record<string, unknown>>)[0];
+  assert.equal(firstEntry.expires_in_seconds, 900);
+  assert.equal(firstEntry.max_bytes, 204800);
+  assert.equal(firstEntry.expected_sha256, 'a'.repeat(64));
+  assert.equal(firstEntry.ttl_seconds, 86400);
+});
+
+

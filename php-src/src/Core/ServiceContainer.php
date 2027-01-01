@@ -24,6 +24,7 @@ use PapiHost\ScheduleManager;
 use PapiHost\Security;
 use PapiHost\SystemInspector;
 use PapiHost\WorkspaceManager;
+use PapiHost\WorkspaceShareManager;
 
 /**
  * Lazy per-request service container for the PapiHost PHP agent kernel.
@@ -48,6 +49,7 @@ final class ServiceContainer
     private ?CacheStore $cacheStore = null;
     private bool $cacheStoreResolved = false;
     private ?WorkspaceManager $workspaces = null;
+    private ?WorkspaceShareManager $shares = null;
     private ?MemberManager $members = null;
     private ?DomainManager $domains = null;
     private ?FormManager $forms = null;
@@ -138,6 +140,11 @@ final class ServiceContainer
     public function workspaces(): WorkspaceManager
     {
         return $this->workspaces ??= new WorkspaceManager($this->security, $this->config, $this->cacheStore());
+    }
+
+    public function shares(): WorkspaceShareManager
+    {
+        return $this->shares ??= new WorkspaceShareManager($this->security, $this->config);
     }
 
     public function members(): MemberManager

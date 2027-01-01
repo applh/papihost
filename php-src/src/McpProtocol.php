@@ -12,7 +12,7 @@ final class McpProtocol
 {
     public const PROTOCOL_VERSION = '2025-03-26';
     public const SERVER_NAME = 'papihost-php-mcp';
-    public const SERVER_VERSION = '1.5.0';
+    public const SERVER_VERSION = '1.7.0';
 
     private function __construct()
     {
@@ -119,6 +119,15 @@ final class McpProtocol
         'supersedesSlug' => 'supersedes_slug',
         'resetDeadLetter' => 'reset_dead_letter',
         'runImmediately' => 'run_immediately',
+        'sinceCursor' => 'since_cursor',
+        'includeDeleted' => 'include_deleted',
+        'sourcePath' => 'source_path',
+        'destPath' => 'dest_path',
+        'pathOrPrefix' => 'path_or_prefix',
+        'targetMemberId' => 'target_member_id',
+        'ownerMemberId' => 'owner_member_id',
+        'maxDownloads' => 'max_downloads',
+        'shareId' => 'share_id',
     ];
 
     /**
@@ -274,12 +283,26 @@ final class McpProtocol
             isset($policy['allowed_vfs_prefixes']) &&
             is_array($policy['allowed_vfs_prefixes']) &&
             count($policy['allowed_vfs_prefixes']) > 0 &&
-            str_contains($toolName, '_vfs_')
+            (str_contains($toolName, '_vfs_') || str_contains($toolName, '_share_'))
         ) {
             $vfsCandidates = [];
-            foreach (['path', 'from_path', 'to_path', 'prefix'] as $key) {
+            foreach (['path', 'from_path', 'to_path', 'source_path', 'dest_path', 'path_or_prefix', 'prefix'] as $key) {
                 if (isset($args[$key]) && is_string($args[$key]) && trim($args[$key]) !== '') {
                     $vfsCandidates[] = ltrim(str_replace('\\', '/', trim($args[$key])), '/');
+                }
+            }
+
+            if (isset($args['paths']) && is_array($args['paths'])) {
+                foreach (array_values($args['paths']) as $idx => $pathEntry) {
+                    if (!is_string($pathEntry) || trim($pathEntry) === '') {
+                        throw new McpException(
+                            McpException::FORBIDDEN,
+                            sprintf('Access denied by token policy: batch VFS path #%d is invalid.', $idx),
+                            ['index' => $idx],
+                            403
+                        );
+                    }
+                    $vfsCandidates[] = ltrim(str_replace('\\', '/', trim($pathEntry)), '/');
                 }
             }
 
@@ -288,9 +311,15 @@ final class McpProtocol
                 $batchEntries = $args['files'];
             } elseif (isset($args['items']) && is_array($args['items'])) {
                 $batchEntries = $args['items'];
+            } elseif (isset($args['entries']) && is_array($args['entries'])) {
+                $batchEntries = $args['entries'];
             }
             if ($batchEntries !== null) {
                 foreach (array_values($batchEntries) as $idx => $entry) {
+                    if (is_string($entry) && trim($entry) !== '') {
+                        $vfsCandidates[] = ltrim(str_replace('\\', '/', trim($entry)), '/');
+                        continue;
+                    }
                     if (!is_array($entry) || !isset($entry['path']) || !is_string($entry['path']) || trim($entry['path']) === '') {
                         throw new McpException(
                             McpException::FORBIDDEN,
@@ -382,6 +411,34 @@ final class McpProtocol
         }
         if (array_key_exists('id', $rawArgs) && !array_key_exists('schedule_id', $normalized) && str_contains($toolName, 'schedule')) {
             $normalized['schedule_id'] = $rawArgs['id'];
+        }
+        if (array_key_exists('id', $rawArgs) && !array_key_exists('share_id', $normalized) && str_contains($toolName, '_share_')) {
+            $normalized['share_id'] = $rawArgs['id'];
+        }
+        if (
+            in_array($toolName, ['papihost_workspace_vfs_presign_download_batch', 'papihost_workspace_vfs_presign_upload_batch'], true) &&
+            isset($normalized['entries']) &&
+            is_array($normalized['entries'])
+        ) {
+            $normalizedEntries = [];
+            foreach ($normalized['entries'] as $entry) {
+                if (is_array($entry)) {
+                    if (array_key_exists('expiresInSeconds', $entry) && !array_key_exists('expires_in_seconds', $entry)) {
+                        $entry['expires_in_seconds'] = $entry['expiresInSeconds'];
+                    }
+                    if (array_key_exists('ttlSeconds', $entry) && !array_key_exists('ttl_seconds', $entry)) {
+                        $entry['ttl_seconds'] = $entry['ttlSeconds'];
+                    }
+                    if (array_key_exists('maxBytes', $entry) && !array_key_exists('max_bytes', $entry)) {
+                        $entry['max_bytes'] = $entry['maxBytes'];
+                    }
+                    if (array_key_exists('expectedSha256', $entry) && !array_key_exists('expected_sha256', $entry)) {
+                        $entry['expected_sha256'] = $entry['expectedSha256'];
+                    }
+                }
+                $normalizedEntries[] = $entry;
+            }
+            $normalized['entries'] = $normalizedEntries;
         }
         if ($toolName === 'papihost_workspace_vfs_write_batch') {
             if (array_key_exists('items', $rawArgs) && !array_key_exists('files', $normalized)) {
@@ -534,6 +591,9 @@ final class McpProtocol
         }
         if ($key === 'id' && str_contains($toolName, 'schedule')) {
             return 'schedule_id';
+        }
+        if ($key === 'id' && str_contains($toolName, '_share_')) {
+            return 'share_id';
         }
         if ($key === 'items' && $toolName === 'papihost_workspace_vfs_write_batch') {
             return 'files';
@@ -778,7 +838,7 @@ final class McpProtocol
         if (str_contains($toolName, '_db_')) {
             return 'sqlite';
         }
-        if (str_contains($toolName, '_vfs_')) {
+        if (str_contains($toolName, '_vfs_') || str_contains($toolName, '_share_')) {
             return 'vfs';
         }
         if (str_contains($toolName, '_kv_')) {

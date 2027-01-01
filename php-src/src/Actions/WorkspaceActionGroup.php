@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace PapiHost\Actions;
 
 use PapiHost\Core\ServiceContainer;
+use PapiHost\McpException;
 use PapiHost\WorkspaceManager;
 
 /**
@@ -39,8 +40,11 @@ final class WorkspaceActionGroup implements ActionGroupInterface
             'workspace.vfs.write',
             'workspace.vfs.write_batch',
             'workspace.vfs.move',
+            'workspace.vfs.copy',
             'workspace.vfs.delete',
             'workspace.vfs.import',
+            'workspace.share.create',
+            'workspace.share.revoke',
             'workspace.kv.set',
             'workspace.kv.incr',
             'workspace.kv.delete',
@@ -73,17 +77,25 @@ final class WorkspaceActionGroup implements ActionGroupInterface
             'papihost_workspace_mariadb_query',
             'papihost_workspace_mariadb_batch',
             'papihost_workspace_vfs_list',
+            'papihost_workspace_vfs_changes',
             'papihost_workspace_vfs_read',
             'papihost_workspace_vfs_stat',
+            'papihost_workspace_vfs_stat_batch',
             'papihost_workspace_vfs_write',
             'papihost_workspace_vfs_write_batch',
             'papihost_workspace_vfs_move',
+            'papihost_workspace_vfs_copy',
             'papihost_workspace_vfs_search',
             'papihost_workspace_vfs_presign_download',
+            'papihost_workspace_vfs_presign_download_batch',
             'papihost_workspace_vfs_presign_upload',
+            'papihost_workspace_vfs_presign_upload_batch',
             'papihost_workspace_vfs_delete',
             'papihost_workspace_vfs_export',
             'papihost_workspace_vfs_import',
+            'papihost_workspace_share_create',
+            'papihost_workspace_share_list',
+            'papihost_workspace_share_revoke',
             'papihost_workspace_kv_get',
             'papihost_workspace_kv_set',
             'papihost_workspace_kv_incr',
@@ -226,30 +238,56 @@ final class WorkspaceActionGroup implements ActionGroupInterface
             'workspace.vfs.list' => $this->withActiveMember(
                 $body,
                 $services,
-                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->listVfs(
-                    $memberId,
-                    (string) ($body['prefix'] ?? ''),
-                    (string) ($body['search'] ?? ''),
-                    $quota
-                )
+                function (string $memberId, int $quota, WorkspaceManager $ws) use ($body, $services): array {
+                    $prefix = (string) ($body['prefix'] ?? '');
+                    $target = $this->resolveReadableTarget($body, $services, $memberId, $quota, null, null, $prefix);
+                    return $ws->listVfs(
+                        $target['target_member_id'],
+                        $prefix,
+                        (string) ($body['search'] ?? ''),
+                        $target['target_quota']
+                    );
+                }
+            ),
+
+            'workspace.vfs.changes' => $this->withActiveMember(
+                $body,
+                $services,
+                function (string $memberId, int $quota, WorkspaceManager $ws) use ($body, $services): array {
+                    $prefix = (string) ($body['prefix'] ?? '');
+                    $target = $this->resolveReadableTarget($body, $services, $memberId, $quota, null, null, $prefix);
+                    return $ws->listVfsChanges($target['target_member_id'], $body);
+                }
             ),
 
             'workspace.vfs.read' => $this->withActiveMember(
                 $body,
                 $services,
-                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->readVfsFile(
-                    $memberId,
-                    (string) ($body['path'] ?? '')
-                )
+                function (string $memberId, int $quota, WorkspaceManager $ws) use ($body, $services): array {
+                    $path = (string) ($body['path'] ?? '');
+                    $target = $this->resolveReadableTarget($body, $services, $memberId, $quota, $path);
+                    return $ws->readVfsFile($target['target_member_id'], $path);
+                }
             ),
 
             'workspace.vfs.stat' => $this->withActiveMember(
                 $body,
                 $services,
-                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->statVfsFile(
-                    $memberId,
-                    (string) ($body['path'] ?? '')
-                )
+                function (string $memberId, int $quota, WorkspaceManager $ws) use ($body, $services): array {
+                    $path = (string) ($body['path'] ?? '');
+                    $target = $this->resolveReadableTarget($body, $services, $memberId, $quota, $path);
+                    return $ws->statVfsFile($target['target_member_id'], $path);
+                }
+            ),
+
+            'workspace.vfs.stat_batch' => $this->withActiveMember(
+                $body,
+                $services,
+                function (string $memberId, int $quota, WorkspaceManager $ws) use ($body, $services): array {
+                    $paths = is_array($body['paths'] ?? null) ? $body['paths'] : [];
+                    $target = $this->resolveReadableTarget($body, $services, $memberId, $quota, null, $paths);
+                    return $ws->statVfsFilesBatch($target['target_member_id'], $paths);
+                }
             ),
 
             'workspace.vfs.write' => $this->withActiveMember(
@@ -290,6 +328,18 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                 )
             ),
 
+            'workspace.vfs.copy' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->copyVfsFile(
+                    $memberId,
+                    (string) ($body['source_path'] ?? ''),
+                    (string) ($body['dest_path'] ?? ''),
+                    $quota,
+                    $body
+                )
+            ),
+
             'workspace.vfs.search' => $this->withActiveMember(
                 $body,
                 $services,
@@ -306,11 +356,26 @@ final class WorkspaceActionGroup implements ActionGroupInterface
             'workspace.vfs.presign_download' => $this->withActiveMember(
                 $body,
                 $services,
-                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->presignVfsDownload(
-                    $memberId,
-                    (string) ($body['path'] ?? ''),
-                    (int) ($body['expires_in_seconds'] ?? $body['ttl_seconds'] ?? 900)
-                )
+                function (string $memberId, int $quota, WorkspaceManager $ws) use ($body, $services): array {
+                    $path = (string) ($body['path'] ?? '');
+                    $target = $this->resolveReadableTarget($body, $services, $memberId, $quota, $path);
+                    return $ws->presignVfsDownload(
+                        $target['target_member_id'],
+                        $path,
+                        (int) ($body['expires_in_seconds'] ?? $body['ttl_seconds'] ?? 900),
+                        (string) ($body['disposition'] ?? 'attachment')
+                    );
+                }
+            ),
+
+            'workspace.vfs.presign_download_batch' => $this->withActiveMember(
+                $body,
+                $services,
+                function (string $memberId, int $quota, WorkspaceManager $ws) use ($body, $services): array {
+                    $entries = is_array($body['entries'] ?? null) ? $body['entries'] : [];
+                    $target = $this->resolveReadableTarget($body, $services, $memberId, $quota, null, $entries);
+                    return $ws->presignVfsDownloadBatch($target['target_member_id'], $entries, $body);
+                }
             ),
 
             'workspace.vfs.presign_upload' => $this->withActiveMember(
@@ -325,6 +390,16 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                         'expected_sha256' => $body['expected_sha256'] ?? $body['sha256'] ?? '',
                         'overwrite' => array_key_exists('overwrite', $body) ? (bool) $body['overwrite'] : true,
                     ]
+                )
+            ),
+
+            'workspace.vfs.presign_upload_batch' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $ws->presignVfsUploadBatch(
+                    $memberId,
+                    is_array($body['entries'] ?? null) ? $body['entries'] : [],
+                    $body
                 )
             ),
 
@@ -354,6 +429,40 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                     (string) ($body['zip_base64'] ?? ''),
                     (string) ($body['mode'] ?? 'replace'),
                     $quota
+                )
+            ),
+
+            // --- Revocable VFS Share Links & Cross-Member Prefix Read Grants (v1.7.0) ---
+            'workspace.share.create' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $services->shares()->createShare(
+                    $memberId,
+                    $body,
+                    $ws,
+                    $services->members(),
+                    is_string($body['_actor'] ?? null) && trim($body['_actor']) !== '' ? trim($body['_actor']) : 'rest'
+                )
+            ),
+
+            'workspace.share.list' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->shares()->listShares(
+                    $memberId,
+                    (string) ($body['scope'] ?? 'all'),
+                    (string) ($body['status'] ?? 'active'),
+                    (int) ($body['limit'] ?? 100)
+                )
+            ),
+
+            'workspace.share.revoke' => $this->withActiveMember(
+                $body,
+                $services,
+                static fn(string $memberId): array => $services->shares()->revokeShare(
+                    $memberId,
+                    (string) ($body['share_id'] ?? $body['id'] ?? ''),
+                    (bool) ($body['dry_run'] ?? false)
                 )
             ),
 
@@ -501,17 +610,25 @@ final class WorkspaceActionGroup implements ActionGroupInterface
             'papihost_workspace_mariadb_query' => ['action' => 'workspace.mariadb.query', 'payload' => $args],
             'papihost_workspace_mariadb_batch' => ['action' => 'workspace.mariadb.batch', 'payload' => $args],
             'papihost_workspace_vfs_list' => ['action' => 'workspace.vfs.list', 'payload' => $args],
+            'papihost_workspace_vfs_changes' => ['action' => 'workspace.vfs.changes', 'payload' => $args],
             'papihost_workspace_vfs_read' => ['action' => 'workspace.vfs.read', 'payload' => $args],
             'papihost_workspace_vfs_stat' => ['action' => 'workspace.vfs.stat', 'payload' => $args],
+            'papihost_workspace_vfs_stat_batch' => ['action' => 'workspace.vfs.stat_batch', 'payload' => $args],
             'papihost_workspace_vfs_write' => ['action' => 'workspace.vfs.write', 'payload' => $args],
             'papihost_workspace_vfs_write_batch' => ['action' => 'workspace.vfs.write_batch', 'payload' => $args],
             'papihost_workspace_vfs_move' => ['action' => 'workspace.vfs.move', 'payload' => $args],
+            'papihost_workspace_vfs_copy' => ['action' => 'workspace.vfs.copy', 'payload' => $args],
             'papihost_workspace_vfs_search' => ['action' => 'workspace.vfs.search', 'payload' => $args],
             'papihost_workspace_vfs_presign_download' => ['action' => 'workspace.vfs.presign_download', 'payload' => $args],
+            'papihost_workspace_vfs_presign_download_batch' => ['action' => 'workspace.vfs.presign_download_batch', 'payload' => $args],
             'papihost_workspace_vfs_presign_upload' => ['action' => 'workspace.vfs.presign_upload', 'payload' => $args],
+            'papihost_workspace_vfs_presign_upload_batch' => ['action' => 'workspace.vfs.presign_upload_batch', 'payload' => $args],
             'papihost_workspace_vfs_delete' => ['action' => 'workspace.vfs.delete', 'payload' => $args],
             'papihost_workspace_vfs_export' => ['action' => 'workspace.vfs.export', 'payload' => $args],
             'papihost_workspace_vfs_import' => ['action' => 'workspace.vfs.import', 'payload' => $args],
+            'papihost_workspace_share_create' => ['action' => 'workspace.share.create', 'payload' => array_merge($args, ['_actor' => $actor])],
+            'papihost_workspace_share_list' => ['action' => 'workspace.share.list', 'payload' => $args],
+            'papihost_workspace_share_revoke' => ['action' => 'workspace.share.revoke', 'payload' => $args],
             'papihost_workspace_kv_get' => ['action' => 'workspace.kv.get', 'payload' => $args],
             'papihost_workspace_kv_set' => ['action' => 'workspace.kv.set', 'payload' => $args],
             'papihost_workspace_kv_incr' => ['action' => 'workspace.kv.incr', 'payload' => $args],
@@ -606,19 +723,40 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                 'read_only' => ['type' => 'boolean'],
                 'dry_run' => ['type' => 'boolean'],
             ], ['alias', 'statements']),
-            ToolSpec::def('papihost_workspace_vfs_list', 'List files stored inside a member ZIP virtual filesystem.', [
+            ToolSpec::def('papihost_workspace_vfs_list', 'List files stored inside a member ZIP virtual filesystem (or a cross-member granted prefix via owner_member_id).', [
                 'member_id' => $memberIdProp,
+                'owner_member_id' => ['type' => 'string', 'description' => 'Optional owning member ID when reading via an active cross-member VFS prefix grant.'],
                 'prefix' => ['type' => 'string'],
                 'search' => ['type' => 'string'],
             ]),
-            ToolSpec::def('papihost_workspace_vfs_read', 'Read a file from a member ZIP virtual filesystem.', [
+            ToolSpec::def('papihost_workspace_vfs_changes', 'Return an incremental cursor-paginated VFS change feed (SHA-256, size, mime_type, mtime, expires_at, and soft-delete tombstones) since since_cursor or updated_since.', [
                 'member_id' => $memberIdProp,
+                'owner_member_id' => ['type' => 'string', 'description' => 'Optional owning member ID when syncing a cross-member granted prefix.'],
+                'since_cursor' => ['type' => 'string', 'description' => 'Opaque monotonic change cursor from the previous sync page (e.g. "seq:42").'],
+                'updated_since' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC timestamp floor for changes.'],
+                'prefix' => ['type' => 'string', 'description' => 'Optional VFS directory prefix filter.'],
+                'include_deleted' => ['type' => 'boolean', 'description' => 'Include soft-delete tombstones in the change feed (default true).'],
+                'limit' => ['type' => 'integer', 'description' => 'Page size between 1 and 200 (default 100).'],
+            ]),
+            ToolSpec::def('papihost_workspace_vfs_read', 'Read a file from a member ZIP virtual filesystem (or a cross-member granted prefix via owner_member_id).', [
+                'member_id' => $memberIdProp,
+                'owner_member_id' => ['type' => 'string', 'description' => 'Optional owning member ID when reading via an active cross-member VFS prefix grant.'],
                 'path' => ['type' => 'string'],
             ], ['path']),
             ToolSpec::def('papihost_workspace_vfs_stat', 'Return O(1) metadata (size, sha256 ETag, mime_type, mtime, expires_at) for a file inside workspace.zip.', [
                 'member_id' => $memberIdProp,
+                'owner_member_id' => ['type' => 'string', 'description' => 'Optional owning member ID when statting via an active cross-member VFS prefix grant.'],
                 'path' => ['type' => 'string'],
             ], ['path']),
+            ToolSpec::def('papihost_workspace_vfs_stat_batch', 'Return O(1) metadata (exists, size, sha256 ETag, mime_type, mtime, expires_at) for 1 to 50 VFS paths in a single lock/open round-trip.', [
+                'member_id' => $memberIdProp,
+                'owner_member_id' => ['type' => 'string', 'description' => 'Optional owning member ID when statting via an active cross-member VFS prefix grant.'],
+                'paths' => [
+                    'type' => 'array',
+                    'description' => 'List of 1 to 50 virtual file paths to inspect.',
+                    'items' => ['type' => 'string'],
+                ],
+            ], ['paths']),
             ToolSpec::def('papihost_workspace_vfs_write', 'Write or update a file inside a member ZIP virtual filesystem.', [
                 'member_id' => $memberIdProp,
                 'path' => ['type' => 'string'],
@@ -658,6 +796,15 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                 'overwrite' => ['type' => 'boolean'],
                 'dry_run' => ['type' => 'boolean'],
             ], ['from_path', 'to_path']),
+            ToolSpec::def('papihost_workspace_vfs_copy', 'Atomically copy a file server-side inside workspace.zip with quota enforcement, active-extension checks, optional ttl_seconds, if_match ETag guard, overwrite, and dry_run.', [
+                'member_id' => $memberIdProp,
+                'source_path' => ['type' => 'string', 'description' => 'Existing source virtual path inside workspace.zip.'],
+                'dest_path' => ['type' => 'string', 'description' => 'Target virtual path inside workspace.zip.'],
+                'overwrite' => ['type' => 'boolean', 'description' => 'Allow replacing an existing file at dest_path (default true).'],
+                'if_match' => ['type' => 'string', 'description' => 'Optional SHA-256 ETag precondition checked against existing dest_path.'],
+                'ttl_seconds' => ['type' => 'integer', 'description' => 'Optional expiration TTL in seconds (1-31536000) for the copied file.'],
+                'dry_run' => ['type' => 'boolean', 'description' => 'Validate paths, quota headroom, overwrite, and if_match without modifying workspace.zip.'],
+            ], ['source_path', 'dest_path']),
             ToolSpec::def('papihost_workspace_vfs_search', 'Search UTF-8 text files inside workspace.zip by substring or regex with line snippets.', [
                 'member_id' => $memberIdProp,
                 'query' => ['type' => 'string'],
@@ -666,11 +813,32 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                 'case_sensitive' => ['type' => 'boolean'],
                 'max_results' => ['type' => 'integer'],
             ], ['query']),
-            ToolSpec::def('papihost_workspace_vfs_presign_download', 'Generate a short-lived HMAC-SHA256 presigned download URL for a file inside workspace.zip.', [
+            ToolSpec::def('papihost_workspace_vfs_presign_download', 'Generate a short-lived HMAC-SHA256 presigned download URL for a file inside workspace.zip with optional safe inline preview headers (PNG/JPEG/WEBP/PDF only).', [
                 'member_id' => $memberIdProp,
+                'owner_member_id' => ['type' => 'string', 'description' => 'Optional owning member ID when presigning via an active cross-member VFS prefix grant.'],
                 'path' => ['type' => 'string'],
                 'expires_in_seconds' => ['type' => 'integer'],
+                'disposition' => ['type' => 'string', 'enum' => ['attachment', 'inline'], 'description' => 'Safe inline preview headers are allowlisted strictly for PNG, JPEG, WEBP, and PDF; all other types default to attachment.'],
             ], ['path']),
+            ToolSpec::def('papihost_workspace_vfs_presign_download_batch', 'Generate 1 to 50 short-lived HMAC-SHA256 presigned download URLs in a single round-trip with per-entry status isolation and optional safe inline preview headers.', [
+                'member_id' => $memberIdProp,
+                'owner_member_id' => ['type' => 'string', 'description' => 'Optional owning member ID when presigning via an active cross-member VFS prefix grant.'],
+                'entries' => [
+                    'type' => 'array',
+                    'description' => 'Array of 1 to 50 { path, expires_in_seconds?, disposition? } objects (bare path strings also accepted).',
+                    'items' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'path' => ['type' => 'string'],
+                            'expires_in_seconds' => ['type' => 'integer'],
+                            'disposition' => ['type' => 'string', 'enum' => ['attachment', 'inline']],
+                        ],
+                        'required' => ['path'],
+                    ],
+                ],
+                'expires_in_seconds' => ['type' => 'integer', 'description' => 'Default signature TTL in seconds (30-86400, default 900).'],
+                'disposition' => ['type' => 'string', 'enum' => ['attachment', 'inline'], 'description' => 'Default disposition (safe inline allowed only for PNG, JPEG, WEBP, PDF).'],
+            ], ['entries']),
             ToolSpec::def('papihost_workspace_vfs_presign_upload', 'Generate a short-lived HMAC-SHA256 presigned streaming binary upload URL (PUT/POST /workspace/{member_id}/upload) with magic-byte validation, active-content blocking, mid-stream quota enforcement, and optional SHA-256 verification.', [
                 'member_id' => $memberIdProp,
                 'path' => ['type' => 'string', 'description' => 'Target virtual file path inside workspace.zip (active web/executable extensions are rejected).'],
@@ -679,6 +847,27 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                 'expected_sha256' => ['type' => 'string', 'description' => 'Optional 64-character lowercase hex SHA-256 digest enforced before atomic commit.'],
                 'overwrite' => ['type' => 'boolean', 'description' => 'Allow replacing an existing file at path (default true).'],
             ], ['path']),
+            ToolSpec::def('papihost_workspace_vfs_presign_upload_batch', 'Generate 1 to 50 short-lived HMAC-SHA256 presigned streaming binary upload URLs in a single round-trip with per-entry extension/quota validation.', [
+                'member_id' => $memberIdProp,
+                'entries' => [
+                    'type' => 'array',
+                    'description' => 'Array of 1 to 50 { path, expires_in_seconds?, max_bytes?, expected_sha256?, overwrite? } objects (bare path strings also accepted).',
+                    'items' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'path' => ['type' => 'string'],
+                            'expires_in_seconds' => ['type' => 'integer'],
+                            'max_bytes' => ['type' => 'integer'],
+                            'expected_sha256' => ['type' => 'string'],
+                            'overwrite' => ['type' => 'boolean'],
+                        ],
+                        'required' => ['path'],
+                    ],
+                ],
+                'expires_in_seconds' => ['type' => 'integer', 'description' => 'Default signature TTL in seconds (30-86400, default 900).'],
+                'max_bytes' => ['type' => 'integer', 'description' => 'Default maximum upload size in bytes per entry.'],
+                'overwrite' => ['type' => 'boolean', 'description' => 'Default overwrite behavior (default true).'],
+            ], ['entries']),
             ToolSpec::def('papihost_workspace_vfs_delete', 'Delete a file or prefix inside a member ZIP virtual filesystem.', [
                 'member_id' => $memberIdProp,
                 'path' => ['type' => 'string'],
@@ -693,6 +882,27 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                 'zip_base64' => ['type' => 'string'],
                 'mode' => ['type' => 'string', 'enum' => ['replace', 'merge']],
             ], ['zip_base64']),
+            ToolSpec::def('papihost_workspace_share_create', 'Create a revocable HMAC-SHA256 external share link (with optional max_downloads and safe inline preview) or a scoped read-only cross-member VFS prefix grant.', [
+                'member_id' => $memberIdProp,
+                'path_or_prefix' => ['type' => 'string', 'description' => 'Single VFS file path (for external link shares) or directory/file prefix (for cross-member read grants).'],
+                'target_member_id' => ['type' => 'string', 'description' => 'Optional active member ID to grant read-only prefix access; omit to mint an external revocable HMAC link.'],
+                'expires_in_seconds' => ['type' => 'integer', 'description' => 'Share lifetime in seconds (30 to 2592000; default 3600 for links, 86400 for member grants).'],
+                'max_downloads' => ['type' => 'integer', 'description' => 'Optional atomic download cap (1 to 100000) for external link shares.'],
+                'disposition' => ['type' => 'string', 'enum' => ['attachment', 'inline'], 'description' => 'Download disposition for external link shares (inline allowlisted strictly for PNG, JPEG, WEBP, PDF).'],
+                'label' => ['type' => 'string', 'description' => 'Optional human-readable label (max 120 chars).'],
+                'dry_run' => ['type' => 'boolean', 'description' => 'Validate target and preview share metadata without persisting.'],
+            ], ['path_or_prefix']),
+            ToolSpec::def('papihost_workspace_share_list', 'List revocable external share links owned by this member and/or cross-member VFS read grants owned or received.', [
+                'member_id' => $memberIdProp,
+                'scope' => ['type' => 'string', 'enum' => ['owned', 'received', 'all'], 'description' => 'Filter by owned shares, received cross-member grants, or all (default all).'],
+                'status' => ['type' => 'string', 'enum' => ['active', 'all'], 'description' => 'Show only active shares or include revoked/expired/exhausted history (default active).'],
+                'limit' => ['type' => 'integer', 'description' => 'Maximum records returned (1 to 200, default 100).'],
+            ]),
+            ToolSpec::def('papihost_workspace_share_revoke', 'Immediately revoke an owned revocable share link or cross-member VFS prefix read grant by share_id.', [
+                'member_id' => $memberIdProp,
+                'share_id' => ['type' => 'string', 'description' => 'Share identifier (shr_...) to revoke immediately.'],
+                'dry_run' => ['type' => 'boolean', 'description' => 'Preview share revocation without modifying state.'],
+            ], ['share_id']),
             ToolSpec::def('papihost_workspace_kv_get', 'Read a key and TTL metadata from the member SQLite KV store.', [
                 'member_id' => $memberIdProp,
                 'key' => ['type' => 'string'],
@@ -791,5 +1001,72 @@ final class WorkspaceActionGroup implements ActionGroupInterface
         }
         $member = $services->members()->assertActiveMember($memberId);
         return $handler((string) $member['id'], (int) $member['quota_bytes'], $services->workspaces());
+    }
+
+    /**
+     * Resolves whether a read-only VFS call targets the caller's own workspace or an active
+     * cross-member read grant via `owner_member_id`, enforcing prefix-level access control.
+     *
+     * @param array<string, mixed> $body
+     * @param array<int, mixed>|null $batchPaths
+     * @return array{target_member_id: string, target_quota: int, is_cross_member: bool}
+     */
+    private function resolveReadableTarget(
+        array $body,
+        ServiceContainer $services,
+        string $requestingMemberId,
+        int $requestingQuota,
+        ?string $singlePath = null,
+        ?array $batchPaths = null,
+        ?string $prefix = null
+    ): array {
+        $ownerRaw = strtolower(trim((string) ($body['owner_member_id'] ?? '')));
+        $requester = strtolower(trim($requestingMemberId));
+        if ($ownerRaw === '' || $ownerRaw === $requester) {
+            return [
+                'target_member_id' => $requestingMemberId,
+                'target_quota' => $requestingQuota,
+                'is_cross_member' => false,
+            ];
+        }
+
+        $owner = $services->members()->assertActiveMember($ownerRaw);
+        $ownerId = (string) $owner['id'];
+        $ownerQuota = (int) $owner['quota_bytes'];
+        $shares = $services->shares();
+
+        if ($singlePath !== null) {
+            $shares->assertCrossMemberReadAllowed($ownerId, $requester, $singlePath);
+        } elseif ($batchPaths !== null) {
+            if (count($batchPaths) === 0) {
+                throw new McpException(McpException::VALIDATION_ERROR, 'At least one VFS path is required.');
+            }
+            foreach ($batchPaths as $entry) {
+                $candidate = is_string($entry)
+                    ? $entry
+                    : (is_array($entry) && is_string($entry['path'] ?? null) ? $entry['path'] : '');
+                if (trim($candidate) === '') {
+                    throw new McpException(McpException::VALIDATION_ERROR, 'Batch entry is missing a valid VFS path.');
+                }
+                $shares->assertCrossMemberReadAllowed($ownerId, $requester, $candidate);
+            }
+        } else {
+            $cleanPrefix = trim(str_replace('\\', '/', (string) ($prefix ?? '')), '/');
+            if ($cleanPrefix === '') {
+                throw new McpException(
+                    McpException::PERMISSION_DENIED,
+                    'Cross-member VFS listing or sync requires a "prefix" covered by an active read grant from owner_member_id.',
+                    ['owner_member_id' => $ownerId],
+                    403
+                );
+            }
+            $shares->assertCrossMemberReadAllowed($ownerId, $requester, $cleanPrefix);
+        }
+
+        return [
+            'target_member_id' => $ownerId,
+            'target_quota' => $ownerQuota,
+            'is_cross_member' => true,
+        ];
     }
 }

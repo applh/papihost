@@ -6,6 +6,7 @@ namespace PapiHost;
 use PapiHost\Cache\CacheStore;
 use PapiHost\Core\BinaryUploadValidator;
 use PapiHost\Core\SqlGuard;
+use PapiHost\Core\SqliteConnectionFactory;
 use PDO;
 use ZipArchive;
 
@@ -23,6 +24,61 @@ final class WorkspaceManager
     private const DEFAULT_MAX_BATCH_FILES = 100;
     private const DEFAULT_MAX_FILE_BYTES = 26214400; // 25 MB
     private const DEFAULT_MAX_IMPORT_ZIP_BYTES = 52428800; // 50 MB
+    public const MAX_BATCH_OPERATIONS = 50;
+    public const MAX_CHANGES_LIMIT = 200;
+
+    /**
+     * Strict MIME allowlist permitted for optional `disposition=inline` preview downloads.
+     * Script-capable formats (HTML, SVG, XML, JS) are never allowed inline.
+     *
+     * @var array<string, true>
+     */
+    public const SAFE_INLINE_PREVIEW_MIMES = [
+        'image/png' => true,
+        'image/jpeg' => true,
+        'image/webp' => true,
+        'application/pdf' => true,
+    ];
+
+    /**
+     * Returns true strictly for static image/PDF types safe for sandboxed inline preview.
+     */
+    public static function isSafeInlinePreviewMime(string $mimeType): bool
+    {
+        $primary = strtolower(trim(explode(';', $mimeType, 2)[0]));
+        return $primary !== '' && isset(self::SAFE_INLINE_PREVIEW_MIMES[$primary]);
+    }
+
+    /**
+     * Validates and normalizes download disposition (`attachment` | `inline`) against resolved MIME type.
+     */
+    public static function normalizeDownloadDisposition(?string $disposition, string $mimeType): string
+    {
+        $clean = strtolower(trim((string) ($disposition ?? 'attachment')));
+        if ($clean === '' || $clean === 'attachment') {
+            return 'attachment';
+        }
+        if ($clean !== 'inline') {
+            throw new McpException(
+                McpException::VALIDATION_ERROR,
+                'disposition must be "attachment" or "inline".',
+                ['disposition' => $clean],
+                400
+            );
+        }
+        if (!self::isSafeInlinePreviewMime($mimeType)) {
+            throw new McpException(
+                McpException::VALIDATION_ERROR,
+                sprintf(
+                    'Inline preview disposition is only permitted for PNG, JPEG, WEBP, and PDF files (resolved MIME: %s).',
+                    $mimeType
+                ),
+                ['mime_type' => $mimeType],
+                400
+            );
+        }
+        return 'inline';
+    }
 
     /** @var array<string, mixed> */
     private array $config;
@@ -1470,6 +1526,506 @@ final class WorkspaceManager
     }
 
     /**
+     * Returns incremental VFS changes and soft-delete tombstones since a monotonic cursor
+     * (`seq:<N>`) or ISO-8601 `updated_since` timestamp (PapiHost v1.7.0).
+     *
+     * @param array<string, mixed> $options
+     * @return array<string, mixed>
+     */
+    public function listVfsChanges(string $memberId, array $options = []): array
+    {
+        $this->assertZipAvailable();
+        $this->provisionWorkspace($memberId);
+
+        $rawPrefix = trim((string) ($options['prefix'] ?? ''));
+        $cleanPrefix = $rawPrefix !== '' ? $this->normalizeVirtualPath($rawPrefix, true) : '';
+        $includeDeleted = array_key_exists('include_deleted', $options) ? (bool) $options['include_deleted'] : true;
+        $limit = isset($options['limit']) && is_numeric($options['limit']) ? (int) $options['limit'] : 100;
+        if ($limit < 1 || $limit > self::MAX_CHANGES_LIMIT) {
+            throw new McpException(
+                McpException::VALIDATION_ERROR,
+                sprintf('limit must be between 1 and %d.', self::MAX_CHANGES_LIMIT)
+            );
+        }
+
+        $sinceCursorRaw = trim((string) ($options['since_cursor'] ?? $options['cursor'] ?? ''));
+        $sinceSeq = 0;
+        if ($sinceCursorRaw !== '') {
+            if (preg_match('/^(?:seq:)?(\d+)$/', $sinceCursorRaw, $m) !== 1) {
+                throw new McpException(
+                    McpException::VALIDATION_ERROR,
+                    'Invalid since_cursor format. Expected opaque cursor like "seq:42".'
+                );
+            }
+            $sinceSeq = (int) $m[1];
+        }
+
+        $updatedSinceRaw = trim((string) ($options['updated_since'] ?? ''));
+        $updatedSinceIso = null;
+        if ($updatedSinceRaw !== '') {
+            $ts = strtotime($updatedSinceRaw);
+            if ($ts === false) {
+                throw new McpException(McpException::VALIDATION_ERROR, 'Invalid updated_since ISO-8601 timestamp.');
+            }
+            $updatedSinceIso = gmdate('c', $ts);
+        }
+
+        $dirs = $this->resolveMemberDirs($memberId);
+
+        return $this->withVfsLock($dirs['lock'], function () use (
+            $dirs,
+            $memberId,
+            $cleanPrefix,
+            $includeDeleted,
+            $limit,
+            $sinceSeq,
+            $sinceCursorRaw,
+            $updatedSinceIso
+        ): array {
+            $this->pruneExpiredVfsEntries($dirs);
+            $this->ensureLegacyVfsMetaIndexed($dirs);
+
+            $pdo = $this->openVfsMetaDb($dirs);
+            if ($pdo === null) {
+                throw new McpException(McpException::INTERNAL_ERROR, 'PDO SQLite is required for incremental VFS change feeds.');
+            }
+
+            $liveWhere = ['change_seq > ?'];
+            $liveParams = [$sinceSeq];
+            if ($updatedSinceIso !== null) {
+                $liveWhere[] = 'updated_at >= ?';
+                $liveParams[] = $updatedSinceIso;
+            }
+            if ($cleanPrefix !== '') {
+                $liveWhere[] = '(path = ? OR path LIKE ?)';
+                $liveParams[] = $cleanPrefix;
+                $liveParams[] = $cleanPrefix . '/%';
+            }
+
+            $liveStmt = $pdo->prepare(
+                'SELECT path, size_bytes, sha256, mime_type, updated_at, expires_at, change_seq
+                 FROM vfs_meta
+                 WHERE ' . implode(' AND ', $liveWhere) . '
+                 ORDER BY change_seq ASC, path ASC
+                 LIMIT ?'
+            );
+            $liveParams[] = $limit + 1;
+            $liveStmt->execute($liveParams);
+            $liveRows = $liveStmt->fetchAll(PDO::FETCH_ASSOC);
+
+            $merged = [];
+            foreach ($liveRows as $row) {
+                $seq = (int) ($row['change_seq'] ?? 0);
+                $sha = (string) ($row['sha256'] ?? '');
+                $updatedAt = (string) ($row['updated_at'] ?? '');
+                $merged[] = [
+                    'path' => (string) $row['path'],
+                    'sha256' => $sha,
+                    'sha256_etag' => $sha,
+                    'etag' => $sha !== '' ? ('"' . $sha . '"') : null,
+                    'size' => (int) ($row['size_bytes'] ?? 0),
+                    'mime_type' => (string) ($row['mime_type'] ?? 'application/octet-stream'),
+                    'mtime' => $updatedAt,
+                    'updated_at' => $updatedAt,
+                    'expires_at' => $row['expires_at'] !== null ? gmdate('c', (int) $row['expires_at']) : null,
+                    'deleted' => false,
+                    'change_seq' => $seq,
+                    'cursor' => 'seq:' . $seq,
+                ];
+            }
+
+            if ($includeDeleted) {
+                $delWhere = ['change_seq > ?'];
+                $delParams = [$sinceSeq];
+                if ($updatedSinceIso !== null) {
+                    $delWhere[] = 'deleted_at >= ?';
+                    $delParams[] = $updatedSinceIso;
+                }
+                if ($cleanPrefix !== '') {
+                    $delWhere[] = '(path = ? OR path LIKE ?)';
+                    $delParams[] = $cleanPrefix;
+                    $delParams[] = $cleanPrefix . '/%';
+                }
+
+                $delStmt = $pdo->prepare(
+                    'SELECT path, change_seq, deleted_at, previous_sha256, previous_size
+                     FROM vfs_tombstones
+                     WHERE ' . implode(' AND ', $delWhere) . '
+                     ORDER BY change_seq ASC, path ASC
+                     LIMIT ?'
+                );
+                $delParams[] = $limit + 1;
+                $delStmt->execute($delParams);
+                $delRows = $delStmt->fetchAll(PDO::FETCH_ASSOC);
+
+                foreach ($delRows as $row) {
+                    $seq = (int) ($row['change_seq'] ?? 0);
+                    $prevSha = $row['previous_sha256'] !== null ? (string) $row['previous_sha256'] : null;
+                    $deletedAt = (string) ($row['deleted_at'] ?? '');
+                    $merged[] = [
+                        'path' => (string) $row['path'],
+                        'sha256' => $prevSha,
+                        'sha256_etag' => $prevSha,
+                        'etag' => $prevSha !== null && $prevSha !== '' ? ('"' . $prevSha . '"') : null,
+                        'size' => (int) ($row['previous_size'] ?? 0),
+                        'mime_type' => null,
+                        'mtime' => $deletedAt,
+                        'updated_at' => $deletedAt,
+                        'expires_at' => null,
+                        'deleted' => true,
+                        'change_seq' => $seq,
+                        'cursor' => 'seq:' . $seq,
+                    ];
+                }
+            }
+
+            usort($merged, static function (array $a, array $b): int {
+                if ($a['change_seq'] !== $b['change_seq']) {
+                    return $a['change_seq'] <=> $b['change_seq'];
+                }
+                return strcmp((string) $a['path'], (string) $b['path']);
+            });
+
+            $hasMore = count($merged) > $limit;
+            $page = $hasMore ? array_slice($merged, 0, $limit) : $merged;
+
+            $currentHeadSeq = (int) ($pdo->query('SELECT seq FROM vfs_seq_counter WHERE id = 1')->fetchColumn() ?: 0);
+            $nextSeq = count($page) > 0
+                ? (int) $page[count($page) - 1]['change_seq']
+                : max($sinceSeq, $currentHeadSeq);
+
+            $entries = array_map(static function (array $item): array {
+                unset($item['change_seq']);
+                return $item;
+            }, $page);
+
+            return [
+                'member_id' => $memberId,
+                'prefix' => $cleanPrefix,
+                'since_cursor' => $sinceCursorRaw !== '' ? ('seq:' . $sinceSeq) : null,
+                'updated_since' => $updatedSinceIso,
+                'include_deleted' => $includeDeleted,
+                'limit' => $limit,
+                'count' => count($entries),
+                'has_more' => $hasMore,
+                'next_cursor' => 'seq:' . $nextSeq,
+                'entries' => $entries,
+            ];
+        });
+    }
+
+    /**
+     * Returns O(1) stat metadata for 1 to 50 VFS paths in a single archive lock & open (PapiHost v1.7.0).
+     *
+     * @param array<int, mixed> $paths
+     * @return array<string, mixed>
+     */
+    public function statVfsFilesBatch(string $memberId, array $paths): array
+    {
+        $this->assertZipAvailable();
+        $this->provisionWorkspace($memberId);
+
+        if (count($paths) === 0 || count($paths) > self::MAX_BATCH_OPERATIONS) {
+            throw new McpException(
+                McpException::VALIDATION_ERROR,
+                sprintf('paths must contain between 1 and %d entries.', self::MAX_BATCH_OPERATIONS)
+            );
+        }
+
+        $dirs = $this->resolveMemberDirs($memberId);
+
+        return $this->withVfsLock($dirs['lock'], function () use ($dirs, $memberId, $paths): array {
+            $this->pruneExpiredVfsEntries($dirs);
+            $zip = new ZipArchive();
+            if (!is_file($dirs['zip']) || $zip->open($dirs['zip']) !== true) {
+                throw new McpException(McpException::INTERNAL_ERROR, 'Member workspace ZIP archive could not be opened.');
+            }
+
+            $metaMap = $this->loadVfsMetaMap($dirs);
+            $entries = [];
+            $existingCount = 0;
+            $missingCount = 0;
+            $errorCount = 0;
+
+            try {
+                foreach ($paths as $rawPath) {
+                    if (!is_string($rawPath) || trim($rawPath) === '') {
+                        $errorCount++;
+                        $entries[] = [
+                            'path' => is_scalar($rawPath) ? (string) $rawPath : '',
+                            'exists' => false,
+                            'error' => 'Path entry must be a non-empty string.',
+                        ];
+                        continue;
+                    }
+
+                    try {
+                        $cleanPath = $this->normalizeVirtualPath($rawPath, false);
+                    } catch (\Throwable $e) {
+                        $errorCount++;
+                        $entries[] = [
+                            'path' => $rawPath,
+                            'exists' => false,
+                            'error' => $e->getMessage(),
+                        ];
+                        continue;
+                    }
+
+                    $stat = $zip->statName($cleanPath);
+                    if (!is_array($stat)) {
+                        $missingCount++;
+                        $entries[] = [
+                            'path' => $cleanPath,
+                            'exists' => false,
+                            'size' => null,
+                            'compressed_size' => null,
+                            'sha256' => null,
+                            'etag' => null,
+                            'mime_type' => null,
+                            'mtime' => null,
+                            'updated_at' => null,
+                            'expires_at' => null,
+                        ];
+                        continue;
+                    }
+
+                    $meta = $metaMap[$cleanPath] ?? null;
+                    $sha = is_array($meta) && isset($meta['sha256']) && (string) $meta['sha256'] !== ''
+                        ? (string) $meta['sha256']
+                        : null;
+                    if ($sha === null) {
+                        $bytes = $this->readZipEntryStreamBounded(
+                            $zip,
+                            $cleanPath,
+                            isset($stat['index']) ? (int) $stat['index'] : null,
+                            $this->maxSingleFileBytes()
+                        );
+                        $sha = hash('sha256', $bytes);
+                        $mimeGuess = $this->guessMimeType($cleanPath);
+                        $this->upsertVfsMeta($dirs, $cleanPath, strlen($bytes), $sha, $mimeGuess, null);
+                        $meta = [
+                            'mime_type' => $mimeGuess,
+                            'updated_at' => gmdate('c'),
+                            'expires_at' => null,
+                        ];
+                        $metaMap[$cleanPath] = $meta;
+                    }
+
+                    $existingCount++;
+                    $mtime = isset($stat['mtime']) ? gmdate('c', (int) $stat['mtime']) : null;
+                    $entries[] = [
+                        'path' => $cleanPath,
+                        'exists' => true,
+                        'size' => (int) ($stat['size'] ?? 0),
+                        'compressed_size' => (int) ($stat['comp_size'] ?? 0),
+                        'sha256' => $sha,
+                        'etag' => '"' . $sha . '"',
+                        'mime_type' => is_array($meta) && isset($meta['mime_type']) ? (string) $meta['mime_type'] : $this->guessMimeType($cleanPath),
+                        'mtime' => $mtime,
+                        'updated_at' => is_array($meta) && isset($meta['updated_at']) ? (string) $meta['updated_at'] : $mtime,
+                        'expires_at' => is_array($meta) && $meta['expires_at'] !== null ? gmdate('c', (int) $meta['expires_at']) : null,
+                    ];
+                }
+            } finally {
+                $zip->close();
+            }
+
+            return [
+                'member_id' => $memberId,
+                'count' => count($entries),
+                'existing_count' => $existingCount,
+                'missing_count' => $missingCount,
+                'error_count' => $errorCount,
+                'entries' => $entries,
+            ];
+        });
+    }
+
+    /**
+     * Atomically copies a file inside workspace.zip with quota, extension, TTL, if_match, and dry_run checks (PapiHost v1.7.0).
+     *
+     * @param array<string, mixed> $options
+     * @return array<string, mixed>
+     */
+    public function copyVfsFile(
+        string $memberId,
+        string $sourcePath,
+        string $destPath,
+        int $quotaBytes,
+        array $options = []
+    ): array {
+        $this->assertWritable();
+        $this->assertZipAvailable();
+        $this->provisionWorkspace($memberId);
+
+        $src = $this->normalizeVirtualPath($sourcePath, false);
+        $dst = $this->normalizeVirtualPath($destPath, false);
+        if ($src === $dst) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'source_path and dest_path must be different.');
+        }
+
+        // Preflight destination path extension against blocked executable/active web formats
+        $extCheck = BinaryUploadValidator::inspect('', $dst, null);
+        if (!$extCheck['ok'] && ($extCheck['code'] ?? '') !== 'MIME_MISMATCH') {
+            throw new McpException(
+                (string) ($extCheck['code'] ?? McpException::VALIDATION_ERROR),
+                (string) ($extCheck['error'] ?? 'Destination path extension is not allowed.'),
+                ['dest_path' => $dst],
+                (int) ($extCheck['http_status'] ?? 415)
+            );
+        }
+
+        $overwrite = array_key_exists('overwrite', $options) ? (bool) $options['overwrite'] : true;
+        $ifMatch = isset($options['if_match']) && is_string($options['if_match']) ? strtolower(trim($options['if_match'])) : '';
+        $ttlSeconds = isset($options['ttl_seconds']) && is_numeric($options['ttl_seconds']) ? (int) $options['ttl_seconds'] : null;
+        $dryRun = (bool) ($options['dry_run'] ?? false);
+
+        if ($ttlSeconds !== null && ($ttlSeconds < 1 || $ttlSeconds > 31536000)) {
+            throw new McpException(McpException::VALIDATION_ERROR, 'ttl_seconds must be between 1 and 31536000.');
+        }
+
+        $dirs = $this->resolveMemberDirs($memberId);
+
+        return $this->withVfsLock($dirs['lock'], function () use (
+            $dirs,
+            $memberId,
+            $src,
+            $dst,
+            $quotaBytes,
+            $overwrite,
+            $ifMatch,
+            $ttlSeconds,
+            $dryRun
+        ): array {
+            $this->pruneExpiredVfsEntries($dirs);
+            $usageBefore = $this->getUsageMetrics($memberId, $quotaBytes);
+
+            $zip = new ZipArchive();
+            if (!is_file($dirs['zip']) || $zip->open($dirs['zip']) !== true) {
+                throw new McpException(McpException::INTERNAL_ERROR, 'Unable to open workspace ZIP archive.');
+            }
+
+            $now = time();
+            $expiresAt = $ttlSeconds !== null ? $now + $ttlSeconds : null;
+
+            try {
+                $srcStat = $zip->statName($src);
+                if (!is_array($srcStat)) {
+                    throw new McpException(McpException::FILE_NOT_FOUND, "Source file not found in VFS: {$src}", ['source_path' => $src], 404);
+                }
+
+                $srcSize = (int) ($srcStat['size'] ?? 0);
+                if ($srcSize > $this->maxSingleFileBytes()) {
+                    throw new McpException(
+                        McpException::QUOTA_EXCEEDED,
+                        sprintf('Source file exceeds maximum single-file limit (%d bytes).', $this->maxSingleFileBytes())
+                    );
+                }
+
+                $dstStat = $zip->statName($dst);
+                $dstExists = is_array($dstStat);
+                $dstSize = $dstExists ? (int) ($dstStat['size'] ?? 0) : 0;
+
+                if ($dstExists && !$overwrite) {
+                    throw new McpException(
+                        McpException::CONFLICT,
+                        "Destination file '{$dst}' already exists and overwrite=false.",
+                        ['dest_path' => $dst],
+                        409
+                    );
+                }
+
+                if ($ifMatch !== '') {
+                    if (!$dstExists) {
+                        throw new McpException(
+                            McpException::CONFLICT,
+                            "if_match precondition failed: destination '{$dst}' does not exist.",
+                            ['dest_path' => $dst, 'expected_sha256' => $ifMatch],
+                            409
+                        );
+                    }
+                    $existingDstBytes = $this->readZipEntryStreamBounded(
+                        $zip,
+                        $dst,
+                        isset($dstStat['index']) ? (int) $dstStat['index'] : null,
+                        $this->maxSingleFileBytes()
+                    );
+                    $currentDstSha = hash('sha256', $existingDstBytes);
+                    if (!hash_equals($currentDstSha, $ifMatch)) {
+                        throw new McpException(
+                            McpException::CONFLICT,
+                            "if_match ETag mismatch for destination '{$dst}'.",
+                            ['dest_path' => $dst, 'expected_sha256' => $ifMatch, 'actual_sha256' => $currentDstSha],
+                            409
+                        );
+                    }
+                }
+
+                if (!$dstExists && $zip->numFiles >= $this->maxVfsEntries()) {
+                    throw new McpException(
+                        McpException::QUOTA_EXCEEDED,
+                        sprintf('Workspace ZIP entry limit reached (%d files max).', $this->maxVfsEntries())
+                    );
+                }
+
+                $projectedUncompressed = (int) $usageBefore['vfs_uncompressed_bytes'] - $dstSize + $srcSize;
+                $projectedTotal = (int) $usageBefore['db_bytes'] + $projectedUncompressed;
+                if ($projectedTotal > $quotaBytes) {
+                    throw new McpException(McpException::QUOTA_EXCEEDED, 'Copy rejected: workspace storage quota would be exceeded.');
+                }
+
+                $bytes = $this->readZipEntryStreamBounded(
+                    $zip,
+                    $src,
+                    isset($srcStat['index']) ? (int) $srcStat['index'] : null,
+                    $this->maxSingleFileBytes()
+                );
+                $sha = hash('sha256', $bytes);
+                $mime = $this->guessMimeType($dst);
+
+                if ($dryRun) {
+                    return [
+                        'dry_run' => true,
+                        'member_id' => $memberId,
+                        'source_path' => $src,
+                        'dest_path' => $dst,
+                        'size' => strlen($bytes),
+                        'sha256' => $sha,
+                        'etag' => '"' . $sha . '"',
+                        'mime_type' => $mime,
+                        'would_overwrite' => $dstExists,
+                        'expires_at' => $expiresAt !== null ? gmdate('c', $expiresAt) : null,
+                        'quota_projected_bytes' => $projectedTotal,
+                    ];
+                }
+
+                if (!$zip->addFromString($dst, $bytes)) {
+                    throw new McpException(McpException::INTERNAL_ERROR, 'Failed to write copied entry into workspace ZIP archive.');
+                }
+            } finally {
+                $zip->close();
+            }
+
+            $this->upsertVfsMeta($dirs, $dst, strlen($bytes), $sha, $mime, $expiresAt);
+            $this->invalidateWorkspaceCache($memberId);
+
+            return [
+                'member_id' => $memberId,
+                'source_path' => $src,
+                'dest_path' => $dst,
+                'copied' => true,
+                'overwritten' => $dstExists,
+                'size' => strlen($bytes),
+                'sha256' => $sha,
+                'etag' => '"' . $sha . '"',
+                'mime_type' => $mime,
+                'expires_at' => $expiresAt !== null ? gmdate('c', $expiresAt) : null,
+                'quota' => $this->getUsageMetrics($memberId, $quotaBytes),
+            ];
+        });
+    }
+
+    /**
      * Atomically moves/renames a file inside workspace.zip (MCP v1.4).
      *
      * @return array<string, mixed>
@@ -1638,15 +2194,240 @@ final class WorkspaceManager
     }
 
     /**
-     * Generates a short-lived HMAC-SHA256 presigned download URL for a workspace VFS file (MCP v1.4).
+     * Generates a short-lived HMAC-SHA256 presigned download URL for a workspace VFS file (MCP v1.4 / v1.7.0).
      *
      * @return array<string, mixed>
      */
-    public function presignVfsDownload(string $memberId, string $virtualPath, int $expiresInSeconds = 900): array
-    {
+    public function presignVfsDownload(
+        string $memberId,
+        string $virtualPath,
+        int $expiresInSeconds = 900,
+        string $disposition = 'attachment'
+    ): array {
         $cleanPath = $this->normalizeVirtualPath($virtualPath, false);
         $stat = $this->statVfsFile($memberId, $cleanPath);
+        $mimeType = (string) ($stat['mime_type'] ?? 'application/octet-stream');
+        $safeDisp = self::normalizeDownloadDisposition($disposition, $mimeType);
 
+        return $this->signDownloadFromStat($memberId, $cleanPath, $stat, $expiresInSeconds, $safeDisp);
+    }
+
+    /**
+     * Generates 1 to 50 short-lived HMAC-SHA256 presigned download URLs in a single call (PapiHost v1.7.0).
+     *
+     * @param array<int, mixed> $entries
+     * @param array<string, mixed> $defaults
+     * @return array<string, mixed>
+     */
+    public function presignVfsDownloadBatch(string $memberId, array $entries, array $defaults = []): array
+    {
+        $this->assertZipAvailable();
+        $this->provisionWorkspace($memberId);
+
+        if (count($entries) === 0 || count($entries) > self::MAX_BATCH_OPERATIONS) {
+            throw new McpException(
+                McpException::VALIDATION_ERROR,
+                sprintf('entries must contain between 1 and %d items.', self::MAX_BATCH_OPERATIONS)
+            );
+        }
+
+        $defaultTtl = isset($defaults['expires_in_seconds']) && is_numeric($defaults['expires_in_seconds'])
+            ? (int) $defaults['expires_in_seconds']
+            : (isset($defaults['ttl_seconds']) && is_numeric($defaults['ttl_seconds']) ? (int) $defaults['ttl_seconds'] : 900);
+        $defaultDisp = isset($defaults['disposition']) && is_string($defaults['disposition'])
+            ? strtolower(trim($defaults['disposition']))
+            : 'attachment';
+
+        $dirs = $this->resolveMemberDirs($memberId);
+
+        return $this->withVfsLock($dirs['lock'], function () use ($dirs, $memberId, $entries, $defaultTtl, $defaultDisp): array {
+            $this->pruneExpiredVfsEntries($dirs);
+            $zip = new ZipArchive();
+            if (!is_file($dirs['zip']) || $zip->open($dirs['zip']) !== true) {
+                throw new McpException(McpException::INTERNAL_ERROR, 'Member workspace ZIP archive could not be opened.');
+            }
+
+            $metaMap = $this->loadVfsMetaMap($dirs);
+            $results = [];
+            $okCount = 0;
+            $errorCount = 0;
+
+            try {
+                foreach ($entries as $item) {
+                    $rawPath = is_string($item)
+                        ? $item
+                        : (is_array($item) ? (string) ($item['path'] ?? '') : '');
+                    $ttl = is_array($item) && isset($item['expires_in_seconds']) && is_numeric($item['expires_in_seconds'])
+                        ? (int) $item['expires_in_seconds']
+                        : (is_array($item) && isset($item['ttl_seconds']) && is_numeric($item['ttl_seconds']) ? (int) $item['ttl_seconds'] : $defaultTtl);
+                    $disp = is_array($item) && isset($item['disposition']) && is_string($item['disposition'])
+                        ? strtolower(trim($item['disposition']))
+                        : $defaultDisp;
+
+                    try {
+                        $cleanPath = $this->normalizeVirtualPath($rawPath, false);
+                        $stat = $zip->statName($cleanPath);
+                        if (!is_array($stat)) {
+                            throw new McpException(McpException::FILE_NOT_FOUND, "File not found in workspace ZIP: {$cleanPath}", ['path' => $cleanPath], 404);
+                        }
+                        $meta = $metaMap[$cleanPath] ?? null;
+                        $sha = is_array($meta) && isset($meta['sha256']) && (string) $meta['sha256'] !== ''
+                            ? (string) $meta['sha256']
+                            : null;
+                        if ($sha === null) {
+                            $bytes = $this->readZipEntryStreamBounded(
+                                $zip,
+                                $cleanPath,
+                                isset($stat['index']) ? (int) $stat['index'] : null,
+                                $this->maxSingleFileBytes()
+                            );
+                            $sha = hash('sha256', $bytes);
+                            $mimeGuess = $this->guessMimeType($cleanPath);
+                            $this->upsertVfsMeta($dirs, $cleanPath, strlen($bytes), $sha, $mimeGuess, null);
+                            $meta = ['mime_type' => $mimeGuess];
+                            $metaMap[$cleanPath] = $meta;
+                        }
+                        $mime = is_array($meta) && isset($meta['mime_type']) ? (string) $meta['mime_type'] : $this->guessMimeType($cleanPath);
+                        $safeDisp = self::normalizeDownloadDisposition($disp, $mime);
+
+                        $signed = $this->signDownloadFromStat(
+                            $memberId,
+                            $cleanPath,
+                            [
+                                'size' => (int) ($stat['size'] ?? 0),
+                                'sha256' => $sha,
+                                'mime_type' => $mime,
+                            ],
+                            $ttl,
+                            $safeDisp
+                        );
+                        $signed['ok'] = true;
+                        $results[] = $signed;
+                        $okCount++;
+                    } catch (McpException $e) {
+                        $errorCount++;
+                        $results[] = [
+                            'ok' => false,
+                            'path' => $rawPath,
+                            'code' => $e->getErrorCode(),
+                            'error' => $e->getMessage(),
+                        ];
+                    } catch (\Throwable $e) {
+                        $errorCount++;
+                        $results[] = [
+                            'ok' => false,
+                            'path' => $rawPath,
+                            'code' => McpException::VALIDATION_ERROR,
+                            'error' => $e->getMessage(),
+                        ];
+                    }
+                }
+            } finally {
+                $zip->close();
+            }
+
+            return [
+                'member_id' => strtolower(trim($memberId)),
+                'count' => count($results),
+                'ok_count' => $okCount,
+                'error_count' => $errorCount,
+                'entries' => $results,
+            ];
+        });
+    }
+
+    /**
+     * Generates 1 to 50 short-lived HMAC-SHA256 presigned streaming upload URLs in a single call (PapiHost v1.7.0).
+     *
+     * @param array<int, mixed> $entries
+     * @param array<string, mixed> $defaults
+     * @return array<string, mixed>
+     */
+    public function presignVfsUploadBatch(string $memberId, array $entries, array $defaults = []): array
+    {
+        $this->assertWritable();
+        $this->provisionWorkspace($memberId);
+
+        if (count($entries) === 0 || count($entries) > self::MAX_BATCH_OPERATIONS) {
+            throw new McpException(
+                McpException::VALIDATION_ERROR,
+                sprintf('entries must contain between 1 and %d items.', self::MAX_BATCH_OPERATIONS)
+            );
+        }
+
+        $defaultTtl = isset($defaults['expires_in_seconds']) && is_numeric($defaults['expires_in_seconds'])
+            ? (int) $defaults['expires_in_seconds']
+            : (isset($defaults['ttl_seconds']) && is_numeric($defaults['ttl_seconds']) ? (int) $defaults['ttl_seconds'] : 900);
+        $defaultMaxBytes = isset($defaults['max_bytes']) && is_numeric($defaults['max_bytes'])
+            ? (int) $defaults['max_bytes']
+            : null;
+        $defaultOverwrite = array_key_exists('overwrite', $defaults) ? (bool) $defaults['overwrite'] : true;
+
+        $results = [];
+        $okCount = 0;
+        $errorCount = 0;
+
+        foreach ($entries as $item) {
+            $rawPath = is_string($item)
+                ? $item
+                : (is_array($item) ? (string) ($item['path'] ?? '') : '');
+            $itemOpts = [
+                'expires_in_seconds' => is_array($item) && isset($item['expires_in_seconds']) && is_numeric($item['expires_in_seconds'])
+                    ? (int) $item['expires_in_seconds']
+                    : (is_array($item) && isset($item['ttl_seconds']) && is_numeric($item['ttl_seconds']) ? (int) $item['ttl_seconds'] : $defaultTtl),
+                'max_bytes' => is_array($item) && array_key_exists('max_bytes', $item) && $item['max_bytes'] !== null
+                    ? $item['max_bytes']
+                    : $defaultMaxBytes,
+                'expected_sha256' => is_array($item) ? ($item['expected_sha256'] ?? $item['sha256'] ?? '') : '',
+                'overwrite' => is_array($item) && array_key_exists('overwrite', $item)
+                    ? (bool) $item['overwrite']
+                    : $defaultOverwrite,
+            ];
+
+            try {
+                $signed = $this->presignVfsUpload($memberId, $rawPath, $itemOpts);
+                $signed['ok'] = true;
+                $results[] = $signed;
+                $okCount++;
+            } catch (McpException $e) {
+                $errorCount++;
+                $results[] = [
+                    'ok' => false,
+                    'path' => $rawPath,
+                    'code' => $e->getErrorCode(),
+                    'error' => $e->getMessage(),
+                ];
+            } catch (\Throwable $e) {
+                $errorCount++;
+                $results[] = [
+                    'ok' => false,
+                    'path' => $rawPath,
+                    'code' => McpException::VALIDATION_ERROR,
+                    'error' => $e->getMessage(),
+                ];
+            }
+        }
+
+        return [
+            'member_id' => strtolower(trim($memberId)),
+            'count' => count($results),
+            'ok_count' => $okCount,
+            'error_count' => $errorCount,
+            'entries' => $results,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $stat
+     * @return array<string, mixed>
+     */
+    private function signDownloadFromStat(
+        string $memberId,
+        string $cleanPath,
+        array $stat,
+        int $expiresInSeconds,
+        string $safeDisposition
+    ): array {
         $ttl = max(30, min(86400 * 7, $expiresInSeconds));
         $expTs = time() + $ttl;
         $secret = (string) ($this->config['hmac_secret'] ?? '');
@@ -1655,23 +2436,35 @@ final class WorkspaceManager
         }
 
         $normalizedMember = strtolower(trim($memberId));
-        $canonical = "vfs-download\n{$normalizedMember}\n{$cleanPath}\n{$expTs}";
+        // Keep legacy canonical string untouched for default `attachment` so existing clients stay 100% compatible
+        $canonical = $safeDisposition === 'inline'
+            ? "vfs-download\n{$normalizedMember}\n{$cleanPath}\n{$expTs}\ninline"
+            : "vfs-download\n{$normalizedMember}\n{$cleanPath}\n{$expTs}";
         $sig = hash_hmac('sha256', $canonical, $secret);
 
         $encodedPath = implode('/', array_map('rawurlencode', explode('/', $cleanPath)));
-        $relativeUrl = '/workspace/' . rawurlencode($normalizedMember) . '/files/' . $encodedPath
-            . '?exp=' . $expTs . '&sig=' . $sig;
+        $queryStr = $safeDisposition === 'inline'
+            ? ('exp=' . $expTs . '&disp=inline&sig=' . $sig)
+            : ('exp=' . $expTs . '&sig=' . $sig);
+        $relativeUrl = '/workspace/' . rawurlencode($normalizedMember) . '/files/' . $encodedPath . '?' . $queryStr;
 
         $scheme = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off') ? 'https' : 'http';
+        if (!empty($_SERVER['HTTP_X_FORWARDED_PROTO'])) {
+            $proto = strtolower(trim(explode(',', (string) $_SERVER['HTTP_X_FORWARDED_PROTO'])[0]));
+            if ($proto === 'https' || $proto === 'http') {
+                $scheme = $proto;
+            }
+        }
         $host = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
         $fullUrl = $host !== '' ? ($scheme . '://' . $host . $relativeUrl) : $relativeUrl;
 
         return [
             'member_id' => $normalizedMember,
             'path' => $cleanPath,
-            'size' => $stat['size'],
-            'sha256' => $stat['sha256'],
-            'mime_type' => $stat['mime_type'],
+            'size' => (int) ($stat['size'] ?? 0),
+            'sha256' => (string) ($stat['sha256'] ?? ''),
+            'mime_type' => (string) ($stat['mime_type'] ?? 'application/octet-stream'),
+            'disposition' => $safeDisposition,
             'expires_in_seconds' => $ttl,
             'expires_at' => gmdate('c', $expTs),
             'relative_url' => $relativeUrl,
@@ -2784,12 +3577,7 @@ final class WorkspaceManager
             return null;
         }
         $metaPath = $dirs['vfs'] . DIRECTORY_SEPARATOR . 'vfs_meta.sqlite';
-        $pdo = new PDO('sqlite:' . $metaPath, null, null, [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_TIMEOUT => 5,
-        ]);
-        $pdo->exec('PRAGMA busy_timeout = 5000');
-        $pdo->exec('PRAGMA journal_mode = DELETE');
+        $pdo = SqliteConnectionFactory::open($metaPath);
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS vfs_meta (
                 path TEXT PRIMARY KEY,
@@ -2800,21 +3588,124 @@ final class WorkspaceManager
                 updated_at TEXT NOT NULL,
                 expires_at INTEGER NULL,
                 tags_json TEXT NULL,
-                blob_sha256 TEXT NULL
+                blob_sha256 TEXT NULL,
+                change_seq INTEGER NOT NULL DEFAULT 0
             )'
         );
-        $cols = [];
-        $colRows = $pdo->query('PRAGMA table_info(vfs_meta)')->fetchAll(PDO::FETCH_ASSOC);
-        foreach ($colRows as $colRow) {
-            $cols[(string) ($colRow['name'] ?? '')] = true;
-        }
-        if (!isset($cols['tags_json'])) {
-            $pdo->exec('ALTER TABLE vfs_meta ADD COLUMN tags_json TEXT NULL');
-        }
-        if (!isset($cols['blob_sha256'])) {
-            $pdo->exec('ALTER TABLE vfs_meta ADD COLUMN blob_sha256 TEXT NULL');
-        }
+        SqliteConnectionFactory::ensureColumns($pdo, 'vfs_meta', [
+            'tags_json' => 'TEXT NULL',
+            'blob_sha256' => 'TEXT NULL',
+            'change_seq' => 'INTEGER NOT NULL DEFAULT 0',
+        ]);
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS vfs_tombstones (
+                path TEXT PRIMARY KEY,
+                change_seq INTEGER NOT NULL,
+                deleted_at TEXT NOT NULL,
+                previous_sha256 TEXT NULL,
+                previous_size INTEGER NOT NULL DEFAULT 0
+            )'
+        );
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS vfs_seq_counter (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                seq INTEGER NOT NULL DEFAULT 0
+            )'
+        );
+        $pdo->exec('INSERT OR IGNORE INTO vfs_seq_counter (id, seq) VALUES (1, 0)');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_vfs_meta_seq ON vfs_meta (change_seq)');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS idx_vfs_tombstones_seq ON vfs_tombstones (change_seq)');
+
         return $pdo;
+    }
+
+    /**
+     * Atomically allocates the next monotonic change sequence integer inside an active transaction or standalone update.
+     */
+    private function nextVfsChangeSeq(PDO $pdo): int
+    {
+        $pdo->exec('UPDATE vfs_seq_counter SET seq = seq + 1 WHERE id = 1');
+        return (int) ($pdo->query('SELECT seq FROM vfs_seq_counter WHERE id = 1')->fetchColumn() ?: 1);
+    }
+
+    /**
+     * Ensures pre-existing ZIP entries or pre-v1.7.0 vfs_meta rows with change_seq=0
+     * are assigned deterministic monotonic sequence numbers before serving incremental sync feeds.
+     *
+     * @param array{root: string, db: string, vfs: string, zip: string, lock: string} $dirs
+     */
+    private function ensureLegacyVfsMetaIndexed(array $dirs): void
+    {
+        try {
+            $pdo = $this->openVfsMetaDb($dirs);
+            if ($pdo === null) {
+                return;
+            }
+
+            // 1. Backfill any existing vfs_meta rows that still have change_seq = 0
+            $zeroRows = $pdo->query('SELECT path FROM vfs_meta WHERE change_seq <= 0 ORDER BY updated_at ASC, path ASC')->fetchAll(PDO::FETCH_COLUMN);
+            if (is_array($zeroRows) && count($zeroRows) > 0) {
+                $pdo->exec('BEGIN IMMEDIATE');
+                try {
+                    $upd = $pdo->prepare('UPDATE vfs_meta SET change_seq = ? WHERE path = ?');
+                    foreach ($zeroRows as $p) {
+                        $seq = $this->nextVfsChangeSeq($pdo);
+                        $upd->execute([$seq, (string) $p]);
+                    }
+                    $pdo->exec('COMMIT');
+                } catch (\Throwable) {
+                    if ($pdo->inTransaction()) {
+                        $pdo->exec('ROLLBACK');
+                    }
+                }
+            }
+
+            // 2. Index any unindexed ZIP entries so first-time incremental sync returns a complete snapshot
+            if (!is_file($dirs['zip'])) {
+                return;
+            }
+            $existingPaths = [];
+            $rows = $pdo->query('SELECT path FROM vfs_meta')->fetchAll(PDO::FETCH_COLUMN);
+            if (is_array($rows)) {
+                foreach ($rows as $r) {
+                    $existingPaths[(string) $r] = true;
+                }
+            }
+
+            $zip = new ZipArchive();
+            if ($zip->open($dirs['zip']) !== true) {
+                return;
+            }
+            $toInsert = [];
+            try {
+                for ($i = 0; $i < $zip->numFiles; $i++) {
+                    $stat = $zip->statIndex($i);
+                    if (!is_array($stat)) {
+                        continue;
+                    }
+                    $name = str_replace('\\', '/', (string) ($stat['name'] ?? ''));
+                    if ($name === '' || str_ends_with($name, '/') || isset($existingPaths[$name])) {
+                        continue;
+                    }
+                    $bytes = $this->readZipEntryStreamBounded($zip, $name, $i, $this->maxSingleFileBytes());
+                    $toInsert[] = [
+                        'path' => $name,
+                        'size_bytes' => strlen($bytes),
+                        'sha256' => hash('sha256', $bytes),
+                        'mime_type' => $this->guessMimeType($name),
+                        'expires_at' => null,
+                    ];
+                }
+            } finally {
+                $zip->close();
+            }
+
+            if (count($toInsert) > 0) {
+                $this->upsertVfsMetaBatch($dirs, $toInsert);
+            }
+        } catch (\Throwable) {
+            // Best-effort legacy backfill
+        }
     }
 
     /**
@@ -2862,19 +3753,32 @@ final class WorkspaceManager
             $tagsJson = $tags !== null && count($tags) > 0
                 ? (string) json_encode(array_values($tags), JSON_UNESCAPED_SLASHES)
                 : null;
-            $stmt = $pdo->prepare(
-                'INSERT INTO vfs_meta (path, size_bytes, sha256, mime_type, created_at, updated_at, expires_at, tags_json, blob_sha256)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(path) DO UPDATE SET
-                   size_bytes = excluded.size_bytes,
-                   sha256 = excluded.sha256,
-                   mime_type = excluded.mime_type,
-                   updated_at = excluded.updated_at,
-                   expires_at = excluded.expires_at,
-                   tags_json = COALESCE(excluded.tags_json, vfs_meta.tags_json),
-                   blob_sha256 = COALESCE(excluded.blob_sha256, vfs_meta.blob_sha256)'
-            );
-            $stmt->execute([$path, $sizeBytes, $sha256, $mimeType, $nowIso, $nowIso, $expiresAt, $tagsJson, $blobSha256]);
+            $pdo->exec('BEGIN IMMEDIATE');
+            try {
+                $seq = $this->nextVfsChangeSeq($pdo);
+                $clearTomb = $pdo->prepare('DELETE FROM vfs_tombstones WHERE path = ?');
+                $clearTomb->execute([$path]);
+
+                $stmt = $pdo->prepare(
+                    'INSERT INTO vfs_meta (path, size_bytes, sha256, mime_type, created_at, updated_at, expires_at, tags_json, blob_sha256, change_seq)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     ON CONFLICT(path) DO UPDATE SET
+                       size_bytes = excluded.size_bytes,
+                       sha256 = excluded.sha256,
+                       mime_type = excluded.mime_type,
+                       updated_at = excluded.updated_at,
+                       expires_at = excluded.expires_at,
+                       tags_json = COALESCE(excluded.tags_json, vfs_meta.tags_json),
+                       blob_sha256 = COALESCE(excluded.blob_sha256, vfs_meta.blob_sha256),
+                       change_seq = excluded.change_seq'
+                );
+                $stmt->execute([$path, $sizeBytes, $sha256, $mimeType, $nowIso, $nowIso, $expiresAt, $tagsJson, $blobSha256, $seq]);
+                $pdo->exec('COMMIT');
+            } catch (\Throwable) {
+                if ($pdo->inTransaction()) {
+                    $pdo->exec('ROLLBACK');
+                }
+            }
         } catch (\Throwable) {
             // Best-effort sidecar update
         }
@@ -2897,19 +3801,23 @@ final class WorkspaceManager
                 return;
             }
             $nowIso = gmdate('c');
+            $clearTomb = $pdo->prepare('DELETE FROM vfs_tombstones WHERE path = ?');
             $stmt = $pdo->prepare(
-                'INSERT INTO vfs_meta (path, size_bytes, sha256, mime_type, created_at, updated_at, expires_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                'INSERT INTO vfs_meta (path, size_bytes, sha256, mime_type, created_at, updated_at, expires_at, change_seq)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(path) DO UPDATE SET
                    size_bytes = excluded.size_bytes,
                    sha256 = excluded.sha256,
                    mime_type = excluded.mime_type,
                    updated_at = excluded.updated_at,
-                   expires_at = excluded.expires_at'
+                   expires_at = excluded.expires_at,
+                   change_seq = excluded.change_seq'
             );
             $pdo->exec('BEGIN IMMEDIATE');
             try {
                 foreach ($entries as $entry) {
+                    $seq = $this->nextVfsChangeSeq($pdo);
+                    $clearTomb->execute([$entry['path']]);
                     $stmt->execute([
                         $entry['path'],
                         $entry['size_bytes'],
@@ -2918,6 +3826,7 @@ final class WorkspaceManager
                         $nowIso,
                         $nowIso,
                         $entry['expires_at'],
+                        $seq,
                     ]);
                 }
                 $pdo->exec('COMMIT');
@@ -2932,19 +3841,49 @@ final class WorkspaceManager
     }
 
     /**
+     * Removes deleted paths from vfs_meta and records soft-delete tombstones with monotonic change_seq.
+     *
      * @param array{root: string, db: string, vfs: string, zip: string, lock: string} $dirs
      * @param string[] $paths
      */
     private function deleteVfsMeta(array $dirs, array $paths): void
     {
+        if (count($paths) === 0) {
+            return;
+        }
         try {
             $pdo = $this->openVfsMetaDb($dirs);
             if ($pdo === null) {
                 return;
             }
-            $stmt = $pdo->prepare('DELETE FROM vfs_meta WHERE path = ?');
-            foreach ($paths as $p) {
-                $stmt->execute([$p]);
+            $nowIso = gmdate('c');
+            $sel = $pdo->prepare('SELECT sha256, size_bytes FROM vfs_meta WHERE path = ?');
+            $tomb = $pdo->prepare(
+                'INSERT INTO vfs_tombstones (path, change_seq, deleted_at, previous_sha256, previous_size)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(path) DO UPDATE SET
+                   change_seq = excluded.change_seq,
+                   deleted_at = excluded.deleted_at,
+                   previous_sha256 = excluded.previous_sha256,
+                   previous_size = excluded.previous_size'
+            );
+            $del = $pdo->prepare('DELETE FROM vfs_meta WHERE path = ?');
+            $pdo->exec('BEGIN IMMEDIATE');
+            try {
+                foreach ($paths as $p) {
+                    $sel->execute([$p]);
+                    $prev = $sel->fetch(PDO::FETCH_ASSOC);
+                    $prevSha = is_array($prev) && isset($prev['sha256']) ? (string) $prev['sha256'] : null;
+                    $prevSize = is_array($prev) && isset($prev['size_bytes']) ? (int) $prev['size_bytes'] : 0;
+                    $seq = $this->nextVfsChangeSeq($pdo);
+                    $tomb->execute([$p, $seq, $nowIso, $prevSha, $prevSize]);
+                    $del->execute([$p]);
+                }
+                $pdo->exec('COMMIT');
+            } catch (\Throwable) {
+                if ($pdo->inTransaction()) {
+                    $pdo->exec('ROLLBACK');
+                }
             }
         } catch (\Throwable) {
             // Best-effort sidecar cleanup
@@ -2952,7 +3891,7 @@ final class WorkspaceManager
     }
 
     /**
-     * Removes any VFS entries whose TTL has expired from workspace.zip and the sidecar index.
+     * Removes any VFS entries whose TTL has expired from workspace.zip and records tombstones.
      *
      * @param array{root: string, db: string, vfs: string, zip: string, lock: string} $dirs
      */
@@ -2977,8 +3916,8 @@ final class WorkspaceManager
                 }
                 $zip->close();
             }
-            $del = $pdo->prepare('DELETE FROM vfs_meta WHERE expires_at IS NOT NULL AND expires_at <= ?');
-            $del->execute([$now]);
+            $expiredPaths = array_map(static fn(mixed $p): string => (string) $p, $expired);
+            $this->deleteVfsMeta($dirs, $expiredPaths);
         } catch (\Throwable) {
             // Best-effort expiration cleanup
         }

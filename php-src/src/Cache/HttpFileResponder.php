@@ -49,6 +49,18 @@ final class HttpFileResponder
         'message/rfc822' => true,
     ];
 
+    /**
+     * Static media types safe for opt-in sandboxed inline previews (PapiHost v1.7.0).
+     *
+     * @var array<string, true>
+     */
+    private const SAFE_INLINE_PREVIEW_MIMES = [
+        'image/png' => true,
+        'image/jpeg' => true,
+        'image/webp' => true,
+        'application/pdf' => true,
+    ];
+
     private readonly CacheStore $store;
     private readonly CacheConfig $config;
 
@@ -328,6 +340,24 @@ final class HttpFileResponder
     }
 
     /**
+     * Builds a safe RFC 6266 / RFC 5987 `Content-Disposition: inline` header value for allowlisted preview types.
+     */
+    public static function buildInlineDisposition(string $filename): string
+    {
+        $attachment = self::buildAttachmentDisposition($filename);
+        return 'inline' . substr($attachment, strlen('attachment'));
+    }
+
+    /**
+     * Returns true strictly for PNG, JPEG, WEBP, and PDF media types safe for sandboxed inline viewing.
+     */
+    public static function isSafeInlinePreviewMime(string $mimeType): bool
+    {
+        $primary = strtolower(trim(explode(';', $mimeType, 2)[0]));
+        return $primary !== '' && isset(self::SAFE_INLINE_PREVIEW_MIMES[$primary]);
+    }
+
+    /**
      * Returns strict non-cacheable headers for `403 Forbidden` responses.
      *
      * @return array<string, string>
@@ -362,7 +392,8 @@ final class HttpFileResponder
         bool $isPrivate,
         ?string $downloadName = null,
         bool $allowInlineActiveContent = false,
-        ?array $server = null
+        ?array $server = null,
+        ?string $dispositionMode = null
     ): array {
         $srv = $server ?? $_SERVER;
         $method = strtoupper(trim((string) ($srv['REQUEST_METHOD'] ?? 'GET')));
@@ -442,15 +473,29 @@ final class HttpFileResponder
 
         $explicitDownload = ($downloadName !== null && trim($downloadName) !== '');
         $activeContentPrivate = $isPrivate && self::isActiveContentMime($contentType);
-        $forceAttachment = $explicitDownload || ($activeContentPrivate && !$allowInlineActiveContent);
+        $normalizedDispMode = $dispositionMode !== null ? strtolower(trim($dispositionMode)) : null;
 
-        if ($forceAttachment) {
-            $targetFilename = $explicitDownload ? (string) $downloadName : $entry->entryPath;
-            $headers['Content-Disposition'] = self::buildAttachmentDisposition($targetFilename);
-        }
+        if ($normalizedDispMode === 'inline' && self::isSafeInlinePreviewMime($contentType) && !$explicitDownload) {
+            $headers['Content-Disposition'] = self::buildInlineDisposition($entry->entryPath);
+            $headers['Content-Security-Policy'] = "sandbox; default-src 'none'";
+            $headers['Referrer-Policy'] = 'no-referrer';
+        } else {
+            $forceAttachment = $explicitDownload
+                || $normalizedDispMode === 'attachment'
+                || ($normalizedDispMode === 'inline' && !self::isSafeInlinePreviewMime($contentType))
+                || ($activeContentPrivate && !$allowInlineActiveContent);
 
-        if ($activeContentPrivate && !$allowInlineActiveContent) {
-            $headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
+            if ($forceAttachment) {
+                $targetFilename = $explicitDownload ? (string) $downloadName : $entry->entryPath;
+                $headers['Content-Disposition'] = self::buildAttachmentDisposition($targetFilename);
+                if ($normalizedDispMode !== null) {
+                    $headers['Referrer-Policy'] = 'no-referrer';
+                }
+            }
+
+            if ($activeContentPrivate && !$allowInlineActiveContent) {
+                $headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
+            }
         }
 
         // 4. 206 Partial Content
@@ -596,9 +641,10 @@ final class HttpFileResponder
         CacheEntry $entry,
         bool $isPrivate,
         ?string $downloadName = null,
-        bool $allowInlineActiveContent = false
+        bool $allowInlineActiveContent = false,
+        ?string $dispositionMode = null
     ): never {
-        $plan = $this->prepareResponse($entry, $isPrivate, $downloadName, $allowInlineActiveContent);
+        $plan = $this->prepareResponse($entry, $isPrivate, $downloadName, $allowInlineActiveContent, null, $dispositionMode);
 
         // Pre-verify disk file existence before clearing buffers or sending 200/206 headers
         if ($plan['sendBody'] && $entry->isDisk()) {

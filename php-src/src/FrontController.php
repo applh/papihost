@@ -380,8 +380,35 @@ final class FrontController
         }
 
         $query = $this->queryOverride ?? $_GET;
-        $presignedAuthorized = $this->verifyPresignedWorkspaceDownload($config, $memberId, $entryPath, $query);
-        if (!$presignedAuthorized) {
+        $resolvedDisposition = null;
+        $authorized = false;
+
+        if (isset($query['share_id']) && trim((string) $query['share_id']) !== '') {
+            $shareMgr = new WorkspaceShareManager(new Security($config), $config);
+            $shareCheck = $shareMgr->verifyAndConsumeLinkShare($memberId, $entryPath, $query, $method === 'GET');
+            if ($shareCheck['ok'] === true) {
+                $authorized = true;
+                $resolvedDisposition = (string) ($shareCheck['disposition'] ?? 'attachment');
+            } else {
+                return [
+                    'status' => 403,
+                    'headers' => HttpFileResponder::buildForbiddenHeaders(),
+                    'message' => '403 Forbidden',
+                    'entry' => null,
+                    'store' => null,
+                    'config' => null,
+                    'disposition' => null,
+                ];
+            }
+        } else {
+            $presignedCheck = $this->verifyPresignedWorkspaceDownload($config, $memberId, $entryPath, $query);
+            if ($presignedCheck['ok'] === true) {
+                $authorized = true;
+                $resolvedDisposition = $presignedCheck['disposition'];
+            }
+        }
+
+        if (!$authorized) {
             $access = $this->workspaceAccessOverride ?? new MemberWorkspaceAccess($config, $srv);
             if (!$access->authorize($memberId, $entryPath)) {
                 return [
@@ -391,6 +418,7 @@ final class FrontController
                     'entry' => null,
                     'store' => null,
                     'config' => null,
+                    'disposition' => null,
                 ];
             }
         }
@@ -419,6 +447,7 @@ final class FrontController
                 'entry' => null,
                 'store' => $store,
                 'config' => $cacheConfig,
+                'disposition' => $resolvedDisposition,
             ];
         } catch (CacheSecurityException) {
             return [
@@ -428,6 +457,7 @@ final class FrontController
                 'entry' => null,
                 'store' => $store,
                 'config' => $cacheConfig,
+                'disposition' => $resolvedDisposition,
             ];
         } catch (CacheException) {
             return [
@@ -437,6 +467,7 @@ final class FrontController
                 'entry' => null,
                 'store' => $store,
                 'config' => $cacheConfig,
+                'disposition' => $resolvedDisposition,
             ];
         }
 
@@ -447,6 +478,7 @@ final class FrontController
             'entry' => $entry,
             'store' => $store,
             'config' => $cacheConfig,
+            'disposition' => $resolvedDisposition,
         ];
     }
 
@@ -563,35 +595,50 @@ final class FrontController
     }
 
     /**
-     * Verifies a short-lived HMAC-SHA256 presigned workspace VFS download query (?exp=...&sig=...).
+     * Verifies a short-lived HMAC-SHA256 presigned workspace VFS download query
+     * (`?exp=...&sig=...` or `?exp=...&disp=inline&sig=...`).
      *
      * @param array<string, mixed> $config
      * @param array<string, mixed> $query
+     * @return array{ok: bool, disposition: ?string}
      */
     private function verifyPresignedWorkspaceDownload(
         array $config,
         string $memberId,
         string $entryPath,
         array $query
-    ): bool {
+    ): array {
         $exp = isset($query['exp']) ? trim((string) $query['exp']) : '';
         $sig = isset($query['sig']) ? strtolower(trim((string) $query['sig'])) : '';
+        $rawDisp = isset($query['disp']) ? strtolower(trim((string) $query['disp'])) : '';
         if ($exp === '' || $sig === '' || !ctype_digit($exp)) {
-            return false;
+            return ['ok' => false, 'disposition' => null];
+        }
+        if ($rawDisp !== '' && $rawDisp !== 'attachment' && $rawDisp !== 'inline') {
+            return ['ok' => false, 'disposition' => null];
         }
         $expTs = (int) $exp;
         if ($expTs < time() || $expTs > time() + 86400 * 8) {
-            return false;
+            return ['ok' => false, 'disposition' => null];
         }
         $secret = (string) ($config['hmac_secret'] ?? '');
         if ($secret === '' || str_starts_with($secret, 'REPLACE_WITH_')) {
-            return false;
+            return ['ok' => false, 'disposition' => null];
         }
         $normalizedMember = strtolower(trim($memberId));
         $normalizedPath = ltrim(str_replace('\\', '/', trim($entryPath)), '/');
-        $canonical = "vfs-download\n{$normalizedMember}\n{$normalizedPath}\n{$expTs}";
+        $canonical = $rawDisp === 'inline'
+            ? "vfs-download\n{$normalizedMember}\n{$normalizedPath}\n{$expTs}\ninline"
+            : "vfs-download\n{$normalizedMember}\n{$normalizedPath}\n{$expTs}";
         $expected = hash_hmac('sha256', $canonical, $secret);
-        return hash_equals($expected, $sig);
+        if (!hash_equals($expected, $sig)) {
+            return ['ok' => false, 'disposition' => null];
+        }
+
+        return [
+            'ok' => true,
+            'disposition' => $rawDisp === 'inline' ? 'inline' : 'attachment',
+        ];
     }
 
     /**
@@ -1610,7 +1657,8 @@ final class FrontController
                 }
             }
             $responder = new HttpFileResponder($result['store'], $result['config']);
-            $responder->respond($result['entry'], true);
+            $disposition = isset($result['disposition']) && is_string($result['disposition']) ? $result['disposition'] : null;
+            $responder->respond($result['entry'], true, null, false, $disposition);
         }
 
         $this->sendPlainTextError(

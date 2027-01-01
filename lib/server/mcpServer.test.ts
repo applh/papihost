@@ -101,8 +101,8 @@ const MARIADB_WORKSPACE_TOOLS = [
   'papihost_workspace_mariadb_batch',
 ] as const;
 
-test('admin scope lists all 145 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 20 Agent Hub, heartbeat stats, 404 monitor, atomic batch VFS write, presigned VFS upload, and schedule replay tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
-  assert.equal(MCP_TOOLS.length, 145);
+test('admin scope lists all 153 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 20 Agent Hub, 8 v1.7 VFS sync/batch/copy/share tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
+  assert.equal(MCP_TOOLS.length, 153);
   assert.equal(MCP_PROMPTS.length, 10);
 
   const toolsRes = await handleMcpJsonRpc(
@@ -118,7 +118,7 @@ test('admin scope lists all 145 MCP tools (including 25 domain/form, 21 plugin, 
       outputSchema?: { type: string };
     }>;
   }).tools;
-  assert.equal(tools.length, 145);
+  assert.equal(tools.length, 153);
   assert.ok(tools.every((t) => Boolean(t.annotations) && t.outputSchema?.type === 'object'));
 
   const toolNames = new Set(tools.map((t) => t.name));
@@ -163,6 +163,14 @@ test('admin scope lists all 145 MCP tools (including 25 domain/form, 21 plugin, 
     'papihost_workspace_vfs_search',
     'papihost_workspace_vfs_presign_download',
     'papihost_workspace_vfs_presign_upload',
+    'papihost_workspace_vfs_changes',
+    'papihost_workspace_vfs_stat_batch',
+    'papihost_workspace_vfs_presign_download_batch',
+    'papihost_workspace_vfs_presign_upload_batch',
+    'papihost_workspace_vfs_copy',
+    'papihost_workspace_share_create',
+    'papihost_workspace_share_list',
+    'papihost_workspace_share_revoke',
     'papihost_workspace_kv_get',
     'papihost_workspace_kv_set',
     'papihost_workspace_kv_incr',
@@ -272,7 +280,7 @@ test('admin scope lists all 145 MCP tools (including 25 domain/form, 21 plugin, 
 
 test('member scope restricts tools, resources, and prompts strictly to member workspace & shared Agent Hub (blocks admin domain/form/plugin/MariaDB/hub-admin tools)', async () => {
   const noEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_NO_EMAIL).map((t) => t.name);
-  assert.equal(noEmailTools.length, 54);
+  assert.equal(noEmailTools.length, 62);
   assert.ok(
     noEmailTools.every(
       (name) =>
@@ -288,6 +296,14 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   );
   assert.ok(noEmailTools.includes('papihost_workspace_vfs_write_batch'));
   assert.ok(noEmailTools.includes('papihost_workspace_vfs_presign_upload'));
+  assert.ok(noEmailTools.includes('papihost_workspace_vfs_changes'));
+  assert.ok(noEmailTools.includes('papihost_workspace_vfs_stat_batch'));
+  assert.ok(noEmailTools.includes('papihost_workspace_vfs_presign_download_batch'));
+  assert.ok(noEmailTools.includes('papihost_workspace_vfs_presign_upload_batch'));
+  assert.ok(noEmailTools.includes('papihost_workspace_vfs_copy'));
+  assert.ok(noEmailTools.includes('papihost_workspace_share_create'));
+  assert.ok(noEmailTools.includes('papihost_workspace_share_list'));
+  assert.ok(noEmailTools.includes('papihost_workspace_share_revoke'));
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_list'));
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_query'));
   assert.ok(noEmailTools.includes('papihost_workspace_mariadb_batch'));
@@ -307,7 +323,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.equal(noEmailTools.includes('papihost_create_member'), false);
 
   const withEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_WITH_EMAIL).map((t) => t.name);
-  assert.equal(withEmailTools.length, 56);
+  assert.equal(withEmailTools.length, 64);
   assert.ok(withEmailTools.includes('papihost_send_email'));
   assert.ok(withEmailTools.includes('papihost_email_status'));
 
@@ -1275,7 +1291,7 @@ test('MariaDB MCP tools route admin and workspace actions accurately and enforce
   assert.match(deniedRes.content[0].text, /Access denied/i);
 });
 
-test('MCP v1.5.0 supports whoami, server_status, camelCase aliases, scoped policies, resource templates, and mcp://health', async () => {
+test('MCP v1.7.0 supports whoami, server_status, camelCase aliases, scoped policies, resource templates, and mcp://health', async () => {
   const initRes = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 'v15-init', method: 'initialize', params: {} },
     'test-admin',
@@ -1284,7 +1300,7 @@ test('MCP v1.5.0 supports whoami, server_status, camelCase aliases, scoped polic
   assert.ok(initRes && !initRes.error);
   assert.equal(
     (initRes.result as { serverInfo: { version: string } }).serverInfo.version,
-    '1.5.0'
+    '1.7.0'
   );
 
   const whoamiRes = await handleMcpJsonRpc(
@@ -1304,7 +1320,7 @@ test('MCP v1.5.0 supports whoami, server_status, camelCase aliases, scoped polic
     structuredContent: { serverVersion: string; tier: string; policy: { read_only?: boolean } };
   };
   assert.equal(whoamiResult.isError, false);
-  assert.equal(whoamiResult.structuredContent.serverVersion, '1.5.0');
+  assert.equal(whoamiResult.structuredContent.serverVersion, '1.7.0');
   assert.equal(whoamiResult.structuredContent.tier, 'member');
   assert.equal(whoamiResult.structuredContent.policy.read_only, true);
 
@@ -1321,11 +1337,25 @@ test('MCP v1.5.0 supports whoami, server_status, camelCase aliases, scoped polic
   assert.ok(statusRes && !statusRes.error);
   const statusResult = statusRes.result as {
     isError: boolean;
-    structuredContent: { ok: boolean; version: string; capabilities: { kvStore: boolean } };
+    structuredContent: {
+      ok: boolean;
+      version: string;
+      capabilities: {
+        kvStore: boolean;
+        vfsIncrementalSync: boolean;
+        vfsBatchOps: boolean;
+        vfsRevocableShares: boolean;
+        vfsSafeInlinePreview: boolean;
+      };
+    };
   };
   assert.equal(statusResult.structuredContent.ok, true);
-  assert.equal(statusResult.structuredContent.version, '1.5.0');
+  assert.equal(statusResult.structuredContent.version, '1.7.0');
   assert.equal(statusResult.structuredContent.capabilities.kvStore, true);
+  assert.equal(statusResult.structuredContent.capabilities.vfsIncrementalSync, true);
+  assert.equal(statusResult.structuredContent.capabilities.vfsBatchOps, true);
+  assert.equal(statusResult.structuredContent.capabilities.vfsRevocableShares, true);
+  assert.equal(statusResult.structuredContent.capabilities.vfsSafeInlinePreview, true);
 
   // camelCase + shorthand alias normalization forwarded to PHP action
   const forwarded: Array<{ action: string; payload: Record<string, unknown> }> = [];
@@ -1410,7 +1440,7 @@ test('MCP v1.5.0 supports whoami, server_status, camelCase aliases, scoped polic
   const healthText = (
     healthResource.result as { contents: Array<{ text: string }> }
   ).contents[0].text;
-  assert.equal((JSON.parse(healthText) as { version: string }).version, '1.5.0');
+  assert.equal((JSON.parse(healthText) as { version: string }).version, '1.7.0');
 });
 
 test('Agent Hub MCP tools, onboarding resource, and prompts enforce member/admin boundaries', async () => {
@@ -2161,6 +2191,132 @@ test('v1.6.1 keeps member_id optional for member tokens and required/validated f
   assert.match(adminOmitRes.structuredContent.error, /member_id/i);
   assert.equal(forwarded.length, 1);
 });
+
+test('v1.7.0 routes all 8 new VFS sync/batch/copy/share tools and forwards disposition + owner_member_id safely', async () => {
+  const calls: Array<{ action: string; payload: Record<string, unknown> }> = [];
+  const invokeAgent = async (_hostId: string, action: string, payload: Record<string, unknown> = {}) => {
+    calls.push({ action, payload });
+    return { ok: true, action, httpStatus: 200, latencyMs: 2, data: { ok: true } };
+  };
+
+  const cases: Array<{
+    tool: string;
+    args: Record<string, unknown>;
+    expectedAction: string;
+    expectedSubset: Record<string, unknown>;
+  }> = [
+    {
+      tool: 'papihost_workspace_vfs_changes',
+      args: { sinceCursor: '10', prefix: 'media/', limit: 50, ownerMemberId: 'mem_bob' },
+      expectedAction: 'workspace.vfs.changes',
+      expectedSubset: { member_id: 'mem_alice', since_cursor: '10', prefix: 'media/', limit: 50, owner_member_id: 'mem_bob' },
+    },
+    {
+      tool: 'papihost_workspace_vfs_stat_batch',
+      args: { paths: ['media/a.png', 'media/b.webp'], ownerMemberId: 'mem_bob' },
+      expectedAction: 'workspace.vfs.stat_batch',
+      expectedSubset: { member_id: 'mem_alice', paths: ['media/a.png', 'media/b.webp'], owner_member_id: 'mem_bob' },
+    },
+    {
+      tool: 'papihost_workspace_vfs_presign_download_batch',
+      args: { entries: [{ path: 'media/a.png', disposition: 'inline' }], ownerMemberId: 'mem_bob' },
+      expectedAction: 'workspace.vfs.presign_download_batch',
+      expectedSubset: { member_id: 'mem_alice', owner_member_id: 'mem_bob' },
+    },
+    {
+      tool: 'papihost_workspace_vfs_presign_upload_batch',
+      args: { entries: [{ path: 'media/new.png', maxBytes: 102400 }] },
+      expectedAction: 'workspace.vfs.presign_upload_batch',
+      expectedSubset: { member_id: 'mem_alice' },
+    },
+    {
+      tool: 'papihost_workspace_vfs_copy',
+      args: { sourcePath: 'media/a.png', destPath: 'archive/a.png', ttlSeconds: 3600, dryRun: true },
+      expectedAction: 'workspace.vfs.copy',
+      expectedSubset: {
+        member_id: 'mem_alice',
+        source_path: 'media/a.png',
+        dest_path: 'archive/a.png',
+        ttl_seconds: 3600,
+        dry_run: true,
+      },
+    },
+    {
+      tool: 'papihost_workspace_share_create',
+      args: { pathOrPrefix: 'media/a.png', disposition: 'inline', maxDownloads: 3, label: 'Preview', dryRun: true },
+      expectedAction: 'workspace.share.create',
+      expectedSubset: {
+        member_id: 'mem_alice',
+        path_or_prefix: 'media/a.png',
+        disposition: 'inline',
+        max_downloads: 3,
+        label: 'Preview',
+        dry_run: true,
+      },
+    },
+    {
+      tool: 'papihost_workspace_share_list',
+      args: { scope: 'owned', status: 'all', limit: 25 },
+      expectedAction: 'workspace.share.list',
+      expectedSubset: { member_id: 'mem_alice', scope: 'owned', status: 'all', limit: 25 },
+    },
+    {
+      tool: 'papihost_workspace_share_revoke',
+      args: { id: 'shr_001', dryRun: true },
+      expectedAction: 'workspace.share.revoke',
+      expectedSubset: { member_id: 'mem_alice', share_id: 'shr_001', dry_run: true },
+    },
+    {
+      tool: 'papihost_workspace_vfs_presign_download',
+      args: { path: 'media/a.png', disposition: 'inline', ownerMemberId: 'mem_bob' },
+      expectedAction: 'workspace.vfs.presign_download',
+      expectedSubset: {
+        member_id: 'mem_alice',
+        path: 'media/a.png',
+        disposition: 'inline',
+        owner_member_id: 'mem_bob',
+      },
+    },
+  ];
+
+  for (const tc of cases) {
+    calls.length = 0;
+    const res = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: `v170-${tc.tool}`,
+        method: 'tools/call',
+        params: { name: tc.tool, arguments: tc.args },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL,
+      { invokeAgent }
+    );
+    assert.ok(res && !res.error, `Unexpected RPC error for ${tc.tool}: ${JSON.stringify(res?.error)}`);
+    assert.equal((res.result as { isError: boolean }).isError, false, `Expected success for ${tc.tool}`);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].action, tc.expectedAction);
+    for (const [k, v] of Object.entries(tc.expectedSubset)) {
+      assert.deepEqual(calls[0].payload[k], v, `${tc.tool} payload.${k} mismatch`);
+    }
+  }
+
+  // Read-only policy blocks mutating v1.7.0 tools (non-dry-run) while permitting read-only ones
+  for (const blocked of [
+    { name: 'papihost_workspace_vfs_copy', arguments: { source_path: 'a.png', dest_path: 'b.png' } },
+    { name: 'papihost_workspace_share_create', arguments: { path_or_prefix: 'a.png' } },
+    { name: 'papihost_workspace_share_revoke', arguments: { share_id: 'shr_1' } },
+  ]) {
+    const roRes = await handleMcpJsonRpc(
+      { jsonrpc: '2.0', id: `ro-${blocked.name}`, method: 'tools/call', params: blocked },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL,
+      { invokeAgent, policy: { read_only: true } }
+    );
+    assert.equal((roRes?.result as { isError?: boolean }).isError, true, `${blocked.name} must be blocked under read_only`);
+  }
+});
+
 
 
 

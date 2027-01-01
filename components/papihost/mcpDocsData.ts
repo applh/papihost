@@ -2016,13 +2016,34 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
     minTier: 'member',
     mutates: false,
     summary:
-      'Generate a short-lived HMAC-signed HTTPS download URL for a file stored inside workspace.zip.',
+      'Generate a short-lived HMAC-signed HTTPS download URL for a file stored inside workspace.zip (with optional safe inline preview headers for PNG, JPEG, WEBP, and PDF).',
     params: [
       { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'owner_member_id', type: 'string', description: 'Optional owning member ID via cross-member read grant.' },
       { name: 'path', type: 'string', required: true, description: 'Virtual file path inside workspace.zip.' },
-      { name: 'ttl_seconds', type: 'number', description: 'Signature validity in seconds (60 to 86400, default 900).' },
+      { name: 'expires_in_seconds', type: 'number', description: 'Signature validity in seconds (30 to 86400, default 900).' },
+      { name: 'disposition', type: '"attachment" | "inline"', description: 'Safe inline allowed only for PNG, JPEG, WEBP, and PDF.' },
     ],
-    sampleArgs: { member_id: 'ada-dev', path: 'exports/report.pdf', ttl_seconds: 900 },
+    sampleArgs: { member_id: 'ada-dev', path: 'exports/report.pdf', expires_in_seconds: 900, disposition: 'inline' },
+  },
+  {
+    name: 'papihost_workspace_vfs_presign_download_batch',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Generate 1 to 50 short-lived HMAC-signed HTTPS download URLs in a single round-trip with per-entry status isolation and optional safe inline preview headers.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'owner_member_id', type: 'string', description: 'Optional owning member ID via cross-member read grant.' },
+      { name: 'entries', type: 'Array<{ path, expires_in_seconds?, disposition? }>', required: true, description: '1 to 50 VFS file entries.' },
+      { name: 'expires_in_seconds', type: 'number', description: 'Default TTL in seconds (30 to 86400, default 900).' },
+      { name: 'disposition', type: '"attachment" | "inline"', description: 'Default disposition (safe inline for PNG/JPEG/WEBP/PDF only).' },
+    ],
+    sampleArgs: {
+      member_id: 'ada-dev',
+      entries: [{ path: 'media/cover.png', disposition: 'inline' }, { path: 'exports/report.pdf' }],
+    },
   },
   {
     name: 'papihost_workspace_vfs_presign_upload',
@@ -2040,6 +2061,123 @@ export const PHP_MCP_TOOLS: McpToolDoc[] = [
       { name: 'overwrite', type: 'boolean', description: 'Allow replacing an existing file at path (default true).' },
     ],
     sampleArgs: { member_id: 'ada-dev', path: 'media/banner.png', expires_in_seconds: 900, max_bytes: 5242880 },
+  },
+  {
+    name: 'papihost_workspace_vfs_presign_upload_batch',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Generate 1 to 50 short-lived HMAC-signed HTTPS streaming binary upload URLs in a single round-trip with per-entry extension and quota validation.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'entries', type: 'Array<{ path, expires_in_seconds?, max_bytes?, expected_sha256?, overwrite? }>', required: true, description: '1 to 50 upload target entries.' },
+      { name: 'expires_in_seconds', type: 'number', description: 'Default TTL in seconds (30 to 86400, default 900).' },
+      { name: 'max_bytes', type: 'number', description: 'Default max upload size in bytes.' },
+      { name: 'overwrite', type: 'boolean', description: 'Default overwrite behavior (default true).' },
+    ],
+    sampleArgs: {
+      member_id: 'ada-dev',
+      entries: [{ path: 'photos/img_01.webp', max_bytes: 2097152 }, { path: 'photos/img_02.jpg', max_bytes: 2097152 }],
+    },
+  },
+  {
+    name: 'papihost_workspace_vfs_changes',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Return an incremental cursor-paginated VFS change feed (SHA-256, size, mime_type, mtime, expires_at, and soft-delete tombstones) since since_cursor or updated_since.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'owner_member_id', type: 'string', description: 'Optional owning member ID via cross-member read grant.' },
+      { name: 'since_cursor', type: 'string', description: 'Opaque monotonic change cursor (e.g. "seq:0" or previous next_cursor).' },
+      { name: 'updated_since', type: 'string', description: 'Optional ISO-8601 UTC timestamp floor.' },
+      { name: 'prefix', type: 'string', description: 'Optional VFS directory prefix filter.' },
+      { name: 'include_deleted', type: 'boolean', description: 'Include soft-delete tombstones (default true).' },
+      { name: 'limit', type: 'number', description: 'Page size between 1 and 200 (default 100).' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', since_cursor: 'seq:0', include_deleted: true, limit: 100 },
+  },
+  {
+    name: 'papihost_workspace_vfs_stat_batch',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'Return O(1) metadata (exists, size, SHA-256 ETag, MIME type, mtime, expires_at) for 1 to 50 VFS paths in a single lock/open round-trip.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'owner_member_id', type: 'string', description: 'Optional owning member ID via cross-member read grant.' },
+      { name: 'paths', type: 'string[]', required: true, description: '1 to 50 virtual file paths to stat.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', paths: ['media/cover.png', 'notes/readme.md'] },
+  },
+  {
+    name: 'papihost_workspace_vfs_copy',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Atomically copy a file server-side inside workspace.zip with quota enforcement, active-extension checks, optional ttl_seconds, if_match ETag guard, overwrite, and dry_run.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'source_path', type: 'string', required: true, description: 'Existing source virtual path inside workspace.zip.' },
+      { name: 'dest_path', type: 'string', required: true, description: 'Destination virtual path inside workspace.zip.' },
+      { name: 'overwrite', type: 'boolean', description: 'Allow replacing existing destination file (default true).' },
+      { name: 'if_match', type: 'string', description: 'Optional SHA-256 ETag precondition on existing dest_path.' },
+      { name: 'ttl_seconds', type: 'number', description: 'Optional expiration TTL in seconds for the copy.' },
+      { name: 'dry_run', type: 'boolean', description: 'Validate paths and quota without modifying workspace.zip.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', source_path: 'templates/base.json', dest_path: 'drafts/copy.json', ttl_seconds: 86400, dry_run: true },
+  },
+  {
+    name: 'papihost_workspace_share_create',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Create a revocable HMAC-SHA256 external share link (with optional max_downloads and safe inline preview) or a scoped read-only cross-member VFS prefix grant.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Owning member ID (pinned for member tokens).' },
+      { name: 'path_or_prefix', type: 'string', required: true, description: 'Single VFS file path (external link) or prefix (cross-member grant).' },
+      { name: 'target_member_id', type: 'string', description: 'Optional active member ID for cross-member read grant.' },
+      { name: 'expires_in_seconds', type: 'number', description: 'Share TTL in seconds (30 to 2592000).' },
+      { name: 'max_downloads', type: 'number', description: 'Optional atomic download cap (1 to 100000) for link shares.' },
+      { name: 'disposition', type: '"attachment" | "inline"', description: 'Safe inline allowed only for PNG, JPEG, WEBP, and PDF.' },
+      { name: 'label', type: 'string', description: 'Optional human-readable label (max 120 chars).' },
+      { name: 'dry_run', type: 'boolean', description: 'Preview share metadata without persisting.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', path_or_prefix: 'exports/report.pdf', expires_in_seconds: 3600, max_downloads: 5, disposition: 'inline', label: 'Client review' },
+  },
+  {
+    name: 'papihost_workspace_share_list',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: false,
+    summary:
+      'List revocable external share links owned by this member and/or cross-member VFS read grants owned or received.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Target member ID (pinned for member tokens).' },
+      { name: 'scope', type: '"owned" | "received" | "all"', description: 'Filter by owned, received, or all (default all).' },
+      { name: 'status', type: '"active" | "all"', description: 'Filter active only or include revoked/expired/exhausted (default active).' },
+      { name: 'limit', type: 'number', description: 'Max records returned (1 to 200, default 100).' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', scope: 'all', status: 'active' },
+  },
+  {
+    name: 'papihost_workspace_share_revoke',
+    category: 'workspaces',
+    minTier: 'member',
+    mutates: true,
+    summary:
+      'Immediately revoke an owned revocable share link or cross-member VFS prefix read grant by share_id.',
+    params: [
+      { name: 'member_id', type: 'string', description: 'Owning member ID (pinned for member tokens).' },
+      { name: 'share_id', type: 'string', required: true, description: 'Share identifier (shr_...) to revoke immediately.' },
+      { name: 'dry_run', type: 'boolean', description: 'Preview revocation without modifying state.' },
+    ],
+    sampleArgs: { member_id: 'ada-dev', share_id: 'shr_example123456', dry_run: true },
   },
   // KV Store
   {
