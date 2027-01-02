@@ -46,8 +46,8 @@ const SIGNED_API_ONLY_ACTIONS = new Set([
   'plugins.mcp.call',
 ]);
 
-test('ACTION_TO_PHP_MCP_TOOL maps all 160 regular actions (including 25 domains/forms, 19 plugins, 14 MariaDB, 31 Agent Hub, 22 v1.4 actions, heartbeat.stats, notfound.stats/compact, workspace.vfs.write_batch, workspace.vfs.presign_upload, and workspace.schedule.replay) and excludes signed-API-only actions', () => {
-  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 160);
+test('ACTION_TO_PHP_MCP_TOOL maps all 169 regular actions (including 25 domains/forms, 19 plugins, 14 MariaDB, 40 Agent Hub, 22 v1.4 actions, heartbeat.stats, notfound.stats/compact, workspace.vfs.write_batch, workspace.vfs.presign_upload, and workspace.schedule.replay) and excludes signed-API-only actions', () => {
+  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 169);
   assert.equal(getPhpMcpToolName('health'), 'papihost_host_health');
   assert.equal(getPhpMcpToolName('files.list'), 'papihost_list_files');
   assert.equal(getPhpMcpToolName('workspace.vfs.write_batch'), 'papihost_workspace_vfs_write_batch');
@@ -72,6 +72,15 @@ test('ACTION_TO_PHP_MCP_TOOL maps all 160 regular actions (including 25 domains/
   assert.equal(getPhpMcpToolName('hub.handoffs.update_status'), 'papihost_handoff_update_status');
   assert.equal(getPhpMcpToolName('hub.inbox.list'), 'papihost_agent_inbox_list');
   assert.equal(getPhpMcpToolName('hub.inbox.ack'), 'papihost_agent_inbox_ack');
+  assert.equal(getPhpMcpToolName('hub.github.manifest'), 'papihost_github_manifest');
+  assert.equal(getPhpMcpToolName('hub.github.tree'), 'papihost_github_repo_tree');
+  assert.equal(getPhpMcpToolName('hub.github.read_file'), 'papihost_github_read_file');
+  assert.equal(getPhpMcpToolName('hub.github.readme'), 'papihost_github_readme');
+  assert.equal(getPhpMcpToolName('hub.project_docs.publish'), 'papihost_project_doc_publish');
+  assert.equal(getPhpMcpToolName('hub.project_docs.list'), 'papihost_project_doc_list');
+  assert.equal(getPhpMcpToolName('hub.project_docs.get'), 'papihost_project_doc_get');
+  assert.equal(getPhpMcpToolName('hub.ci.list'), 'papihost_ci_status_list');
+  assert.equal(getPhpMcpToolName('hub.ci.get'), 'papihost_ci_status_get');
   assert.equal(getPhpMcpToolName('agent.upgrade'), null);
   assert.equal(getPhpMcpToolName('agent.rollback'), null);
   assert.equal(getPhpMcpToolName('toString'), null);

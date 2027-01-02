@@ -63,23 +63,23 @@ function assertTrue(bool $cond, string $label): void
 
 try {
     // 1. Version & Schema Changelog
-    assertEq(McpProtocol::SERVER_VERSION, '1.8.0', 'SERVER_VERSION is 1.8.0');
+    assertTrue(version_compare(McpProtocol::SERVER_VERSION, '1.8.0', '>='), 'SERVER_VERSION >= 1.8.0');
     assertEq(McpProtocol::LATEST_BREAKING_CHANGE_VERSION, '1.6.1', 'LATEST_BREAKING_CHANGE_VERSION is 1.6.1');
 
     $fakeHash = str_repeat('a', 64);
-    $clAll = McpProtocol::getSchemaChangelog([], 172, $fakeHash);
-    assertEq($clAll['server_version'], '1.8.0', 'changelog server_version');
+    $clAll = McpProtocol::getSchemaChangelog([], 181, $fakeHash);
+    assertEq($clAll['server_version'], McpProtocol::SERVER_VERSION, 'changelog server_version');
     assertEq($clAll['latest_breaking_change_version'], '1.6.1', 'changelog latest_breaking_change_version');
     assertEq($clAll['up_to_date'], false, 'changelog not up_to_date without since_hash');
-    assertEq($clAll['count'], 3, 'changelog lists 1.8.0, 1.7.0, 1.6.1');
+    assertTrue($clAll['count'] >= 3, 'changelog lists 1.8.x, 1.7.0, 1.6.1');
 
-    $clUpToDate = McpProtocol::getSchemaChangelog(['since_hash' => $fakeHash], 172, $fakeHash);
+    $clUpToDate = McpProtocol::getSchemaChangelog(['since_hash' => $fakeHash], 181, $fakeHash);
     assertEq($clUpToDate['up_to_date'], true, 'changelog up_to_date when hash matches');
     assertEq($clUpToDate['count'], 0, 'changelog returns 0 entries when hash matches');
 
-    $clSince170 = McpProtocol::getSchemaChangelog(['since_version' => '1.7.0'], 172, $fakeHash);
-    assertEq($clSince170['count'], 1, 'changelog since 1.7.0 returns only 1.8.0');
-    assertEq($clSince170['entries'][0]['version'], '1.8.0', 'first entry is 1.8.0');
+    $clSince170 = McpProtocol::getSchemaChangelog(['since_version' => '1.7.0'], 181, $fakeHash);
+    assertTrue($clSince170['count'] >= 1, 'changelog since 1.7.0 returns 1.8.x entries');
+    assertTrue(version_compare((string) $clSince170['entries'][0]['version'], '1.8.0', '>='), 'first entry is >= 1.8.0');
 
     // 2. Project Profiles
     $config = [

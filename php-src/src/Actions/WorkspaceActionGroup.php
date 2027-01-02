@@ -432,17 +432,26 @@ final class WorkspaceActionGroup implements ActionGroupInterface
                 )
             ),
 
-            // --- Revocable VFS Share Links & Cross-Member Prefix Read Grants (v1.7.0) ---
+            // --- Revocable VFS Share Links & Cross-Member Prefix Read Grants (v1.7.0 + v1.8.1 inbox alerts) ---
             'workspace.share.create' => $this->withActiveMember(
                 $body,
                 $services,
-                static fn(string $memberId, int $quota, WorkspaceManager $ws): array => $services->shares()->createShare(
-                    $memberId,
-                    $body,
-                    $ws,
-                    $services->members(),
-                    is_string($body['_actor'] ?? null) && trim($body['_actor']) !== '' ? trim($body['_actor']) : 'rest'
-                )
+                static function (string $memberId, int $quota, WorkspaceManager $ws) use ($body, $services): array {
+                    $actor = is_string($body['_actor'] ?? null) && trim($body['_actor']) !== '' ? trim($body['_actor']) : 'rest';
+                    $res = $services->shares()->createShare($memberId, $body, $ws, $services->members(), $actor);
+                    if (empty($res['dry_run']) && is_array($res['share'] ?? null) && ($res['share']['share_type'] ?? '') === 'member_grant') {
+                        try {
+                            $res['inbox_alerts_emitted'] = $services->hubCollab()->emitShareAlert(
+                                'share_granted',
+                                $res['share'],
+                                ['actor' => $actor, 'member_id' => $memberId, 'tier' => 'member']
+                            );
+                        } catch (\Throwable) {
+                            // Non-fatal: share creation succeeds even if hub inbox is disabled
+                        }
+                    }
+                    return $res;
+                }
             ),
 
             'workspace.share.list' => $this->withActiveMember(
@@ -459,11 +468,27 @@ final class WorkspaceActionGroup implements ActionGroupInterface
             'workspace.share.revoke' => $this->withActiveMember(
                 $body,
                 $services,
-                static fn(string $memberId): array => $services->shares()->revokeShare(
-                    $memberId,
-                    (string) ($body['share_id'] ?? $body['id'] ?? ''),
-                    (bool) ($body['dry_run'] ?? false)
-                )
+                static function (string $memberId) use ($body, $services): array {
+                    $dryRun = (bool) ($body['dry_run'] ?? false);
+                    $res = $services->shares()->revokeShare(
+                        $memberId,
+                        (string) ($body['share_id'] ?? $body['id'] ?? ''),
+                        $dryRun
+                    );
+                    if (!$dryRun && empty($res['already_revoked']) && is_array($res['share'] ?? null) && ($res['share']['share_type'] ?? '') === 'member_grant') {
+                        try {
+                            $actor = is_string($body['_actor'] ?? null) && trim($body['_actor']) !== '' ? trim($body['_actor']) : 'rest';
+                            $res['inbox_alerts_emitted'] = $services->hubCollab()->emitShareAlert(
+                                'share_revoked',
+                                $res['share'],
+                                ['actor' => $actor, 'member_id' => $memberId, 'tier' => 'member']
+                            );
+                        } catch (\Throwable) {
+                            // Non-fatal
+                        }
+                    }
+                    return $res;
+                }
             ),
 
             // --- Workspace KV / TTL Store ---

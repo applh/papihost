@@ -307,6 +307,102 @@ final class Security
     }
 
     /**
+     * Authenticates an incoming non-MCP POST /ci/ingest request using a dedicated
+     * ci_ingest bearer token (config hub.ci_ingest_token, env PAPIHOST_CI_INGEST_TOKEN,
+     * or SQLite mcp_tokens with scope="ci_ingest").
+     *
+     * Security guarantees:
+     * - Fails closed with HTTP 503 when no ci_ingest token is configured/active
+     * - Hashes both expected and provided tokens with SHA-256 prior to hash_equals()
+     * - Never accepts regular MCP admin or member tokens
+     *
+     * @return array{ok: bool, status: int, error?: string, actor?: string, token_id?: ?string}
+     */
+    public function authenticateCiIngestRequest(?string $bearerOverride = null): array
+    {
+        $hubCfg = is_array($this->config['hub'] ?? null) ? $this->config['hub'] : [];
+        if (($hubCfg['enabled'] ?? true) === false) {
+            return [
+                'ok' => false,
+                'status' => 503,
+                'error' => 'Agent Hub CI status ingest is disabled in server configuration.',
+            ];
+        }
+
+        $staticTokens = [];
+        $cfgToken = trim((string) ($hubCfg['ci_ingest_token'] ?? ''));
+        if ($cfgToken !== '') {
+            $staticTokens[] = ['token' => $cfgToken, 'actor' => 'ci_ingest:config'];
+        }
+        $envToken = getenv('PAPIHOST_CI_INGEST_TOKEN');
+        if (is_string($envToken) && trim($envToken) !== '') {
+            $staticTokens[] = ['token' => trim($envToken), 'actor' => 'ci_ingest:env'];
+        }
+
+        $members = new MemberManager($this, $this->config);
+        if (count($staticTokens) === 0 && !$members->hasActiveCiIngestTokens()) {
+            return [
+                'ok' => false,
+                'status' => 503,
+                'error' => 'CI status ingest is not configured (set hub.ci_ingest_token, PAPIHOST_CI_INGEST_TOKEN, or mint a ci_ingest token).',
+            ];
+        }
+
+        $bearer = $bearerOverride !== null ? trim($bearerOverride) : $this->extractBearerToken();
+        if ($bearer === '') {
+            return [
+                'ok' => false,
+                'status' => 401,
+                'error' => 'Unauthorized. Provide Authorization: Bearer <CI_INGEST_TOKEN>.',
+            ];
+        }
+
+        $providedHash = hash('sha256', $bearer);
+        foreach ($staticTokens as $entry) {
+            $expectedHash = hash('sha256', $entry['token']);
+            if (hash_equals($expectedHash, $providedHash)) {
+                $now = time();
+                if (!$this->checkRateLimit('ci-ingest:' . $providedHash, $now)) {
+                    return ['ok' => false, 'status' => 429, 'error' => 'Rate limit exceeded.'];
+                }
+                return [
+                    'ok' => true,
+                    'status' => 200,
+                    'actor' => $entry['actor'],
+                    'token_id' => null,
+                ];
+            }
+        }
+
+        $dbAuth = $members->authenticateCiIngestToken($bearer);
+        if ($dbAuth['found']) {
+            if (!$dbAuth['ok']) {
+                return [
+                    'ok' => false,
+                    'status' => $dbAuth['status'],
+                    'error' => $dbAuth['error'] ?? 'Unauthorized.',
+                ];
+            }
+            $now = time();
+            if (!$this->checkRateLimit('ci-ingest-db:' . $providedHash, $now)) {
+                return ['ok' => false, 'status' => 429, 'error' => 'Rate limit exceeded.'];
+            }
+            return [
+                'ok' => true,
+                'status' => 200,
+                'actor' => (string) ($dbAuth['actor'] ?? 'ci_ingest:db'),
+                'token_id' => $dbAuth['token_id'] ?? null,
+            ];
+        }
+
+        return [
+            'ok' => false,
+            'status' => 401,
+            'error' => 'Invalid CI ingest bearer token.',
+        ];
+    }
+
+    /**
      * Validates an Origin header for DNS-rebinding / cross-origin protection on /mcp.
      * Requests with no Origin header (CLI/server MCP clients) are permitted.
      *

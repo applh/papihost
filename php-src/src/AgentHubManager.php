@@ -768,8 +768,50 @@ final class AgentHubManager
             throw new \RuntimeException('Forbidden: this standard is private to another member.');
         }
 
+        $stdFormatted = $this->formatStandardRow($row, true);
+        $tEnd = $this->tbl('standard_endorsements');
+        $eStmt = $pdo->prepare(
+            "SELECT project_name, project_key, kind, note, created_at FROM {$tEnd} "
+            . "WHERE standard_id = ? ORDER BY created_at DESC LIMIT 100"
+        );
+        $eStmt->execute([(string) $row['id']]);
+        $projectsAdopted = [];
+        $projectsHelpful = [];
+        $seenAdopted = [];
+        $seenHelpful = [];
+        foreach ($eStmt->fetchAll(PDO::FETCH_ASSOC) as $eRow) {
+            $pName = trim((string) ($eRow['project_name'] ?? ''));
+            $pKey = strtolower(trim((string) ($eRow['project_key'] ?? $pName)));
+            if ($pName === '' && $pKey === '') {
+                continue;
+            }
+            $display = $pName !== '' ? $pName : $pKey;
+            $eKind = (string) ($eRow['kind'] ?? '');
+            if ($eKind === 'adopted' && !isset($seenAdopted[$pKey])) {
+                $seenAdopted[$pKey] = true;
+                $projectsAdopted[] = [
+                    'project_name' => $display,
+                    'project_key' => $pKey,
+                    'adopted_at' => (string) ($eRow['created_at'] ?? ''),
+                    'note' => (string) ($eRow['note'] ?? ''),
+                ];
+            } elseif ($eKind === 'helpful' && !isset($seenHelpful[$pKey])) {
+                $seenHelpful[$pKey] = true;
+                $projectsHelpful[] = [
+                    'project_name' => $display,
+                    'project_key' => $pKey,
+                    'endorsed_at' => (string) ($eRow['created_at'] ?? ''),
+                    'note' => (string) ($eRow['note'] ?? ''),
+                ];
+            }
+        }
+        $stdFormatted['projects_adopted'] = $projectsAdopted;
+        $stdFormatted['projects_helpful'] = $projectsHelpful;
+
         $result = [
-            'standard' => $this->formatStandardRow($row, true),
+            'standard' => $stdFormatted,
+            'projects_adopted' => $projectsAdopted,
+            'projects_helpful' => $projectsHelpful,
         ];
 
         if ($includeRevisions) {
@@ -1101,11 +1143,12 @@ final class AgentHubManager
         $memberId = $this->extractMemberId($actorCtx);
 
         // 1. Load project's latest 'adopted' endorsement per standard_id
+        $projectKey = strtolower($projectName);
         $endStmt = $pdo->prepare(
             "SELECT standard_id, note, created_at FROM {$tEnd} "
-            . "WHERE kind = 'adopted' AND LOWER(project_name) = ? ORDER BY created_at ASC"
+            . "WHERE kind = 'adopted' AND (project_key = ? OR LOWER(project_name) = ?) ORDER BY created_at ASC"
         );
-        $endStmt->execute([strtolower($projectName)]);
+        $endStmt->execute([$projectKey, $projectKey]);
         $adoptionsByStdId = [];
         foreach ($endStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
             $sid = (string) ($row['standard_id'] ?? '');
@@ -1577,7 +1620,9 @@ final class AgentHubManager
         if (!in_array($kind, ['helpful', 'adopted'], true)) {
             throw new \InvalidArgumentException('kind must be "helpful" or "adopted".');
         }
-        $projectName = substr(trim((string) ($input['project_name'] ?? '')), 0, 80);
+        $attr = $this->normalizeAttributionProject($input['project_name'] ?? '', $actorCtx);
+        $projectName = $attr['project_name'];
+        $projectKey = $attr['project_key'];
         $note = substr(trim((string) ($input['note'] ?? '')), 0, 400);
         $this->assertNoSecrets(['project_name' => $projectName, 'note' => $note]);
 
@@ -1594,6 +1639,8 @@ final class AgentHubManager
                 'slug' => $std['slug'],
                 'kind' => $kind,
                 'member_key' => $memberKey,
+                'project_name' => $projectName,
+                'project_key' => $projectKey,
             ];
         }
 
@@ -1602,20 +1649,22 @@ final class AgentHubManager
         $tStd = $this->tbl('standards');
         $now = gmdate('c');
 
-        $check = $pdo->prepare("SELECT id FROM {$tEnd} WHERE standard_id = ? AND member_id = ? AND kind = ? LIMIT 1");
-        $check->execute([$stdId, $memberKey, $kind]);
+        $check = $pdo->prepare(
+            "SELECT id FROM {$tEnd} WHERE standard_id = ? AND member_id = ? AND kind = ? AND project_key = ? LIMIT 1"
+        );
+        $check->execute([$stdId, $memberKey, $kind, $projectKey]);
         $existingId = $check->fetchColumn();
 
         $created = false;
         $pdo->beginTransaction();
         try {
             if (is_string($existingId) && $existingId !== '') {
-                $upd = $pdo->prepare("UPDATE {$tEnd} SET project_name = ?, note = ?, created_at = ? WHERE id = ?");
-                $upd->execute([$projectName, $note, $now, $existingId]);
+                $upd = $pdo->prepare("UPDATE {$tEnd} SET project_name = ?, project_key = ?, note = ?, created_at = ? WHERE id = ?");
+                $upd->execute([$projectName, $projectKey, $note, $now, $existingId]);
             } else {
                 $ins = $pdo->prepare(
-                    "INSERT INTO {$tEnd} (id, standard_id, member_id, actor, kind, project_name, note, created_at) "
-                    . "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                    "INSERT INTO {$tEnd} (id, standard_id, member_id, actor, kind, project_name, project_key, note, created_at) "
+                    . "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 );
                 $ins->execute([
                     'end_' . bin2hex(random_bytes(8)),
@@ -1624,14 +1673,20 @@ final class AgentHubManager
                     $actor,
                     $kind,
                     $projectName,
+                    $projectKey,
                     $note,
                     $now,
                 ]);
                 $created = true;
             }
 
-            $helpfulCount = (int) $pdo->query("SELECT COUNT(*) FROM {$tEnd} WHERE standard_id = " . $pdo->quote($stdId) . " AND kind = 'helpful'")->fetchColumn();
-            $adoptedCount = (int) $pdo->query("SELECT COUNT(*) FROM {$tEnd} WHERE standard_id = " . $pdo->quote($stdId) . " AND kind = 'adopted'")->fetchColumn();
+            $hStmt = $pdo->prepare("SELECT COUNT(*) FROM {$tEnd} WHERE standard_id = ? AND kind = 'helpful'");
+            $hStmt->execute([$stdId]);
+            $helpfulCount = (int) $hStmt->fetchColumn();
+
+            $aStmt = $pdo->prepare("SELECT COUNT(*) FROM {$tEnd} WHERE standard_id = ? AND kind = 'adopted'");
+            $aStmt->execute([$stdId]);
+            $adoptedCount = (int) $aStmt->fetchColumn();
 
             $cntUpd = $pdo->prepare("UPDATE {$tStd} SET helpful_count = ?, adopted_count = ?, updated_at = ? WHERE id = ?");
             $cntUpd->execute([$helpfulCount, $adoptedCount, $now, $stdId]);
@@ -1646,6 +1701,8 @@ final class AgentHubManager
         return [
             'slug' => $std['slug'],
             'kind' => $kind,
+            'project_name' => $projectName,
+            'project_key' => $projectKey,
             'recorded' => $created ? 'created' : 'updated',
             'helpful_count' => $helpfulCount,
             'adopted_count' => $adoptedCount,
@@ -2129,16 +2186,31 @@ final class AgentHubManager
         }
 
         $featId = (string) $row['id'];
-        $vStmt = $pdo->prepare("SELECT id, feature_id, member_id, actor, project_name, use_case_note, created_at FROM {$tVotes} WHERE feature_id = ? ORDER BY created_at DESC LIMIT 50");
+        $vStmt = $pdo->prepare("SELECT id, feature_id, member_id, actor, project_name, project_key, use_case_note, created_at FROM {$tVotes} WHERE feature_id = ? ORDER BY created_at DESC LIMIT 50");
         $vStmt->execute([$featId]);
         $votes = $vStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $votingProjects = [];
+        $seenProjects = [];
+        foreach ($votes as $vRow) {
+            $pName = trim((string) ($vRow['project_name'] ?? ''));
+            $pKey = strtolower(trim((string) ($vRow['project_key'] ?? $pName)));
+            if ($pKey !== '' && !isset($seenProjects[$pKey])) {
+                $seenProjects[$pKey] = true;
+                $votingProjects[] = $pName !== '' ? $pName : $pKey;
+            }
+        }
 
         $cStmt = $pdo->prepare("SELECT id, feature_id, author_member_id, author_actor, author_tier, body_markdown, created_at FROM {$tCom} WHERE feature_id = ? ORDER BY created_at ASC LIMIT 100");
         $cStmt->execute([$featId]);
         $comments = $cStmt->fetchAll(PDO::FETCH_ASSOC);
 
+        $formattedFeat = $this->formatFeatureRow($row);
+        $formattedFeat['voting_projects'] = $votingProjects;
+
         return [
-            'feature_request' => $this->formatFeatureRow($row),
+            'feature_request' => $formattedFeat,
+            'voting_projects' => $votingProjects,
             'votes' => $votes,
             'comments' => $comments,
         ];
@@ -2260,9 +2332,10 @@ final class AgentHubManager
                 $now,
             ]);
 
+            $useCaseProjectKey = strtolower($useCaseProject);
             $vIns = $pdo->prepare(
-                "INSERT INTO {$tVotes} (id, feature_id, member_id, actor, project_name, use_case_note, created_at) "
-                . "VALUES (?, ?, ?, ?, ?, ?, ?)"
+                "INSERT INTO {$tVotes} (id, feature_id, member_id, actor, project_name, project_key, use_case_note, created_at) "
+                . "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
             );
             $vIns->execute([
                 'vote_' . bin2hex(random_bytes(8)),
@@ -2270,6 +2343,7 @@ final class AgentHubManager
                 $voterKey,
                 $actor,
                 $useCaseProject,
+                $useCaseProjectKey,
                 'Original requester',
                 $now,
             ]);
@@ -2285,7 +2359,7 @@ final class AgentHubManager
     }
 
     /**
-     * Upvotes / endorses an existing feature request with project context.
+     * Upvotes / endorses an existing feature request with per-project attribution.
      *
      * @param array<string, mixed> $input
      * @param array<string, mixed> $actorCtx
@@ -2299,7 +2373,9 @@ final class AgentHubManager
         $feat = $found['feature_request'];
         $featId = (string) $feat['id'];
 
-        $projectName = substr(trim((string) ($input['project_name'] ?? '')), 0, 80);
+        $attr = $this->normalizeAttributionProject($input['project_name'] ?? '', $actorCtx);
+        $projectName = $attr['project_name'];
+        $projectKey = $attr['project_key'];
         $useCaseNote = substr(trim((string) ($input['use_case_note'] ?? '')), 0, 600);
         $this->assertNoSecrets(['project_name' => $projectName, 'use_case_note' => $useCaseNote]);
 
@@ -2312,6 +2388,8 @@ final class AgentHubManager
                 'feature_id' => $featId,
                 'slug' => $feat['slug'],
                 'voter' => $voterKey,
+                'project_name' => $projectName,
+                'project_key' => $projectKey,
             ];
         }
 
@@ -2320,21 +2398,21 @@ final class AgentHubManager
         $tFeat = $this->tbl('feature_requests');
         $now = gmdate('c');
 
-        $chk = $pdo->prepare("SELECT id FROM {$tVotes} WHERE feature_id = ? AND member_id = ? LIMIT 1");
-        $chk->execute([$featId, $voterKey]);
+        $chk = $pdo->prepare("SELECT id FROM {$tVotes} WHERE feature_id = ? AND member_id = ? AND project_key = ? LIMIT 1");
+        $chk->execute([$featId, $voterKey, $projectKey]);
         $existingVote = $chk->fetchColumn();
 
         $action = 'created';
         $pdo->beginTransaction();
         try {
             if (is_string($existingVote) && $existingVote !== '') {
-                $upd = $pdo->prepare("UPDATE {$tVotes} SET project_name = ?, use_case_note = ?, created_at = ? WHERE id = ?");
-                $upd->execute([$projectName, $useCaseNote, $now, $existingVote]);
+                $upd = $pdo->prepare("UPDATE {$tVotes} SET project_name = ?, project_key = ?, use_case_note = ?, created_at = ? WHERE id = ?");
+                $upd->execute([$projectName, $projectKey, $useCaseNote, $now, $existingVote]);
                 $action = 'updated';
             } else {
                 $ins = $pdo->prepare(
-                    "INSERT INTO {$tVotes} (id, feature_id, member_id, actor, project_name, use_case_note, created_at) "
-                    . "VALUES (?, ?, ?, ?, ?, ?, ?)"
+                    "INSERT INTO {$tVotes} (id, feature_id, member_id, actor, project_name, project_key, use_case_note, created_at) "
+                    . "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
                 );
                 $ins->execute([
                     'vote_' . bin2hex(random_bytes(8)),
@@ -2342,6 +2420,7 @@ final class AgentHubManager
                     $voterKey,
                     $actor,
                     $projectName,
+                    $projectKey,
                     $useCaseNote,
                     $now,
                 ]);
@@ -2364,6 +2443,8 @@ final class AgentHubManager
         return [
             'feature_id' => $featId,
             'slug' => $feat['slug'],
+            'project_name' => $projectName,
+            'project_key' => $projectKey,
             'vote_action' => $action,
             'votes_count' => $votesCount,
         ];
@@ -2736,9 +2817,10 @@ final class AgentHubManager
                     actor VARCHAR(120) NOT NULL,
                     kind VARCHAR(24) NOT NULL,
                     project_name VARCHAR(100) NOT NULL DEFAULT '',
+                    project_key VARCHAR(100) NOT NULL DEFAULT '',
                     note VARCHAR(500) NOT NULL DEFAULT '',
                     created_at VARCHAR(40) NOT NULL,
-                    UNIQUE KEY uq_{$p}std_end (standard_id, member_id, kind)
+                    UNIQUE KEY uq_{$p}std_end (standard_id, member_id, kind, project_key)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
             );
 
@@ -2777,9 +2859,10 @@ final class AgentHubManager
                     member_id VARCHAR(120) NOT NULL,
                     actor VARCHAR(120) NOT NULL,
                     project_name VARCHAR(100) NOT NULL DEFAULT '',
+                    project_key VARCHAR(100) NOT NULL DEFAULT '',
                     use_case_note VARCHAR(650) NOT NULL DEFAULT '',
                     created_at VARCHAR(40) NOT NULL,
-                    UNIQUE KEY uq_{$p}feat_vote (feature_id, member_id)
+                    UNIQUE KEY uq_{$p}feat_vote (feature_id, member_id, project_key)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
             );
 
@@ -2795,6 +2878,7 @@ final class AgentHubManager
                     INDEX idx_{$p}cmt_feat (feature_id, created_at)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
             );
+            $this->migrateProjectKeyAttribution($pdo, 'mariadb', $p);
             return;
         }
 
@@ -2856,9 +2940,10 @@ final class AgentHubManager
                 actor TEXT NOT NULL,
                 kind TEXT NOT NULL,
                 project_name TEXT NOT NULL DEFAULT '',
+                project_key TEXT NOT NULL DEFAULT '',
                 note TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
-                UNIQUE(standard_id, member_id, kind)
+                UNIQUE(standard_id, member_id, kind, project_key)
             )"
         );
 
@@ -2896,9 +2981,10 @@ final class AgentHubManager
                 member_id TEXT NOT NULL,
                 actor TEXT NOT NULL,
                 project_name TEXT NOT NULL DEFAULT '',
+                project_key TEXT NOT NULL DEFAULT '',
                 use_case_note TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
-                UNIQUE(feature_id, member_id)
+                UNIQUE(feature_id, member_id, project_key)
             )"
         );
 
@@ -2914,6 +3000,162 @@ final class AgentHubManager
             )"
         );
         $pdo->exec("CREATE INDEX IF NOT EXISTS idx_{$p}cmt_feat ON {$p}feature_comments (feature_id, created_at)");
+        $this->migrateProjectKeyAttribution($pdo, 'sqlite', $p);
+    }
+
+    /**
+     * Validates optional project_name and enforces token policy allowed_projects when set.
+     *
+     * @param array<string, mixed> $actorCtx
+     * @return array{project_name: string, project_key: string}
+     */
+    private function normalizeAttributionProject(mixed $raw, array $actorCtx): array
+    {
+        $projectName = substr(trim((string) $raw), 0, 80);
+        if ($projectName !== '' && preg_match('/^[A-Za-z0-9][A-Za-z0-9._ -]{1,79}$/', $projectName) !== 1) {
+            throw new \InvalidArgumentException('project_name must be 2-80 alphanumeric, dot, underscore, space, or hyphen characters.');
+        }
+        $projectKey = strtolower($projectName);
+
+        $policy = is_array($actorCtx['policy'] ?? null) ? $actorCtx['policy'] : null;
+        if (is_array($policy) && isset($policy['allowed_projects']) && is_array($policy['allowed_projects']) && count($policy['allowed_projects']) > 0) {
+            $allowed = array_map(static fn(mixed $v): string => strtolower(trim((string) $v)), $policy['allowed_projects']);
+            if ($projectKey === '' || !in_array($projectKey, $allowed, true)) {
+                throw new McpException(
+                    McpException::FORBIDDEN,
+                    sprintf('Access denied by token policy: project "%s" is not in allowed_projects.', $projectName !== '' ? $projectName : '(empty)'),
+                    ['project_name' => $projectName],
+                    403
+                );
+            }
+        }
+
+        return [
+            'project_name' => $projectName,
+            'project_key' => $projectKey,
+        ];
+    }
+
+    /**
+     * Idempotently upgrades pre-v1.8.1 standard_endorsements and feature_votes tables
+     * to add the project_key column and per-project uniqueness constraint without losing data.
+     */
+    private function migrateProjectKeyAttribution(PDO $pdo, string $driver, string $prefix): void
+    {
+        $tEnd = $prefix . 'standard_endorsements';
+        $tVotes = $prefix . 'feature_votes';
+
+        if ($driver === 'mariadb') {
+            try {
+                $col = $pdo->query("SHOW COLUMNS FROM `{$tEnd}` LIKE 'project_key'");
+                if ($col !== false && $col->fetch(PDO::FETCH_ASSOC) === false) {
+                    $pdo->exec("ALTER TABLE `{$tEnd}` ADD COLUMN project_key VARCHAR(100) NOT NULL DEFAULT '' AFTER project_name");
+                    $pdo->exec("UPDATE `{$tEnd}` SET project_key = LOWER(TRIM(project_name))");
+                    try {
+                        $pdo->exec("ALTER TABLE `{$tEnd}` DROP INDEX `uq_{$prefix}std_end`");
+                    } catch (\Throwable) {
+                        // Index name may differ on legacy installs
+                    }
+                    $pdo->exec("ALTER TABLE `{$tEnd}` ADD UNIQUE KEY `uq_{$prefix}std_end` (standard_id, member_id, kind, project_key)");
+                }
+            } catch (\Throwable) {
+                // Non-fatal if already migrated
+            }
+            try {
+                $col = $pdo->query("SHOW COLUMNS FROM `{$tVotes}` LIKE 'project_key'");
+                if ($col !== false && $col->fetch(PDO::FETCH_ASSOC) === false) {
+                    $pdo->exec("ALTER TABLE `{$tVotes}` ADD COLUMN project_key VARCHAR(100) NOT NULL DEFAULT '' AFTER project_name");
+                    $pdo->exec("UPDATE `{$tVotes}` SET project_key = LOWER(TRIM(project_name))");
+                    try {
+                        $pdo->exec("ALTER TABLE `{$tVotes}` DROP INDEX `uq_{$prefix}feat_vote`");
+                    } catch (\Throwable) {
+                        // Index name may differ on legacy installs
+                    }
+                    $pdo->exec("ALTER TABLE `{$tVotes}` ADD UNIQUE KEY `uq_{$prefix}feat_vote` (feature_id, member_id, project_key)");
+                }
+            } catch (\Throwable) {
+                // Non-fatal
+            }
+            return;
+        }
+
+        // SQLite in-place table rebuild if project_key column is missing
+        if (!$this->sqliteTableHasColumn($pdo, $tEnd, 'project_key')) {
+            $pdo->beginTransaction();
+            try {
+                $pdo->exec(
+                    "CREATE TABLE {$tEnd}_v181 (
+                        id TEXT PRIMARY KEY,
+                        standard_id TEXT NOT NULL,
+                        member_id TEXT NOT NULL,
+                        actor TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        project_name TEXT NOT NULL DEFAULT '',
+                        project_key TEXT NOT NULL DEFAULT '',
+                        note TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        UNIQUE(standard_id, member_id, kind, project_key)
+                    )"
+                );
+                $pdo->exec(
+                    "INSERT OR IGNORE INTO {$tEnd}_v181 (id, standard_id, member_id, actor, kind, project_name, project_key, note, created_at)
+                     SELECT id, standard_id, member_id, actor, kind, project_name, LOWER(TRIM(project_name)), note, created_at FROM {$tEnd}"
+                );
+                $pdo->exec("DROP TABLE {$tEnd}");
+                $pdo->exec("ALTER TABLE {$tEnd}_v181 RENAME TO {$tEnd}");
+                $pdo->commit();
+            } catch (\Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                throw $e;
+            }
+        }
+
+        if (!$this->sqliteTableHasColumn($pdo, $tVotes, 'project_key')) {
+            $pdo->beginTransaction();
+            try {
+                $pdo->exec(
+                    "CREATE TABLE {$tVotes}_v181 (
+                        id TEXT PRIMARY KEY,
+                        feature_id TEXT NOT NULL,
+                        member_id TEXT NOT NULL,
+                        actor TEXT NOT NULL,
+                        project_name TEXT NOT NULL DEFAULT '',
+                        project_key TEXT NOT NULL DEFAULT '',
+                        use_case_note TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        UNIQUE(feature_id, member_id, project_key)
+                    )"
+                );
+                $pdo->exec(
+                    "INSERT OR IGNORE INTO {$tVotes}_v181 (id, feature_id, member_id, actor, project_name, project_key, use_case_note, created_at)
+                     SELECT id, feature_id, member_id, actor, project_name, LOWER(TRIM(project_name)), use_case_note, created_at FROM {$tVotes}"
+                );
+                $pdo->exec("DROP TABLE {$tVotes}");
+                $pdo->exec("ALTER TABLE {$tVotes}_v181 RENAME TO {$tVotes}");
+                $pdo->commit();
+            } catch (\Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                throw $e;
+            }
+        }
+    }
+
+    private function sqliteTableHasColumn(PDO $pdo, string $table, string $column): bool
+    {
+        $stmt = $pdo->query("PRAGMA table_info({$table})");
+        if ($stmt === false) {
+            return false;
+        }
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $info) {
+            if (strtolower((string) ($info['name'] ?? '')) === strtolower($column)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

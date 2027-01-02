@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MCP_SERVER_NAME = 'papihost-mcp';
-export const MCP_SERVER_VERSION = '1.8.0';
+export const MCP_SERVER_VERSION = '1.8.1';
 export const MCP_LATEST_BREAKING_CHANGE_VERSION = '1.6.1';
 
 /**
@@ -77,6 +77,7 @@ export interface McpTokenPolicy {
   allowed_dbs?: string[];
   allowed_vfs_prefixes?: string[];
   allowed_kv_prefixes?: string[];
+  allowed_projects?: string[];
   read_only?: boolean;
   allow_agent_upgrade?: boolean;
   email_daily_cap?: number;
@@ -114,6 +115,7 @@ const ALLOWED_CAPABILITIES = new Set([
   'tokens',
   'hosts',
   'hub',
+  'github_read',
 ]);
 
 const META_TOOLS = new Set(['papihost_whoami', 'papihost_server_status']);
@@ -161,6 +163,10 @@ const READ_ONLY_TOOL_SUFFIXES = [
   '_stat_batch',
   '_presign_download_batch',
   '_changelog',
+  '_manifest',
+  '_repo_tree',
+  '_read_file',
+  '_readme',
 ];
 
 const DESTRUCTIVE_TOOL_KEYWORDS = [
@@ -280,6 +286,19 @@ const CAMEL_AND_SHORTHAND_ALIASES: Record<string, string> = {
   upToCursor: 'up_to_cursor',
   sinceHash: 'since_hash',
   sinceVersion: 'since_version',
+  manifestPath: 'manifest_path',
+  pathPrefix: 'path_prefix',
+  maxEntries: 'max_entries',
+  startLine: 'start_line',
+  maxLines: 'max_lines',
+  verifyManifestSha256: 'verify_manifest_sha256',
+  docType: 'doc_type',
+  logicalPath: 'logical_path',
+  vfsPath: 'vfs_path',
+  docId: 'doc_id',
+  includeContent: 'include_content',
+  runId: 'run_id',
+  allowedProjects: 'allowed_projects',
 };
 
 function normalizeStringList(
@@ -327,6 +346,12 @@ export function sanitizeMcpPolicy(raw: unknown): McpTokenPolicy | undefined {
 
   const allowedKv = normalizeStringList(input.allowed_kv_prefixes, 64, 120);
   if (allowedKv) policy.allowed_kv_prefixes = allowedKv;
+
+  const allowedProjects = normalizeStringList(input.allowed_projects, 32, 64, (v) => v.toLowerCase());
+  if (allowedProjects) {
+    const validProjects = allowedProjects.filter((p) => /^[a-z0-9._-]{1,64}$/.test(p));
+    if (validProjects.length > 0) policy.allowed_projects = validProjects;
+  }
 
   if (input.read_only === true) {
     policy.read_only = true;
@@ -378,6 +403,7 @@ export function isMutatingTool(toolName: string, args: Record<string, unknown> =
 
 function inferToolCapability(toolName: string): string | null {
   if (META_TOOLS.has(toolName)) return null;
+  if (toolName.includes('_github_')) return 'github_read';
   if (toolName.includes('_mariadb_')) return 'mariadb';
   if (toolName.includes('_db_')) return 'sqlite';
   if (toolName.includes('_vfs_') || toolName.includes('_share_')) return 'vfs';
@@ -398,6 +424,7 @@ function inferToolCapability(toolName: string): string | null {
     toolName.includes('_project_') ||
     toolName.includes('_handoff_') ||
     toolName.includes('_agent_inbox_') ||
+    toolName.includes('_ci_') ||
     toolName === 'papihost_schema_changelog'
   ) {
     return 'hub';
@@ -583,6 +610,12 @@ export function normalizeMcpArgs(
   if ('id' in rawArgs && !('handoff_id' in normalized) && _toolName?.includes('_handoff_')) {
     normalized.handoff_id = rawArgs.id;
   }
+  if ('id' in rawArgs && !('doc_id' in normalized) && _toolName?.includes('_project_doc_')) {
+    normalized.doc_id = rawArgs.id;
+  }
+  if ('id' in rawArgs && !('run_id' in normalized) && _toolName?.includes('_ci_status_')) {
+    normalized.run_id = rawArgs.id;
+  }
   if (
     (_toolName === 'papihost_workspace_vfs_presign_download_batch' ||
       _toolName === 'papihost_workspace_vfs_presign_upload_batch') &&
@@ -675,6 +708,12 @@ function resolveCanonicalArgAlias(toolName: string, key: string): string | null 
   }
   if (key === 'id' && toolName.includes('_handoff_')) {
     return 'handoff_id';
+  }
+  if (key === 'id' && toolName.includes('_project_doc_')) {
+    return 'doc_id';
+  }
+  if (key === 'id' && toolName.includes('_ci_status_')) {
+    return 'run_id';
   }
   if (key === 'items' && toolName === 'papihost_workspace_vfs_write_batch') {
     return 'files';
@@ -836,7 +875,8 @@ export function inferToolAnnotations(toolName: string): McpToolAnnotations {
     toolName.includes('fetch_url') ||
     toolName.includes('registry') ||
     toolName.includes('proxy') ||
-    toolName.includes('schedule');
+    toolName.includes('schedule') ||
+    toolName.includes('_github_');
 
   return {
     readOnlyHint: !mutating,
@@ -947,6 +987,35 @@ export function getMcpSchemaChangelog(
   const limit = Math.max(1, Math.min(50, Math.floor(filters.limit ?? 20)));
 
   const releases = [
+    {
+      version: '1.8.1',
+      released_at: '2027-01-02',
+      breaking: false,
+      summary:
+        'Read-only allowlisted GitHub public repo reader (github_read capability + ETag cache), hash-pinned Project Doc Index via cross-member VFS share grants, redacted CI status ingest (/ci/ingest + ci_ingest scope), per-project vote/endorsement attribution (project_key + allowed_projects), sync_capabilities in mcp://quotas, and metadata-only share_granted/share_revoked inbox alerts.',
+      added_tools: [
+        'papihost_github_manifest',
+        'papihost_github_repo_tree',
+        'papihost_github_read_file',
+        'papihost_github_readme',
+        'papihost_project_doc_publish',
+        'papihost_project_doc_list',
+        'papihost_project_doc_get',
+        'papihost_ci_status_list',
+        'papihost_ci_status_get',
+      ],
+      removed_tools: [] as string[],
+      renamed_tools: [] as Array<{ from: string; to: string }>,
+      arg_changes: [
+        {
+          tool: 'papihost_create_php_token',
+          added: ['scope:ci_ingest', 'policy.allowed_projects', 'policy.capabilities:github_read'],
+          removed: [] as string[],
+          renamed: [] as Array<{ from: string; to: string }>,
+          breaking: false,
+        },
+      ],
+    },
     {
       version: '1.8.0',
       released_at: '2027-01-01',

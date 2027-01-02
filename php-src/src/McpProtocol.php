@@ -12,7 +12,7 @@ final class McpProtocol
 {
     public const PROTOCOL_VERSION = '2025-03-26';
     public const SERVER_NAME = 'papihost-php-mcp';
-    public const SERVER_VERSION = '1.8.0';
+    public const SERVER_VERSION = '1.8.1';
     public const LATEST_BREAKING_CHANGE_VERSION = '1.6.1';
 
     private function __construct()
@@ -38,6 +38,7 @@ final class McpProtocol
         'tokens',
         'hosts',
         'hub',
+        'github_read',
     ];
 
     /** @var string[] */
@@ -148,6 +149,19 @@ final class McpProtocol
         'upToCursor' => 'up_to_cursor',
         'sinceHash' => 'since_hash',
         'sinceVersion' => 'since_version',
+        'manifestPath' => 'manifest_path',
+        'pathPrefix' => 'path_prefix',
+        'maxEntries' => 'max_entries',
+        'startLine' => 'start_line',
+        'maxLines' => 'max_lines',
+        'verifyManifestSha256' => 'verify_manifest_sha256',
+        'docType' => 'doc_type',
+        'logicalPath' => 'logical_path',
+        'vfsPath' => 'vfs_path',
+        'docId' => 'doc_id',
+        'includeContent' => 'include_content',
+        'runId' => 'run_id',
+        'allowedProjects' => 'allowed_projects',
     ];
 
     /**
@@ -210,6 +224,16 @@ final class McpProtocol
             $kvPrefixes = self::sanitizeStringList($raw['allowed_kv_prefixes'], 64, 120, false);
             if (count($kvPrefixes) > 0) {
                 $policy['allowed_kv_prefixes'] = $kvPrefixes;
+            }
+        }
+
+        if (isset($raw['allowed_projects']) && is_array($raw['allowed_projects'])) {
+            $allowedProjects = array_values(array_filter(
+                self::sanitizeStringList($raw['allowed_projects'], 32, 64, true),
+                static fn(string $p): bool => preg_match('/^[a-z0-9._-]{1,64}$/', $p) === 1
+            ));
+            if (count($allowedProjects) > 0) {
+                $policy['allowed_projects'] = $allowedProjects;
             }
         }
 
@@ -438,6 +462,12 @@ final class McpProtocol
         if (array_key_exists('id', $rawArgs) && !array_key_exists('handoff_id', $normalized) && str_contains($toolName, '_handoff_')) {
             $normalized['handoff_id'] = $rawArgs['id'];
         }
+        if (array_key_exists('id', $rawArgs) && !array_key_exists('doc_id', $normalized) && str_contains($toolName, '_project_doc_')) {
+            $normalized['doc_id'] = $rawArgs['id'];
+        }
+        if (array_key_exists('id', $rawArgs) && !array_key_exists('run_id', $normalized) && str_contains($toolName, '_ci_status_')) {
+            $normalized['run_id'] = $rawArgs['id'];
+        }
         if (
             in_array($toolName, ['papihost_workspace_vfs_presign_download_batch', 'papihost_workspace_vfs_presign_upload_batch'], true) &&
             isset($normalized['entries']) &&
@@ -620,6 +650,12 @@ final class McpProtocol
         }
         if ($key === 'id' && str_contains($toolName, '_handoff_')) {
             return 'handoff_id';
+        }
+        if ($key === 'id' && str_contains($toolName, '_project_doc_')) {
+            return 'doc_id';
+        }
+        if ($key === 'id' && str_contains($toolName, '_ci_status_')) {
+            return 'run_id';
         }
         if ($key === 'items' && $toolName === 'papihost_workspace_vfs_write_batch') {
             return 'files';
@@ -807,7 +843,8 @@ final class McpProtocol
             || str_contains($toolName, 'fetch_url')
             || str_contains($toolName, 'registry')
             || str_contains($toolName, 'proxy')
-            || str_contains($toolName, 'schedule');
+            || str_contains($toolName, 'schedule')
+            || str_contains($toolName, '_github_');
 
         $idempotent = !$isMutating
             || str_contains($toolName, '_set')
@@ -858,6 +895,9 @@ final class McpProtocol
         if (in_array($toolName, self::META_TOOLS, true)) {
             return null;
         }
+        if (str_contains($toolName, '_github_')) {
+            return 'github_read';
+        }
         if (str_contains($toolName, '_mariadb_')) {
             return 'mariadb';
         }
@@ -904,6 +944,7 @@ final class McpProtocol
             str_contains($toolName, '_project_') ||
             str_contains($toolName, '_handoff_') ||
             str_contains($toolName, '_agent_inbox_') ||
+            str_contains($toolName, '_ci_') ||
             $toolName === 'papihost_schema_changelog'
         ) {
             return 'hub';
@@ -932,6 +973,34 @@ final class McpProtocol
         $limit = max(1, min(50, (int) ($filters['limit'] ?? 20)));
 
         $releases = [
+            [
+                'version' => '1.8.1',
+                'released_at' => '2027-01-02',
+                'breaking' => false,
+                'summary' => 'Read-only allowlisted GitHub public repo reader (github_read capability + ETag cache), hash-pinned Project Doc Index via cross-member VFS share grants, redacted CI status ingest (/ci/ingest + ci_ingest scope), per-project vote/endorsement attribution (project_key + allowed_projects), sync_capabilities in mcp://quotas, and metadata-only share_granted/share_revoked inbox alerts.',
+                'added_tools' => [
+                    'papihost_github_manifest',
+                    'papihost_github_repo_tree',
+                    'papihost_github_read_file',
+                    'papihost_github_readme',
+                    'papihost_project_doc_publish',
+                    'papihost_project_doc_list',
+                    'papihost_project_doc_get',
+                    'papihost_ci_status_list',
+                    'papihost_ci_status_get',
+                ],
+                'removed_tools' => [],
+                'renamed_tools' => [],
+                'arg_changes' => [
+                    [
+                        'tool' => 'papihost_create_php_token',
+                        'added' => ['scope:ci_ingest', 'policy.allowed_projects', 'policy.capabilities:github_read'],
+                        'removed' => [],
+                        'renamed' => [],
+                        'breaking' => false,
+                    ],
+                ],
+            ],
             [
                 'version' => '1.8.0',
                 'released_at' => '2027-01-01',

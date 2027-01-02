@@ -178,6 +178,15 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'hub.handoffs.update_status',
   'hub.inbox.list',
   'hub.inbox.ack',
+  'hub.github.manifest',
+  'hub.github.tree',
+  'hub.github.read_file',
+  'hub.github.readme',
+  'hub.project_docs.publish',
+  'hub.project_docs.list',
+  'hub.project_docs.get',
+  'hub.ci.list',
+  'hub.ci.get',
 ]);
 
 const WRITE_ACTIONS = new Set([
@@ -260,6 +269,7 @@ const WRITE_ACTIONS = new Set([
   'hub.handoffs.reply',
   'hub.handoffs.update_status',
   'hub.inbox.ack',
+  'hub.project_docs.publish',
 ]);
 
 export interface PhpAgentResponse {

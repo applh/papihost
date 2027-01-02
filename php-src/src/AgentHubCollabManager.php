@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace PapiHost;
 
+use PapiHost\Core\BinaryUploadValidator;
 use PDO;
 
 /**
@@ -901,11 +902,18 @@ final class AgentHubCollabManager
 
         $alerts = [];
 
-        // 1. Persisted collaboration inbox events (handoff_received, handoff_reply, handoff_status, mention)
+        // 1. Persisted collaboration inbox events (handoff_received, handoff_reply, handoff_status, mention, share_granted, share_revoked)
         $eStmt = $pdo->prepare("SELECT * FROM {$tEvents} WHERE target_project_key = ? ORDER BY created_at DESC, id DESC LIMIT 200");
         $eStmt->execute([$projectKey]);
         foreach ($eStmt->fetchAll(PDO::FETCH_ASSOC) as $ev) {
-            $alerts[] = [
+            $meta = null;
+            if (is_string($ev['metadata_json'] ?? null) && $ev['metadata_json'] !== '' && $ev['metadata_json'] !== '{}') {
+                $decodedMeta = json_decode((string) $ev['metadata_json'], true);
+                if (is_array($decodedMeta) && count($decodedMeta) > 0) {
+                    $meta = $decodedMeta;
+                }
+            }
+            $entry = [
                 'id' => (string) $ev['id'],
                 'alert_type' => (string) $ev['alert_type'],
                 'from_project' => $ev['source_project'] !== '' ? (string) $ev['source_project'] : null,
@@ -914,6 +922,10 @@ final class AgentHubCollabManager
                 'summary' => (string) $ev['summary'],
                 'created_at' => (string) $ev['created_at'],
             ];
+            if ($meta !== null) {
+                $entry['metadata'] = $meta;
+            }
+            $alerts[] = $entry;
         }
 
         // 2. Derived adopted_standard_updated alerts from AgentHubManager::getProjectAdoptionStatus
@@ -1221,6 +1233,7 @@ final class AgentHubCollabManager
                     actor VARCHAR(120) NOT NULL,
                     ref_id VARCHAR(96) NOT NULL,
                     summary VARCHAR(400) NOT NULL,
+                    metadata_json TEXT NOT NULL,
                     created_at VARCHAR(40) NOT NULL,
                     INDEX idx_{$p}inb_target (target_project_key, created_at)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
@@ -1234,6 +1247,30 @@ final class AgentHubCollabManager
                     updated_at VARCHAR(40) NOT NULL
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
             );
+            $pdo->exec(
+                "CREATE TABLE IF NOT EXISTS `{$p}project_docs` (
+                    id VARCHAR(40) PRIMARY KEY,
+                    project_key VARCHAR(80) NOT NULL,
+                    project_name VARCHAR(80) NOT NULL,
+                    doc_type VARCHAR(32) NOT NULL DEFAULT 'contract',
+                    logical_path VARCHAR(220) NOT NULL,
+                    owner_member_id VARCHAR(64) NOT NULL,
+                    vfs_path VARCHAR(260) NOT NULL,
+                    title VARCHAR(180) NOT NULL,
+                    summary VARCHAR(520) NOT NULL DEFAULT '',
+                    sha256 VARCHAR(64) NOT NULL,
+                    size_bytes INT NOT NULL DEFAULT 0,
+                    visibility VARCHAR(24) NOT NULL DEFAULT 'member_grant',
+                    version INT NOT NULL DEFAULT 1,
+                    author_member_id VARCHAR(64) NULL,
+                    author_actor VARCHAR(120) NOT NULL,
+                    created_at VARCHAR(40) NOT NULL,
+                    updated_at VARCHAR(40) NOT NULL,
+                    UNIQUE KEY uq_{$p}pdoc_path (project_key, logical_path),
+                    INDEX idx_{$p}pdoc_updated (updated_at)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+            );
+            $this->ensureInboxMetadataColumn($pdo, 'mariadb', $p);
             return;
         }
 
@@ -1308,6 +1345,7 @@ final class AgentHubCollabManager
                 actor TEXT NOT NULL,
                 ref_id TEXT NOT NULL,
                 summary TEXT NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL
             )"
         );
@@ -1322,10 +1360,567 @@ final class AgentHubCollabManager
                 updated_at TEXT NOT NULL
             )"
         );
+
+        $pdo->exec(
+            "CREATE TABLE IF NOT EXISTS {$p}project_docs (
+                id TEXT PRIMARY KEY,
+                project_key TEXT NOT NULL,
+                project_name TEXT NOT NULL,
+                doc_type TEXT NOT NULL DEFAULT 'contract',
+                logical_path TEXT NOT NULL,
+                owner_member_id TEXT NOT NULL,
+                vfs_path TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                sha256 TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                visibility TEXT NOT NULL DEFAULT 'member_grant',
+                version INTEGER NOT NULL DEFAULT 1,
+                author_member_id TEXT NULL,
+                author_actor TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(project_key, logical_path)
+            )"
+        );
+        $pdo->exec("CREATE INDEX IF NOT EXISTS idx_{$p}pdoc_updated ON {$p}project_docs (updated_at)");
+        $this->ensureInboxMetadataColumn($pdo, 'sqlite', $p);
+    }
+
+    private function ensureInboxMetadataColumn(PDO $pdo, string $driver, string $prefix): void
+    {
+        $tEvents = $prefix . 'inbox_events';
+        try {
+            if ($driver === 'mariadb') {
+                $col = $pdo->query("SHOW COLUMNS FROM `{$tEvents}` LIKE 'metadata_json'");
+                if ($col !== false && $col->fetch(PDO::FETCH_ASSOC) === false) {
+                    $pdo->exec("ALTER TABLE `{$tEvents}` ADD COLUMN metadata_json TEXT NOT NULL AFTER summary");
+                }
+                return;
+            }
+            $stmt = $pdo->query("PRAGMA table_info({$tEvents})");
+            $hasCol = false;
+            if ($stmt !== false) {
+                foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $info) {
+                    if (strtolower((string) ($info['name'] ?? '')) === 'metadata_json') {
+                        $hasCol = true;
+                        break;
+                    }
+                }
+            }
+            if (!$hasCol) {
+                $pdo->exec("ALTER TABLE {$tEvents} ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'");
+            }
+        } catch (\Throwable) {
+            // Non-fatal
+        }
+    }
+
+    /**
+     * Publishes or updates a hash-pinned project document backed by a workspace VFS file.
+     * Reuses v1.7.0 cross-member share grants (default visibility="member_grant"), enforces
+     * disallowed extension + size limits from mcp://quotas, and runs secret scanning.
+     *
+     * @param array<string, mixed> $input
+     * @param array<string, mixed> $actorCtx
+     * @param array<string, mixed> $config
+     * @return array<string, mixed>
+     */
+    public function publishProjectDoc(
+        array $input,
+        array $actorCtx,
+        WorkspaceManager $workspaces,
+        array $config = []
+    ): array {
+        $projectName = $this->normalizeProjectName((string) ($input['project_name'] ?? ''));
+        $projectKey = strtolower($projectName);
+
+        $docType = strtolower(trim((string) ($input['doc_type'] ?? 'contract')));
+        $allowedDocTypes = ['contract', 'architecture', 'runbook', 'adr', 'schema', 'spec', 'guide', 'other'];
+        if (!in_array($docType, $allowedDocTypes, true)) {
+            throw new \InvalidArgumentException('doc_type must be one of: ' . implode(', ', $allowedDocTypes));
+        }
+
+        $logicalPath = ltrim(str_replace('\\', '/', trim((string) ($input['logical_path'] ?? ''))), '/');
+        if ($logicalPath === '' || strlen($logicalPath) > 200 || preg_match('#(^|/)\.\.(/|$)#', $logicalPath) === 1 || str_contains($logicalPath, "\0")) {
+            throw new \InvalidArgumentException('Invalid logical_path.');
+        }
+
+        $vfsPath = ltrim(str_replace('\\', '/', trim((string) ($input['vfs_path'] ?? ''))), '/');
+        if ($vfsPath === '' || strlen($vfsPath) > 240 || preg_match('#(^|/)\.\.(/|$)#', $vfsPath) === 1 || str_contains($vfsPath, "\0")) {
+            throw new \InvalidArgumentException('Invalid vfs_path.');
+        }
+
+        // Enforce mcp://quotas disallowed upload extensions
+        $ext = strtolower((string) pathinfo($vfsPath, PATHINFO_EXTENSION));
+        if ($ext !== '' && in_array($ext, BinaryUploadValidator::disallowedExtensions(), true)) {
+            throw new \InvalidArgumentException(sprintf('File extension ".%s" is disallowed for project documents.', $ext));
+        }
+
+        $title = trim((string) ($input['title'] ?? ''));
+        if (strlen($title) < 3 || strlen($title) > 160) {
+            throw new \InvalidArgumentException('title must be between 3 and 160 characters.');
+        }
+        $summary = substr(trim((string) ($input['summary'] ?? '')), 0, 500);
+
+        $visibility = strtolower(trim((string) ($input['visibility'] ?? 'member_grant')));
+        if (!in_array($visibility, ['member_grant', 'project_only', 'hub_members'], true)) {
+            throw new \InvalidArgumentException('visibility must be member_grant, project_only, or hub_members.');
+        }
+
+        $tier = $this->extractTier($actorCtx);
+        $callerMemberId = $this->extractMemberId($actorCtx);
+        $requestedOwner = strtolower(trim((string) ($input['owner_member_id'] ?? $input['member_id'] ?? '')));
+        if ($tier === 'member') {
+            if ($callerMemberId === null) {
+                throw new McpException(McpException::FORBIDDEN, 'Member identity is required to publish a project doc.', [], 403);
+            }
+            if ($requestedOwner !== '' && $requestedOwner !== $callerMemberId) {
+                throw new McpException(McpException::FORBIDDEN, 'Members can only publish project docs referencing their own workspace VFS.', [], 403);
+            }
+            $ownerMemberId = $callerMemberId;
+        } else {
+            $ownerMemberId = $requestedOwner !== '' ? $requestedOwner : ($callerMemberId ?? '');
+            if ($ownerMemberId === '') {
+                throw new \InvalidArgumentException('owner_member_id is required when publishing as admin.');
+            }
+        }
+
+        // Read live VFS file to pin SHA-256 and enforce size + secret scanning
+        $vfsFile = $workspaces->readVfsFile($ownerMemberId, $vfsPath);
+        $content = (string) ($vfsFile['content'] ?? '');
+        $sizeBytes = strlen($content);
+        $maxSingleBytes = max(
+            1024,
+            min(
+                524288,
+                (int) ($config['workspaces']['max_single_file_bytes'] ?? 524288)
+            )
+        );
+        if ($sizeBytes > $maxSingleBytes) {
+            throw new \InvalidArgumentException(sprintf(
+                'Project document exceeds max allowed text doc size (%d bytes).',
+                $maxSingleBytes
+            ));
+        }
+
+        $this->hub->assertCleanText([
+            'project_name' => $projectName,
+            'title' => $title,
+            'summary' => $summary,
+            'logical_path' => $logicalPath,
+            'content' => $content,
+        ]);
+
+        $sha256 = hash('sha256', $content);
+        if (isset($input['expected_sha256']) && is_string($input['expected_sha256']) && trim($input['expected_sha256']) !== '') {
+            $exp = strtolower(trim($input['expected_sha256']));
+            if (preg_match('/^[a-f0-9]{64}$/', $exp) !== 1) {
+                throw new \InvalidArgumentException('expected_sha256 must be 64 lowercase hex characters.');
+            }
+            if (!hash_equals($exp, $sha256)) {
+                throw new McpException(
+                    McpException::CONFLICT,
+                    sprintf('SHA-256 mismatch for VFS file "%s": expected %s, live file is %s.', $vfsPath, $exp, $sha256),
+                    ['expected_sha256' => $exp, 'actual_sha256' => $sha256],
+                    409
+                );
+            }
+        }
+
+        $conn = $this->open();
+        $pdo = $conn['pdo'];
+        $tDocs = $this->tbl($conn, 'project_docs');
+
+        $chk = $pdo->prepare("SELECT * FROM {$tDocs} WHERE project_key = ? AND logical_path = ? LIMIT 1");
+        $chk->execute([$projectKey, $logicalPath]);
+        $existing = $chk->fetch(PDO::FETCH_ASSOC);
+
+        $isUpdate = is_array($existing);
+        $nextVersion = $isUpdate ? ((int) $existing['version']) + 1 : 1;
+        $docId = $isUpdate ? (string) $existing['id'] : ('pdoc_' . bin2hex(random_bytes(8)));
+        $now = gmdate('c');
+        $createdAt = $isUpdate ? (string) $existing['created_at'] : $now;
+        $actor = $this->extractActor($actorCtx);
+
+        $row = [
+            'id' => $docId,
+            'project_key' => $projectKey,
+            'project_name' => $projectName,
+            'doc_type' => $docType,
+            'logical_path' => $logicalPath,
+            'owner_member_id' => $ownerMemberId,
+            'vfs_path' => $vfsPath,
+            'title' => $title,
+            'summary' => $summary,
+            'sha256' => $sha256,
+            'size_bytes' => $sizeBytes,
+            'visibility' => $visibility,
+            'version' => $nextVersion,
+            'author_member_id' => $callerMemberId,
+            'author_actor' => $actor,
+            'created_at' => $createdAt,
+            'updated_at' => $now,
+        ];
+
+        if ((bool) ($input['dry_run'] ?? false)) {
+            return [
+                'dry_run' => true,
+                'action' => $isUpdate ? 'update' : 'create',
+                'doc' => $this->formatProjectDocRow($row, $actorCtx),
+                'secret_scan' => 'passed',
+            ];
+        }
+
+        if ($isUpdate) {
+            $upd = $pdo->prepare(
+                "UPDATE {$tDocs} SET project_name = ?, doc_type = ?, owner_member_id = ?, vfs_path = ?, title = ?, "
+                . "summary = ?, sha256 = ?, size_bytes = ?, visibility = ?, version = ?, author_member_id = ?, "
+                . "author_actor = ?, updated_at = ? WHERE id = ?"
+            );
+            $upd->execute([
+                $projectName,
+                $docType,
+                $ownerMemberId,
+                $vfsPath,
+                $title,
+                $summary,
+                $sha256,
+                $sizeBytes,
+                $visibility,
+                $nextVersion,
+                $callerMemberId,
+                $actor,
+                $now,
+                $docId,
+            ]);
+        } else {
+            $ins = $pdo->prepare(
+                "INSERT INTO {$tDocs} (id, project_key, project_name, doc_type, logical_path, owner_member_id, "
+                . "vfs_path, title, summary, sha256, size_bytes, visibility, version, author_member_id, author_actor, "
+                . "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            );
+            $ins->execute([
+                $docId,
+                $projectKey,
+                $projectName,
+                $docType,
+                $logicalPath,
+                $ownerMemberId,
+                $vfsPath,
+                $title,
+                $summary,
+                $sha256,
+                $sizeBytes,
+                $visibility,
+                $nextVersion,
+                $callerMemberId,
+                $actor,
+                $createdAt,
+                $now,
+            ]);
+        }
+
+        return [
+            'published' => true,
+            'action' => $isUpdate ? 'update' : 'create',
+            'doc' => $this->formatProjectDocRow($row, $actorCtx),
+        ];
+    }
+
+    /**
+     * Lists project-scoped document index entries filtered by project_name, doc_type, or updated_since.
+     *
+     * @param array<string, mixed> $filters
+     * @param array<string, mixed> $actorCtx
+     * @return array<string, mixed>
+     */
+    public function listProjectDocs(array $filters = [], array $actorCtx = []): array
+    {
+        $conn = $this->open();
+        $pdo = $conn['pdo'];
+        $tDocs = $this->tbl($conn, 'project_docs');
+
+        $clauses = [];
+        $params = [];
+
+        $projectName = trim((string) ($filters['project_name'] ?? ''));
+        if ($projectName !== '') {
+            $clauses[] = 'project_key = ?';
+            $params[] = strtolower($projectName);
+        }
+
+        $docType = strtolower(trim((string) ($filters['doc_type'] ?? '')));
+        if ($docType !== '' && $docType !== 'all') {
+            $clauses[] = 'doc_type = ?';
+            $params[] = $docType;
+        }
+
+        $updatedSince = $this->hub->normalizeIsoTimestamp($filters['updated_since'] ?? null);
+        if ($updatedSince !== null) {
+            $clauses[] = 'updated_at >= ?';
+            $params[] = $updatedSince;
+        }
+
+        $tier = $this->extractTier($actorCtx);
+        $callerMemberId = $this->extractMemberId($actorCtx);
+        if ($tier === 'member') {
+            if ($callerMemberId !== null) {
+                $clauses[] = "(visibility != 'project_only' OR owner_member_id = ?)";
+                $params[] = $callerMemberId;
+            } else {
+                $clauses[] = "visibility != 'project_only'";
+            }
+        }
+
+        $limit = max(1, min(100, (int) ($filters['limit'] ?? 30)));
+        $whereSql = count($clauses) > 0 ? ('WHERE ' . implode(' AND ', $clauses)) : '';
+        $stmt = $pdo->prepare("SELECT * FROM {$tDocs} {$whereSql} ORDER BY updated_at DESC, id DESC LIMIT {$limit}");
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $docs = array_map(fn(array $r): array => $this->formatProjectDocRow($r, $actorCtx), $rows);
+
+        return [
+            'driver' => $conn['driver'],
+            'count' => count($docs),
+            'docs' => $docs,
+        ];
+    }
+
+    /**
+     * Retrieves a project document by doc_id or (project_name + logical_path), enforcing
+     * cross-member WorkspaceShareManager grants for visibility="member_grant" and verifying
+     * live VFS SHA-256 against the pinned index digest.
+     *
+     * @param array<string, mixed> $input
+     * @param array<string, mixed> $actorCtx
+     * @return array<string, mixed>
+     */
+    public function getProjectDoc(
+        array $input,
+        array $actorCtx,
+        WorkspaceManager $workspaces,
+        WorkspaceShareManager $shares
+    ): array {
+        $docId = trim((string) ($input['doc_id'] ?? $input['id'] ?? ''));
+        $projectName = trim((string) ($input['project_name'] ?? ''));
+        $logicalPath = ltrim(str_replace('\\', '/', trim((string) ($input['logical_path'] ?? ''))), '/');
+
+        $conn = $this->open();
+        $pdo = $conn['pdo'];
+        $tDocs = $this->tbl($conn, 'project_docs');
+
+        if ($docId !== '') {
+            $stmt = $pdo->prepare("SELECT * FROM {$tDocs} WHERE id = ? LIMIT 1");
+            $stmt->execute([$docId]);
+        } elseif ($projectName !== '' && $logicalPath !== '') {
+            $stmt = $pdo->prepare("SELECT * FROM {$tDocs} WHERE project_key = ? AND logical_path = ? LIMIT 1");
+            $stmt->execute([strtolower($projectName), $logicalPath]);
+        } else {
+            throw new \InvalidArgumentException('Provide doc_id or both project_name and logical_path.');
+        }
+
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            throw new McpException(McpException::FILE_NOT_FOUND, 'Project document not found.', [], 404);
+        }
+
+        $tier = $this->extractTier($actorCtx);
+        $callerMemberId = $this->extractMemberId($actorCtx);
+        $ownerMemberId = strtolower((string) ($row['owner_member_id'] ?? ''));
+        $vfsPath = (string) ($row['vfs_path'] ?? '');
+        $visibility = (string) ($row['visibility'] ?? 'member_grant');
+
+        $accessGrantedBy = 'owner';
+        if ($tier === 'admin' || $tier === 'root_admin') {
+            $accessGrantedBy = $tier;
+        } elseif ($callerMemberId !== null && $callerMemberId === $ownerMemberId) {
+            $accessGrantedBy = 'owner';
+        } elseif ($visibility === 'hub_members') {
+            $accessGrantedBy = 'hub_members';
+        } elseif ($visibility === 'member_grant') {
+            if ($callerMemberId === null || !$shares->hasCrossMemberReadGrant($ownerMemberId, $callerMemberId, $vfsPath)) {
+                throw new McpException(
+                    McpException::FORBIDDEN,
+                    sprintf(
+                        'Access denied: project doc "%s" requires an active cross-member VFS share grant from "%s" covering "%s".',
+                        (string) $row['logical_path'],
+                        $ownerMemberId,
+                        $vfsPath
+                    ),
+                    ['owner_member_id' => $ownerMemberId, 'logical_path' => (string) $row['logical_path']],
+                    403
+                );
+            }
+            $accessGrantedBy = 'member_grant';
+        } else {
+            throw new McpException(
+                McpException::FORBIDDEN,
+                'Access denied: this project document has visibility "project_only".',
+                ['doc_id' => (string) $row['id']],
+                403
+            );
+        }
+
+        $includeContent = array_key_exists('include_content', $input) ? (bool) $input['include_content'] : true;
+        $formatted = $this->formatProjectDocRow($row, $actorCtx);
+        $formatted['access_granted_by'] = $accessGrantedBy;
+
+        $result = [
+            'driver' => $conn['driver'],
+            'doc' => $formatted,
+        ];
+
+        if ($includeContent) {
+            $vfsFile = $workspaces->readVfsFile($ownerMemberId, $vfsPath);
+            $liveContent = (string) ($vfsFile['content'] ?? '');
+            $liveSha = hash('sha256', $liveContent);
+            $pinnedSha = strtolower((string) ($row['sha256'] ?? ''));
+            $shaVerified = hash_equals($pinnedSha, $liveSha);
+
+            $result['content'] = $liveContent;
+            $result['live_sha256'] = $liveSha;
+            $result['sha256_verified'] = $shaVerified;
+            if (!$shaVerified) {
+                $result['drift_warning'] = 'Live VFS file digest differs from pinned project doc index sha256; republish to update the pin.';
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Emits a metadata-only share_granted or share_revoked inbox alert for a cross-member
+     * VFS prefix grant. Never includes signed URLs, tokens, or file contents.
+     *
+     * @param array<string, mixed> $share Formatted share row from WorkspaceShareManager
+     * @param array<string, mixed> $actorCtx
+     * @return int Number of project inbox alerts emitted
+     */
+    public function emitShareAlert(string $alertType, array $share, array $actorCtx = []): int
+    {
+        if (!in_array($alertType, ['share_granted', 'share_revoked'], true)) {
+            return 0;
+        }
+        if (($share['share_type'] ?? '') !== 'member_grant') {
+            return 0;
+        }
+
+        $shareId = trim((string) ($share['share_id'] ?? ''));
+        $ownerMemberId = strtolower(trim((string) ($share['owner_member_id'] ?? '')));
+        $targetMemberId = strtolower(trim((string) ($share['target_member_id'] ?? '')));
+        $pathPrefix = (string) ($share['path_or_prefix'] ?? '');
+        $expiresAt = is_string($share['expires_at'] ?? null) ? $share['expires_at'] : null;
+
+        if ($shareId === '' || $ownerMemberId === '' || $targetMemberId === '') {
+            return 0;
+        }
+
+        $conn = $this->open();
+        $pdo = $conn['pdo'];
+        $tProfiles = $this->tbl($conn, 'project_profiles');
+
+        $targetProjects = [];
+        $seenKeys = [];
+
+        $pStmt = $pdo->prepare("SELECT project_name, project_key FROM {$tProfiles} WHERE LOWER(author_member_id) = ?");
+        $pStmt->execute([$targetMemberId]);
+        foreach ($pStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $pName = trim((string) ($row['project_name'] ?? ''));
+            $pKey = strtolower(trim((string) ($row['project_key'] ?? $pName)));
+            if ($pName !== '' && !isset($seenKeys[$pKey])) {
+                $seenKeys[$pKey] = true;
+                $targetProjects[] = $pName;
+            }
+        }
+
+        // Also match proj-<project> convention (e.g. proj-mobant -> MOBANT or mobant)
+        if (str_starts_with($targetMemberId, 'proj-')) {
+            $derived = substr($targetMemberId, 5);
+            if ($derived !== '' && !isset($seenKeys[$derived])) {
+                $lookup = $pdo->prepare("SELECT project_name FROM {$tProfiles} WHERE project_key = ? LIMIT 1");
+                $lookup->execute([$derived]);
+                $foundName = $lookup->fetchColumn();
+                $seenKeys[$derived] = true;
+                $targetProjects[] = is_string($foundName) && $foundName !== '' ? $foundName : $derived;
+            }
+        }
+
+        if (count($targetProjects) === 0 && preg_match(self::PROJECT_NAME_REGEX, $targetMemberId) === 1) {
+            $targetProjects[] = $targetMemberId;
+        }
+
+        // Strictly metadata-only payload — never signed URLs or secrets
+        $metadata = [
+            'share_id' => $shareId,
+            'owner_member_id' => $ownerMemberId,
+            'path_prefix' => $pathPrefix,
+            'expires_at' => $expiresAt,
+        ];
+
+        $actor = $this->extractActor($actorCtx);
+        $now = gmdate('c');
+        $verb = $alertType === 'share_granted' ? 'granted read access to' : 'revoked read access to';
+        $summary = sprintf(
+            '%s %s "%s" (share %s%s)',
+            $ownerMemberId,
+            $verb,
+            $pathPrefix,
+            $shareId,
+            $expiresAt !== null ? ', expires ' . $expiresAt : ''
+        );
+
+        foreach ($targetProjects as $targetProject) {
+            $this->emitInboxEvent(
+                $conn,
+                $targetProject,
+                $alertType,
+                $ownerMemberId,
+                $actor,
+                $shareId,
+                $summary,
+                $now,
+                $metadata
+            );
+        }
+
+        return count($targetProjects);
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @param array<string, mixed> $actorCtx
+     * @return array<string, mixed>
+     */
+    private function formatProjectDocRow(array $row, array $actorCtx): array
+    {
+        $out = [
+            'id' => (string) ($row['id'] ?? ''),
+            'project_name' => (string) ($row['project_name'] ?? ''),
+            'doc_type' => (string) ($row['doc_type'] ?? 'contract'),
+            'logical_path' => (string) ($row['logical_path'] ?? ''),
+            'owner_member_id' => (string) ($row['owner_member_id'] ?? ''),
+            'vfs_path' => (string) ($row['vfs_path'] ?? ''),
+            'title' => (string) ($row['title'] ?? ''),
+            'summary' => (string) ($row['summary'] ?? ''),
+            'sha256' => (string) ($row['sha256'] ?? ''),
+            'size_bytes' => (int) ($row['size_bytes'] ?? 0),
+            'visibility' => (string) ($row['visibility'] ?? 'member_grant'),
+            'version' => (int) ($row['version'] ?? 1),
+            'author_actor' => (string) ($row['author_actor'] ?? ''),
+            'created_at' => (string) ($row['created_at'] ?? ''),
+            'updated_at' => (string) ($row['updated_at'] ?? ''),
+        ];
+        if ($this->isPeerAuthored($row, $actorCtx)) {
+            $out['untrusted_notice'] = 'Peer-authored project document: verify against sha256 and local invariants before adopting.';
+        }
+        return $out;
     }
 
     /**
      * @param array{pdo: PDO, driver: string, prefix: string} $conn
+     * @param array<string, mixed> $metadata
      */
     private function emitInboxEvent(
         array $conn,
@@ -1335,14 +1930,16 @@ final class AgentHubCollabManager
         string $actor,
         string $refId,
         string $summary,
-        string $createdAt
+        string $createdAt,
+        array $metadata = []
     ): void {
         $tEvents = $this->tbl($conn, 'inbox_events');
         $eventId = 'inb_' . bin2hex(random_bytes(8));
+        $metaJson = count($metadata) > 0 ? (json_encode($metadata, JSON_UNESCAPED_SLASHES) ?: '{}') : '{}';
         $stmt = $conn['pdo']->prepare(
             "INSERT INTO {$tEvents} (
-                id, target_project_key, target_project, alert_type, source_project, actor, ref_id, summary, created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                id, target_project_key, target_project, alert_type, source_project, actor, ref_id, summary, metadata_json, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         );
         $stmt->execute([
             $eventId,
@@ -1353,6 +1950,7 @@ final class AgentHubCollabManager
             $actor,
             $refId,
             substr($summary, 0, 380),
+            $metaJson,
             $createdAt,
         ]);
     }

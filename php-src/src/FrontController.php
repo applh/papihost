@@ -101,6 +101,10 @@ final class FrontController
             (new McpServer())->handleHttpRequest();
         }
 
+        if ($isManagement && $route['type'] === 'ci_ingest') {
+            $this->handleCiIngest($srv);
+        }
+
         if ($isManagement && $route['type'] === 'api') {
             $action = $route['action'] ?? null;
             if (is_string($action) && $action !== '') {
@@ -257,6 +261,10 @@ final class FrontController
             return ['type' => 'mcp'];
         }
 
+        if ($explicitRoute === 'ci-ingest' || $path === '/ci/ingest' || $path === '/api/ci/ingest') {
+            return ['type' => 'ci_ingest'];
+        }
+
         if ($explicitRoute === 'api' || $path === '/api') {
             return ['type' => 'api', 'action' => null];
         }
@@ -332,6 +340,137 @@ final class FrontController
     public function resolveFrontSiteFile(array $domainConfig, string $rawUriPath): ?array
     {
         return StaticSiteHandler::resolveFile($domainConfig, $rawUriPath);
+    }
+
+    /**
+     * Evaluates a dedicated non-MCP POST /ci/ingest request without exiting (testable in CLI).
+     * Enforces fail-closed 503 auth, dual Content-Length + post-read 16 KB cap (413),
+     * and redacted CI status ingestion.
+     *
+     * @param array<string, mixed>|null $server
+     * @return array{status: int, headers: array<string, string>, payload: array<string, mixed>}
+     */
+    public function prepareCiIngestResponse(
+        ?array $server = null,
+        ?string $rawBodyOverride = null,
+        ?string $bearerOverride = null
+    ): array {
+        $srv = $server ?? $this->serverOverride ?? $_SERVER;
+        $method = strtoupper(trim((string) ($srv['REQUEST_METHOD'] ?? 'GET')));
+        $jsonHeaders = [
+            'Content-Type' => 'application/json; charset=utf-8',
+            'Cache-Control' => 'no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ];
+
+        if ($method !== 'POST') {
+            return [
+                'status' => 405,
+                'headers' => array_merge($jsonHeaders, ['Allow' => 'POST']),
+                'payload' => ['ok' => false, 'error' => 'Method Not Allowed. Use POST /ci/ingest.'],
+            ];
+        }
+
+        $config = $this->loadRuntimeConfig();
+        if ($config === null) {
+            return [
+                'status' => 503,
+                'headers' => $jsonHeaders,
+                'payload' => ['ok' => false, 'error' => 'PapiHost configuration is not initialized.'],
+            ];
+        }
+
+        // Pre-read Content-Length cap (413)
+        $rawContentLength = $srv['CONTENT_LENGTH'] ?? $srv['HTTP_CONTENT_LENGTH'] ?? null;
+        if ($rawContentLength !== null && is_numeric($rawContentLength)) {
+            $declaredBytes = (int) $rawContentLength;
+            if ($declaredBytes > CiStatusManager::MAX_INGEST_BODY_BYTES) {
+                return [
+                    'status' => 413,
+                    'headers' => $jsonHeaders,
+                    'payload' => [
+                        'ok' => false,
+                        'error' => sprintf('Payload Too Large: max body size is %d bytes.', CiStatusManager::MAX_INGEST_BODY_BYTES),
+                    ],
+                ];
+            }
+        }
+
+        $security = new Security($config);
+        $auth = $security->authenticateCiIngestRequest($bearerOverride);
+        if (!$auth['ok']) {
+            return [
+                'status' => (int) ($auth['status'] ?? 401),
+                'headers' => $jsonHeaders,
+                'payload' => ['ok' => false, 'error' => (string) ($auth['error'] ?? 'Unauthorized.')],
+            ];
+        }
+
+        $maxCap = CiStatusManager::MAX_INGEST_BODY_BYTES;
+        if ($rawBodyOverride !== null) {
+            $rawBody = $rawBodyOverride;
+        } else {
+            $stream = file_get_contents('php://input', false, null, 0, $maxCap + 1);
+            $rawBody = is_string($stream) ? $stream : '';
+        }
+
+        // Post-read byte cap (defends against chunked/omitted Content-Length)
+        if (strlen($rawBody) > $maxCap) {
+            return [
+                'status' => 413,
+                'headers' => $jsonHeaders,
+                'payload' => [
+                    'ok' => false,
+                    'error' => sprintf('Payload Too Large: max body size is %d bytes.', $maxCap),
+                ],
+            ];
+        }
+
+        $decoded = json_decode($rawBody, true);
+        if (!is_array($decoded)) {
+            return [
+                'status' => 400,
+                'headers' => $jsonHeaders,
+                'payload' => ['ok' => false, 'error' => 'Invalid JSON request body.'],
+            ];
+        }
+
+        try {
+            $hub = new AgentHubManager($security, $config, new MariaDbManager($security, $config));
+            $ci = new CiStatusManager($hub, $config);
+            $result = $ci->ingest($decoded, $auth);
+            return [
+                'status' => 201,
+                'headers' => $jsonHeaders,
+                'payload' => $result,
+            ];
+        } catch (\InvalidArgumentException $e) {
+            return [
+                'status' => 400,
+                'headers' => $jsonHeaders,
+                'payload' => ['ok' => false, 'error' => $e->getMessage()],
+            ];
+        } catch (\Throwable $e) {
+            return [
+                'status' => 500,
+                'headers' => $jsonHeaders,
+                'payload' => ['ok' => false, 'error' => 'Failed to ingest CI status: ' . $e->getMessage()],
+            ];
+        }
+    }
+
+    /**
+     * @param array<string, mixed>|null $server
+     */
+    private function handleCiIngest(?array $server = null): never
+    {
+        $res = $this->prepareCiIngestResponse($server);
+        http_response_code($res['status']);
+        foreach ($res['headers'] as $name => $value) {
+            header($name . ': ' . $value);
+        }
+        echo json_encode($res['payload'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        exit;
     }
 
     /**

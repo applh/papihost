@@ -520,7 +520,7 @@ test('validateToolArguments enforces strict argument checking while preserving d
 });
 
 test('v1.7.0 MCP protocol enforces read_only, allowed_vfs_prefixes, vfs capability, aliases, and annotations for sync/batch/copy/share tools', () => {
-  assert.equal(MCP_SERVER_VERSION, '1.8.0');
+  assert.equal(MCP_SERVER_VERSION, '1.8.1');
   assert.equal(MCP_LATEST_BREAKING_CHANGE_VERSION, '1.6.1');
 
   const roPolicy = { read_only: true };
@@ -722,33 +722,120 @@ test('v1.8.0 MCP protocol enforces hub capability, read_only guards, aliases, an
   assert.equal(digestArgs.for_project, 'MOBANT');
 
   const fakeHash = 'b'.repeat(64);
-  const all = getMcpSchemaChangelog({}, 164, fakeHash) as {
+  const all = getMcpSchemaChangelog({}, 173, fakeHash) as {
     server_version: string;
     latest_breaking_change_version: string;
     up_to_date: boolean;
     count: number;
     entries: Array<{ version: string; added_tools: string[] }>;
   };
-  assert.equal(all.server_version, '1.8.0');
+  assert.equal(all.server_version, '1.8.1');
   assert.equal(all.latest_breaking_change_version, '1.6.1');
   assert.equal(all.up_to_date, false);
-  assert.equal(all.count, 3);
-  assert.equal(all.entries[0].version, '1.8.0');
-  assert.equal(all.entries[0].added_tools.length, 11);
+  assert.equal(all.count, 4);
+  assert.equal(all.entries[0].version, '1.8.1');
+  assert.equal(all.entries[0].added_tools.length, 9);
+  assert.equal(all.entries[1].version, '1.8.0');
+  assert.equal(all.entries[1].added_tools.length, 11);
 
-  const upToDate = getMcpSchemaChangelog({ since_hash: fakeHash }, 164, fakeHash) as {
+  const upToDate = getMcpSchemaChangelog({ since_hash: fakeHash }, 173, fakeHash) as {
     up_to_date: boolean;
     count: number;
   };
   assert.equal(upToDate.up_to_date, true);
   assert.equal(upToDate.count, 0);
 
-  const since170 = getMcpSchemaChangelog({ since_version: '1.7.0' }, 164, fakeHash) as {
+  const since170 = getMcpSchemaChangelog({ since_version: '1.7.0' }, 173, fakeHash) as {
     count: number;
     entries: Array<{ version: string }>;
   };
-  assert.equal(since170.count, 1);
-  assert.equal(since170.entries[0].version, '1.8.0');
+  assert.equal(since170.count, 2);
+  assert.equal(since170.entries[0].version, '1.8.1');
+  assert.equal(since170.entries[1].version, '1.8.0');
+
+  const since180 = getMcpSchemaChangelog({ since_version: '1.8.0' }, 173, fakeHash) as {
+    count: number;
+    entries: Array<{ version: string; added_tools: string[] }>;
+  };
+  assert.equal(since180.count, 1);
+  assert.equal(since180.entries[0].version, '1.8.1');
+  assert.equal(since180.entries[0].added_tools.length, 9);
 });
+
+test('v1.8.1 MCP protocol enforces github_read capability gate, allowed_projects sanitization, read_only guards, annotations, and aliases', () => {
+  const sanitized = sanitizeMcpPolicy({
+    capabilities: ['github_read', 'HUB', 'unknown_cap'],
+    allowed_projects: [' MOBANT ', 'servant', 'mobant', 'bad project name!'],
+  });
+  assert.deepEqual(sanitized, {
+    capabilities: ['github_read', 'hub'],
+    allowed_projects: ['mobant', 'servant'],
+  });
+
+  // github_read tools must require github_read capability and NOT files or hub
+  const filesAndHubOnly = { capabilities: ['files', 'hub'] };
+  const githubOnly = { capabilities: ['github_read'] };
+  for (const ghTool of [
+    'papihost_github_manifest',
+    'papihost_github_repo_tree',
+    'papihost_github_read_file',
+    'papihost_github_readme',
+  ]) {
+    assert.equal(
+      enforceMcpTokenPolicy(filesAndHubOnly, ghTool, {}).ok,
+      false,
+      `${ghTool} must require explicit github_read capability`
+    );
+    assert.equal(
+      enforceMcpTokenPolicy(githubOnly, ghTool, {}).ok,
+      true,
+      `${ghTool} must be allowed when github_read capability is granted`
+    );
+    assert.equal(
+      enforceMcpTokenPolicy({ read_only: true }, ghTool, {}).ok,
+      true,
+      `${ghTool} must be allowed on read_only token`
+    );
+    const hints = inferToolAnnotations(ghTool);
+    assert.equal(hints.readOnlyHint, true, `${ghTool} must have readOnlyHint=true`);
+    assert.equal(hints.openWorldHint, true, `${ghTool} must have openWorldHint=true`);
+  }
+
+  // Project docs and CI tools require hub capability and enforce read_only correctly
+  const roPolicy = { read_only: true };
+  for (const roTool of [
+    'papihost_project_doc_list',
+    'papihost_project_doc_get',
+    'papihost_ci_status_list',
+    'papihost_ci_status_get',
+  ]) {
+    assert.equal(enforceMcpTokenPolicy(roPolicy, roTool, {}).ok, true);
+    assert.equal(enforceMcpTokenPolicy({ capabilities: ['hub'] }, roTool, {}).ok, true);
+    assert.equal(enforceMcpTokenPolicy({ capabilities: ['sqlite'] }, roTool, {}).ok, false);
+    assert.equal(inferToolAnnotations(roTool).readOnlyHint, true);
+  }
+
+  assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_project_doc_publish', {}).ok, false);
+  assert.equal(enforceMcpTokenPolicy(roPolicy, 'papihost_project_doc_publish', { dry_run: true }).ok, true);
+  assert.equal(inferToolAnnotations('papihost_project_doc_publish').readOnlyHint, false);
+
+  // Alias normalization for v1.8.1 tools
+  const ghFileArgs = normalizeMcpArgs(
+    { startLine: 10, maxLines: 50, verifyManifestSha256: true, projectName: 'papihost-core' },
+    'papihost_github_read_file'
+  );
+  assert.equal(ghFileArgs.start_line, 10);
+  assert.equal(ghFileArgs.max_lines, 50);
+  assert.equal(ghFileArgs.verify_manifest_sha256, true);
+  assert.equal(ghFileArgs.project_name, 'papihost-core');
+
+  const docGetArgs = normalizeMcpArgs({ id: 'pdoc_123', includeContent: true }, 'papihost_project_doc_get');
+  assert.equal(docGetArgs.doc_id, 'pdoc_123');
+  assert.equal(docGetArgs.include_content, true);
+
+  const ciGetArgs = normalizeMcpArgs({ id: 'ci_run_123' }, 'papihost_ci_status_get');
+  assert.equal(ciGetArgs.run_id, 'ci_run_123');
+});
+
 
 

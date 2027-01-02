@@ -425,6 +425,13 @@ return [
         'allow_collaborative_edits' => true,
         'max_standard_bytes' => 48 * 1024,
         'max_feature_bytes' => 16 * 1024,
+        'github_reader_enabled' => true,
+        'github_token' => getenv('GITHUB_TOKEN') ?: '',
+        'github_cache_ttl_sec' => 300,
+        'github_allowed_repos' => [],
+        'ci_ingest_token' => getenv('PAPIHOST_CI_INGEST_TOKEN') ?: '',
+        'ci_max_runs_per_project' => 50,
+        'ci_retention_days' => 30,
     ],
 ];
 `;

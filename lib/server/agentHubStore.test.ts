@@ -24,6 +24,18 @@ import {
   triageHubFeature,
   voteHubFeature,
 } from './agentHubStore';
+import {
+  emitHubShareInboxAlert,
+  getHubCiStatus,
+  getHubProjectDoc,
+  ingestHubCiStatus,
+  listHubAgentInbox,
+  listHubCiStatuses,
+  listHubProjectDocs,
+  publishHubProjectDoc,
+  registerHubProjectProfile,
+  sanitizeCiErrorTail,
+} from './agentHubCollabStore';
 
 function withTempDataDir(fn: () => void): void {
   const prev = process.env.PAPIHOST_DATA_DIR;
@@ -891,6 +903,302 @@ test('AgentHubStore reviewHubStandardsBatch validates, isolates per-item errors,
     );
   });
 });
+
+test('v1.8.1 per-project vote & endorsement attribution (project_key + allowed_projects policy) isolates peer projects on a shared actor', () => {
+  withTempDataDir(() => {
+    const pub = publishHubStandard(
+      {
+        title: 'Shared Token Per-Project Attribution Rule',
+        category: 'mcp',
+        severity: 'should',
+        trust_level: 'verified',
+        summary: 'Allows peer projects to endorse standards independently even on a shared token.',
+        content_markdown: 'Endorsements are uniquely keyed by (standard_id, member_id, project_key, kind).',
+      },
+      { tier: 'admin', actor: 'php-mcp-admin:shared' }
+    );
+    assert.ok('standard' in pub && pub.standard);
+    const slug = pub.standard.slug;
+
+    // Same shared admin actor endorses for MOBANT and SERVANT without overwriting each other
+    const sharedActor = { tier: 'admin' as const, actor: 'php-mcp-admin:shared' };
+    const e1 = endorseHubStandard(
+      { slug, kind: 'adopted', project_name: 'MOBANT', note: 'MOBANT adopted v1.8.1' },
+      sharedActor
+    );
+    assert.equal(e1.adopted_count, 1);
+
+    const e2 = endorseHubStandard(
+      { slug, kind: 'adopted', project_name: 'SERVANT', note: 'SERVANT adopted v1.8.1' },
+      sharedActor
+    );
+    assert.equal(e2.adopted_count, 2);
+
+    // Updating MOBANT note keeps count at 2 and preserves SERVANT
+    const e3 = endorseHubStandard(
+      { slug, kind: 'adopted', project_name: 'mobant', note: 'MOBANT updated note' },
+      sharedActor
+    );
+    assert.equal(e3.adopted_count, 2);
+
+    const fetched = getHubStandard(slug, false, sharedActor);
+    assert.equal(fetched.standard.adopted_count, 2);
+    assert.ok(Array.isArray(fetched.standard.projects_adopted));
+    assert.equal(fetched.standard.projects_adopted.length, 2);
+
+    // allowed_projects policy restricts which projects an actor may endorse or vote as
+    const restrictedActor = {
+      tier: 'member' as const,
+      actor: 'member:multi',
+      memberId: 'multi',
+      policy: { allowed_projects: ['mobant'] },
+    };
+    const okEndorse = endorseHubStandard(
+      { slug, kind: 'helpful', project_name: 'MOBANT', note: 'Helpful for MOBANT' },
+      restrictedActor
+    );
+    assert.equal(okEndorse.helpful_count, 1);
+
+    assert.throws(
+      () =>
+        endorseHubStandard(
+          { slug, kind: 'helpful', project_name: 'SERVANT', note: 'Not allowed for this token' },
+          restrictedActor
+        ),
+      /Forbidden|allowed_projects/i
+    );
+
+    // Feature votes: same shared actor votes for MOBANT and SERVANT independently
+    const feat = createHubFeature(
+      {
+        title: 'Per-project voting attribution verification feature',
+        problem_statement: 'Shared tokens previously overwrote peer project use_case_note values on feature votes.',
+        use_case_project: 'papihost-core',
+      },
+      sharedActor
+    );
+    assert.ok('feature_request' in feat);
+    const featId = feat.feature_request.id;
+    assert.equal(feat.feature_request.votes_count, 1);
+
+    const vMobant = voteHubFeature(
+      { id: featId, project_name: 'MOBANT', use_case_note: 'MOBANT needs this' },
+      sharedActor
+    );
+    assert.equal(vMobant.votes_count, 2);
+
+    const vServant = voteHubFeature(
+      { id: featId, project_name: 'SERVANT', use_case_note: 'SERVANT needs this' },
+      sharedActor
+    );
+    assert.equal(vServant.votes_count, 3);
+
+    assert.throws(
+      () =>
+        voteHubFeature(
+          { id: featId, project_name: 'SERVANT', use_case_note: 'Blocked by allowed_projects' },
+          restrictedActor
+        ),
+      /Forbidden|allowed_projects/i
+    );
+  });
+});
+
+test('v1.8.1 Project Doc Index, Redacted CI Status Ingest, and metadata-only share inbox alerts enforce security invariants', () => {
+  withTempDataDir(() => {
+    const alice = { tier: 'member' as const, actor: 'member:alice', memberId: 'alice' };
+    const bob = { tier: 'member' as const, actor: 'member:bob', memberId: 'bob' };
+
+    // 1. Project Doc Index: publish, secret-scan, disallowed extension, member_grant enforcement, SHA-256 drift detection
+    const contractBody = '# Sync Contract v1.8.1\nAll peers verify pinned SHA-256 digests.\n';
+    const pub = publishHubProjectDoc(
+      {
+        project_name: 'papihost-core',
+        doc_type: 'contract',
+        logical_path: 'contracts/sync-v181.md',
+        vfs_path: 'shared/contracts/sync-v181.md',
+        title: 'Sync Contract v1.8.1',
+        summary: 'Hash-pinned cross-project sync contract.',
+        content: contractBody,
+      },
+      alice
+    );
+    assert.equal(pub.published, true);
+    assert.equal(pub.doc.visibility, 'member_grant');
+    assert.match(String(pub.doc.sha256), /^[a-f0-9]{64}$/);
+    const docId = String(pub.doc.id);
+
+    // Reject disallowed executable/active extensions
+    assert.throws(
+      () =>
+        publishHubProjectDoc(
+          {
+            project_name: 'papihost-core',
+            logical_path: 'bad.php',
+            vfs_path: 'shared/bad.php',
+            title: 'Disallowed PHP file',
+            content: '<?php echo 1;',
+          },
+          alice
+        ),
+      /disallowed/i
+    );
+
+    // Reject secrets in doc content
+    assert.throws(
+      () =>
+        publishHubProjectDoc(
+          {
+            project_name: 'papihost-core',
+            logical_path: 'contracts/leaky.md',
+            vfs_path: 'shared/leaky.md',
+            title: 'Leaky Doc',
+            content: 'Token: ph_mcp_abcdef1234567890abcdef1234',
+          },
+          alice
+        ),
+      /secret|blocked/i
+    );
+
+    // Peer member without share grant is denied; with grant succeeds and verifies SHA-256
+    assert.throws(
+      () => getHubProjectDoc({ doc_id: docId, has_share_grant: false, live_content: contractBody }, bob),
+      /Forbidden|share grant/i
+    );
+    const peerDoc = getHubProjectDoc({ doc_id: docId, has_share_grant: true, live_content: contractBody }, bob);
+    assert.equal(peerDoc.sha256_verified, true);
+    assert.equal(peerDoc.content, contractBody);
+    assert.ok(peerDoc.doc.untrusted_notice);
+
+    // Tampered live content triggers SHA-256 drift conflict
+    assert.throws(
+      () => getHubProjectDoc({ doc_id: docId, has_share_grant: true, live_content: 'TAMPERED' }, bob),
+      /Conflict|digest/i
+    );
+
+    const listedDocs = listHubProjectDocs({ project_name: 'papihost-core', doc_type: 'contract' }, bob);
+    assert.equal(listedDocs.count, 1);
+
+    // 2. Redacted CI Status Ingest: reject Secret Scanning / raw logs, strip Post job cleanup, center on ##[error], redact secrets, enforce retention cap
+    assert.throws(
+      () =>
+        ingestHubCiStatus({
+          project: 'MOBANT',
+          status: 'failed',
+          secret_scanning_alerts: [{ rule: 'aws' }],
+        }),
+      /Forbidden CI payload field/i
+    );
+    assert.throws(
+      () =>
+        ingestHubCiStatus({
+          project: 'MOBANT',
+          status: 'failed',
+          raw_log: 'full dump',
+        }),
+      /Forbidden CI payload field/i
+    );
+    assert.throws(
+      () =>
+        ingestHubCiStatus({
+          project: 'MOBANT',
+          status: 'failed',
+          tests_failed: -1,
+        }),
+      /Invalid tests_failed/i
+    );
+
+    const dirtyTail =
+      'prefix '.repeat(200) +
+      '\n##[error]Test failed with Authorization: Bearer ph_mcp_0123456789abcdef0123456789abcdef and mysql://user:supersecret@db.internal/app\n' +
+      'Post job cleanup.\nCleaning up orphan processes...';
+    const sanitized = sanitizeCiErrorTail(dirtyTail);
+    assert.equal(sanitized.includes('Post job cleanup.'), false);
+    assert.ok(sanitized.includes('##[error]'));
+    assert.equal(sanitized.includes('ph_mcp_0123456789abcdef0123456789abcdef'), false);
+    assert.equal(sanitized.includes('supersecret'), false);
+    assert.ok(Buffer.byteLength(sanitized, 'utf8') <= 2048);
+
+    const ingested = ingestHubCiStatus({
+      project: 'MOBANT',
+      branch: 'main',
+      commit_sha: 'abcdef123456',
+      workflow: 'android-ci',
+      status: 'failed',
+      tests_total: 120,
+      tests_passed: 118,
+      tests_failed: 2,
+      duration_ms: 42100,
+      failing_tests: ['SyncTest#handlesDrift'],
+      short_redacted_error_tail: dirtyTail,
+    });
+    assert.equal(ingested.ingested, true);
+    assert.equal(ingested.run.short_redacted_error_tail.includes('supersecret'), false);
+
+    const ciList = listHubCiStatuses({ project: 'MOBANT', status: 'failed' });
+    assert.equal(ciList.count, 1);
+    const ciOne = getHubCiStatus(ingested.run.id);
+    assert.equal(ciOne.run.id, ingested.run.id);
+
+    // Bounded retention cap (e.g. maxRunsPerProject = 3)
+    for (let i = 0; i < 5; i++) {
+      ingestHubCiStatus(
+        { project: 'SERVANT', branch: 'main', workflow: 'ci', status: 'passed', tests_total: i + 1 },
+        'ci_ingest',
+        { maxRunsPerProject: 3 }
+      );
+    }
+    const servantRuns = listHubCiStatuses({ project: 'SERVANT', limit: 20 });
+    assert.equal(servantRuns.count, 3);
+
+    // 3. Metadata-only share_granted / share_revoked inbox alerts
+    registerHubProjectProfile(
+      { project_name: 'SERVANT', summary: 'Background worker project.' },
+      bob
+    );
+    const grantedCount = emitHubShareInboxAlert(
+      'share_granted',
+      {
+        share_id: 'shr_v181_demo',
+        owner_member_id: 'alice',
+        target_member_id: 'bob',
+        path_prefix: 'shared/contracts/',
+        expires_at: '2027-02-01T00:00:00Z',
+      },
+      alice
+    );
+    assert.equal(grantedCount, 1);
+
+    emitHubShareInboxAlert(
+      'share_revoked',
+      {
+        share_id: 'shr_v181_demo',
+        owner_member_id: 'alice',
+        target_member_id: 'bob',
+        path_prefix: 'shared/contracts/',
+        expires_at: null,
+      },
+      alice
+    );
+
+    const inbox = listHubAgentInbox({ project_name: 'SERVANT', unread_only: true }, bob);
+    const shareAlerts = inbox.alerts.filter(
+      (a) => a.alert_type === 'share_granted' || a.alert_type === 'share_revoked'
+    );
+    assert.equal(shareAlerts.length, 2);
+    for (const alert of shareAlerts) {
+      const meta = alert.metadata as Record<string, unknown> | undefined;
+      assert.ok(meta, 'share inbox alert must include metadata');
+      assert.deepEqual(Object.keys(meta).sort(), ['expires_at', 'owner_member_id', 'path_prefix', 'share_id']);
+      assert.equal(meta.share_id, 'shr_v181_demo');
+      assert.equal(meta.owner_member_id, 'alice');
+      assert.equal(meta.path_prefix, 'shared/contracts/');
+      assert.equal('url' in meta, false);
+      assert.equal('token' in meta, false);
+    }
+  });
+});
+
 
 
 

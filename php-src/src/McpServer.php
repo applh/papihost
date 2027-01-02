@@ -532,6 +532,11 @@ final class McpServer
                         'hub_handoffs' => true,
                         'hub_project_inbox' => true,
                         'tool_schema_changelog' => true,
+                        'github_public_reader' => (bool) ($config['hub']['github_reader_enabled'] ?? true),
+                        'project_doc_index' => true,
+                        'ci_status_ingest' => true,
+                        'per_project_attribution' => true,
+                        'sync_capabilities_quotas' => true,
                     ],
                     'action_groups' => $this->actionRegistry()->groupSummary(),
                 ]),
@@ -583,7 +588,7 @@ final class McpServer
                         'jsonrpc' => '2.0',
                         'id' => $id,
                         'result' => $this->toolResult(
-                            ['error' => 'Access denied: only root_admin may create admin-scoped or agent-upgrade MCP tokens.'],
+                            ['error' => 'Access denied: only root_admin may create admin-scoped, ci_ingest-scoped, or agent-upgrade MCP tokens.'],
                             true
                         ),
                     ];
@@ -595,10 +600,13 @@ final class McpServer
             }
         }
 
-        // Pin member_id strictly when using a member-scoped token
+        // Pin member_id strictly when using a member-scoped token.
+        // Only fall back to $args['id'] for papihost_get_member so entity IDs on
+        // other tools (e.g. papihost_features_get(id: "feat_...")) are never treated as member_id.
         if ($tier === 'member') {
             $scopedMember = strtolower(trim((string) ($scope['member_id'] ?? '')));
-            $requestedMember = strtolower(trim((string) ($args['member_id'] ?? $args['id'] ?? '')));
+            $rawRequestedMember = $args['member_id'] ?? ($toolName === 'papihost_get_member' ? ($args['id'] ?? '') : '');
+            $requestedMember = strtolower(trim((string) $rawRequestedMember));
             if ($requestedMember !== '' && $requestedMember !== $scopedMember) {
                 $security->writeAuditLog('mcp:' . $toolName, 'denied', ['actor' => $actor, 'requested_member' => $requestedMember]);
                 return [
@@ -695,6 +703,7 @@ final class McpServer
                         'tier' => $tier,
                         'actor' => $actor,
                         'member_id' => isset($scope['member_id']) && is_string($scope['member_id']) ? strtolower(trim($scope['member_id'])) : null,
+                        'policy' => $policy,
                     ];
                 }
                 if ($action === 'hub.schema.changelog') {
@@ -920,6 +929,17 @@ final class McpServer
                         'active_file_count' => $activeFileCount,
                         'disallowed_extensions' => $disallowedExtensions,
                     ],
+                    'sync_capabilities' => [
+                        'storage_engine' => 'zip_vfs',
+                        'delta_changes' => true,
+                        'batch_stat' => true,
+                        'batch_presign_upload' => true,
+                        'batch_presign_download' => true,
+                        'revocable_shares' => true,
+                        'range_206' => true,
+                        'expected_sha256_upload' => true,
+                        'content_addressed_dedup' => false,
+                    ],
                     'workspace' => $workspaceStatus,
                     'email_policy' => $mailPolicy,
                     'token_policy' => $policy,
@@ -958,6 +978,7 @@ final class McpServer
                 'tier' => $tier,
                 'actor' => (string) ($context['actor'] ?? $tier),
                 'member_id' => $memberId !== '' ? $memberId : null,
+                'policy' => $policy,
             ];
 
             if ($uri === 'papihost://standards/onboarding') {
@@ -1902,15 +1923,15 @@ final class McpServer
                 'member_id' => ['type' => 'string', 'description' => 'Optional member ID filter.'],
                 'include_revoked' => ['type' => 'boolean', 'description' => 'Include revoked tokens (default false).'],
             ]),
-            $this->toolDef('papihost_create_php_token', 'Mint a direct PHP /mcp Bearer token stored hashed in members.sqlite with an optional expiration date.', [
-                'member_id' => ['type' => 'string', 'description' => 'Member ID (required for member scope; optional for root_admin admin tokens).'],
-                'scope' => ['type' => 'string', 'enum' => ['member', 'admin'], 'description' => 'Token tier (admin requires root_admin).'],
+            $this->toolDef('papihost_create_php_token', 'Mint a direct PHP /mcp (or /ci/ingest) Bearer token stored hashed in members.sqlite with an optional expiration date.', [
+                'member_id' => ['type' => 'string', 'description' => 'Member ID (required for member scope; optional for root_admin admin/ci_ingest tokens).'],
+                'scope' => ['type' => 'string', 'enum' => ['member', 'admin', 'ci_ingest'], 'description' => 'Token tier (admin and ci_ingest require root_admin; ci_ingest is restricted to POST /ci/ingest and blocked from /mcp).'],
                 'label' => ['type' => 'string', 'description' => 'Friendly token label.'],
                 'allow_email' => ['type' => 'boolean', 'description' => 'Allow papihost_send_email for a member token.'],
                 'expires_at' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC expiration date.'],
                 'expires_in_hours' => ['type' => 'number', 'description' => 'Optional duration in hours.'],
                 'expires_in_days' => ['type' => 'number', 'description' => 'Optional duration in days.'],
-                'policy' => ['type' => 'object', 'description' => 'Optional scoped token policy (read_only, capabilities, allowed_dbs, allowed_vfs_prefixes, allowed_kv_prefixes, email_daily_cap, expires_at).'],
+                'policy' => ['type' => 'object', 'description' => 'Optional scoped token policy (read_only, capabilities including github_read, allowed_dbs, allowed_vfs_prefixes, allowed_kv_prefixes, allowed_projects, email_daily_cap, expires_at).'],
             ]),
             $this->toolDef('papihost_revoke_php_token', 'Revoke a direct PHP /mcp Bearer token immediately by token_id.', [
                 'token_id' => ['type' => 'string', 'description' => 'Token ID (ptok_...).'],

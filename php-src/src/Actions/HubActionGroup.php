@@ -33,6 +33,8 @@ final class HubActionGroup implements ActionGroupInterface
             'papihost_handoff_',
             'papihost_agent_inbox_',
             'papihost_schema_',
+            'papihost_github_',
+            'papihost_ci_',
         ];
     }
 
@@ -49,6 +51,7 @@ final class HubActionGroup implements ActionGroupInterface
             'hub.features.comment',
             'hub.features.triage',
             'hub.projects.register',
+            'hub.project_docs.publish',
             'hub.handoffs.create',
             'hub.handoffs.reply',
             'hub.handoffs.update_status',
@@ -93,6 +96,15 @@ final class HubActionGroup implements ActionGroupInterface
             'papihost_handoff_update_status',
             'papihost_agent_inbox_list',
             'papihost_agent_inbox_ack',
+            'papihost_github_manifest',
+            'papihost_github_repo_tree',
+            'papihost_github_read_file',
+            'papihost_github_readme',
+            'papihost_project_doc_publish',
+            'papihost_project_doc_list',
+            'papihost_project_doc_get',
+            'papihost_ci_status_list',
+            'papihost_ci_status_get',
         ];
     }
 
@@ -190,6 +202,36 @@ final class HubActionGroup implements ActionGroupInterface
 
             'hub.inbox.ack' => $services->hubCollab()->ackInbox($body, $actorCtx),
 
+            'hub.github.manifest' => $services->githubReader()->getManifest($body),
+
+            'hub.github.tree' => $services->githubReader()->listTree($body),
+
+            'hub.github.read_file' => $services->githubReader()->readFile($body),
+
+            'hub.github.readme' => $services->githubReader()->getReadme($body),
+
+            'hub.project_docs.publish' => $services->hubCollab()->publishProjectDoc(
+                $body,
+                $actorCtx,
+                $services->workspaces(),
+                $services->config()
+            ),
+
+            'hub.project_docs.list' => $services->hubCollab()->listProjectDocs($body, $actorCtx),
+
+            'hub.project_docs.get' => $services->hubCollab()->getProjectDoc(
+                $body,
+                $actorCtx,
+                $services->workspaces(),
+                $services->shares()
+            ),
+
+            'hub.ci.list' => $services->ciStatus()->listRuns($body),
+
+            'hub.ci.get' => $services->ciStatus()->getRun(
+                (string) ($body['run_id'] ?? $body['id'] ?? $_GET['run_id'] ?? '')
+            ),
+
             default => null,
         };
     }
@@ -254,6 +296,15 @@ final class HubActionGroup implements ActionGroupInterface
             'papihost_handoff_update_status' => ['action' => 'hub.handoffs.update_status', 'payload' => $args],
             'papihost_agent_inbox_list' => ['action' => 'hub.inbox.list', 'payload' => $args],
             'papihost_agent_inbox_ack' => ['action' => 'hub.inbox.ack', 'payload' => $args],
+            'papihost_github_manifest' => ['action' => 'hub.github.manifest', 'payload' => $args],
+            'papihost_github_repo_tree' => ['action' => 'hub.github.tree', 'payload' => $args],
+            'papihost_github_read_file' => ['action' => 'hub.github.read_file', 'payload' => $args],
+            'papihost_github_readme' => ['action' => 'hub.github.readme', 'payload' => $args],
+            'papihost_project_doc_publish' => ['action' => 'hub.project_docs.publish', 'payload' => $args],
+            'papihost_project_doc_list' => ['action' => 'hub.project_docs.list', 'payload' => $args],
+            'papihost_project_doc_get' => ['action' => 'hub.project_docs.get', 'payload' => $args],
+            'papihost_ci_status_list' => ['action' => 'hub.ci.list', 'payload' => $args],
+            'papihost_ci_status_get' => ['action' => 'hub.ci.get', 'payload' => $args],
             default => null,
         };
     }
@@ -492,6 +543,72 @@ final class HubActionGroup implements ActionGroupInterface
                 'up_to_cursor' => ['type' => 'string', 'description' => 'ISO-8601 UTC timestamp cursor (typically next_cursor from papihost_agent_inbox_list).'],
                 'dry_run' => ['type' => 'boolean'],
             ], ['project_name', 'up_to_cursor']),
+            // --- v1.8.1 Allowlisted GitHub Reader, Project Doc Index & Redacted CI Status Feed ---
+            ToolSpec::def('papihost_github_manifest', 'Read a public GitHub repository project-manifest.json (with ETag caching, optional docs_index SHA-256 catalog, secret redaction, and untrusted_notice). Requires github_read capability when token policies restrict capabilities.', [
+                'owner' => ['type' => 'string', 'description' => 'GitHub organization or username (1-39 chars).'],
+                'repo' => ['type' => 'string', 'description' => 'Public GitHub repository name (1-100 chars).'],
+                'ref' => ['type' => 'string', 'description' => 'Optional git branch, tag, or commit SHA (defaults to repository default branch).'],
+                'manifest_path' => ['type' => 'string', 'description' => 'Optional relative manifest path (default "project-manifest.json").'],
+            ], ['owner', 'repo']),
+            ToolSpec::def('papihost_github_repo_tree', 'List files and directories in a public GitHub repository at an optional ref and path_prefix with bounded results and ETag caching.', [
+                'owner' => ['type' => 'string', 'description' => 'GitHub organization or username.'],
+                'repo' => ['type' => 'string', 'description' => 'Public GitHub repository name.'],
+                'ref' => ['type' => 'string', 'description' => 'Optional git branch, tag, or commit SHA.'],
+                'path_prefix' => ['type' => 'string', 'description' => 'Optional directory prefix filter (e.g. "docs/").'],
+                'max_entries' => ['type' => 'integer', 'description' => 'Maximum tree entries to return (1-2000, default 250).'],
+            ], ['owner', 'repo']),
+            ToolSpec::def('papihost_github_read_file', 'Read a single file from a public GitHub repository with line slicing (start_line/max_lines), byte caps, optional SHA-256 pinning (expected_sha256 or verify_manifest_sha256), secret redaction, and untrusted_notice.', [
+                'owner' => ['type' => 'string', 'description' => 'GitHub organization or username.'],
+                'repo' => ['type' => 'string', 'description' => 'Public GitHub repository name.'],
+                'path' => ['type' => 'string', 'description' => 'Repository-relative file path (no traversal segments).'],
+                'ref' => ['type' => 'string', 'description' => 'Optional git branch, tag, or commit SHA.'],
+                'start_line' => ['type' => 'integer', 'description' => '1-based starting line number (default 1).'],
+                'max_lines' => ['type' => 'integer', 'description' => 'Maximum lines to return (1-1000, default 250).'],
+                'max_bytes' => ['type' => 'integer', 'description' => 'Maximum response bytes (1024-262144, default 131072).'],
+                'expected_sha256' => ['type' => 'string', 'description' => 'Optional expected 64-hex SHA-256 digest of the raw file bytes.'],
+                'verify_manifest_sha256' => ['type' => 'boolean', 'description' => 'When true, verify the file SHA-256 against project-manifest.json docs_index if present.'],
+            ], ['owner', 'repo', 'path']),
+            ToolSpec::def('papihost_github_readme', 'Fetch a public GitHub repository README (bounded, secret-redacted, ETag-cached, with untrusted_notice).', [
+                'owner' => ['type' => 'string', 'description' => 'GitHub organization or username.'],
+                'repo' => ['type' => 'string', 'description' => 'Public GitHub repository name.'],
+                'ref' => ['type' => 'string', 'description' => 'Optional git branch, tag, or commit SHA.'],
+                'max_bytes' => ['type' => 'integer', 'description' => 'Maximum response bytes (1024-262144, default 131072).'],
+            ], ['owner', 'repo']),
+            ToolSpec::def('papihost_project_doc_publish', 'Publish or update a hash-pinned project contract/architecture doc entry pointing to a live workspace VFS file (enforces secret scan, disallowed extensions, size cap, and SHA-256 pinning).', [
+                'project_name' => ['type' => 'string', 'description' => 'Project name owning this document (e.g. MOBANT, SERVANT, papihost-core).'],
+                'logical_path' => ['type' => 'string', 'description' => 'Canonical logical path within the project index (e.g. "contracts/v1.8.1.md").'],
+                'vfs_path' => ['type' => 'string', 'description' => 'Live path in the owner member workspace VFS containing the document content.'],
+                'title' => ['type' => 'string', 'description' => 'Document title (3-160 chars).'],
+                'doc_type' => ['type' => 'string', 'enum' => ['contract', 'architecture', 'runbook', 'adr', 'schema', 'spec', 'guide', 'other'], 'description' => 'Document category (default "contract").'],
+                'summary' => ['type' => 'string', 'description' => 'Optional concise summary (max 500 chars).'],
+                'visibility' => ['type' => 'string', 'enum' => ['member_grant', 'project_only', 'hub_members'], 'description' => 'Access model (default "member_grant", requiring a WorkspaceShareManager cross-member grant for peers).'],
+                'owner_member_id' => ['type' => 'string', 'description' => 'Owner workspace member ID (auto-bound for member tokens; required for admin callers).'],
+                'expected_sha256' => ['type' => 'string', 'description' => 'Optional expected 64-hex SHA-256 digest of the VFS file to prevent race conditions.'],
+                'dry_run' => ['type' => 'boolean', 'description' => 'Validate schema, VFS digest, and secret scan without persisting.'],
+            ], ['project_name', 'logical_path', 'vfs_path', 'title']),
+            ToolSpec::def('papihost_project_doc_list', 'List hash-pinned project documents filtered by project_name, doc_type, or updated_since.', [
+                'project_name' => ['type' => 'string', 'description' => 'Optional project name filter (case-insensitive).'],
+                'doc_type' => ['type' => 'string', 'enum' => ['all', 'contract', 'architecture', 'runbook', 'adr', 'schema', 'spec', 'guide', 'other']],
+                'updated_since' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC timestamp for incremental delta sync.'],
+                'limit' => ['type' => 'integer', 'description' => 'Max documents to return (1-100, default 30).'],
+            ]),
+            ToolSpec::def('papihost_project_doc_get', 'Retrieve a hash-pinned project document by doc_id or (project_name + logical_path), enforcing cross-member VFS share grants and verifying live SHA-256 integrity.', [
+                'doc_id' => ['type' => 'string', 'description' => 'Project document ID (pdoc_...).'],
+                'project_name' => ['type' => 'string', 'description' => 'Project name (used together with logical_path when doc_id is omitted).'],
+                'logical_path' => ['type' => 'string', 'description' => 'Logical document path (used together with project_name when doc_id is omitted).'],
+                'include_content' => ['type' => 'boolean', 'description' => 'Read and return the live VFS file content after verifying its SHA-256 matches the pinned digest (default true).'],
+            ]),
+            ToolSpec::def('papihost_ci_status_list', 'List recent redacted CI build & test status summaries filtered by project, branch, status, workflow, or since timestamp.', [
+                'project' => ['type' => 'string', 'description' => 'Optional project name filter (case-insensitive).'],
+                'branch' => ['type' => 'string', 'description' => 'Optional git branch filter.'],
+                'status' => ['type' => 'string', 'enum' => ['all', 'passed', 'failed', 'error', 'cancelled', 'running', 'skipped'], 'description' => 'Optional CI status filter (default all).'],
+                'workflow' => ['type' => 'string', 'description' => 'Optional workflow name filter.'],
+                'since' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC lower bound on received_at.'],
+                'limit' => ['type' => 'integer', 'description' => 'Max runs to return (1-100, default 25).'],
+            ]),
+            ToolSpec::def('papihost_ci_status_get', 'Fetch a single redacted CI status run by run_id including test counts, failing test names, and redacted error tail.', [
+                'run_id' => ['type' => 'string', 'description' => 'CI run ID (ci_...).'],
+            ], ['run_id']),
         ];
     }
 }

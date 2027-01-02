@@ -330,6 +330,15 @@ return [
         'allow_collaborative_edits' => true, // Allow other members to publish new revisions with full audit history
         'max_standard_bytes' => 48 * 1024,
         'max_feature_bytes' => 16 * 1024,
+        // v1.8.1 Allowlisted read-only GitHub public repo reader
+        'github_reader_enabled' => true,
+        'github_token' => getenv('GITHUB_TOKEN') ?: '', // Optional server-side token for higher GitHub API rate limits
+        'github_cache_ttl_sec' => 300,                  // SQLite ETag cache TTL in seconds (30..86400)
+        'github_allowed_repos' => [],                   // Optional 'owner/repo' allowlist (empty = any public repo)
+        // v1.8.1 Redacted CI status ingest (POST /ci/ingest — fail-closed 503 when unset and no ci_ingest token exists)
+        'ci_ingest_token' => getenv('PAPIHOST_CI_INGEST_TOKEN') ?: '',
+        'ci_max_runs_per_project' => 50,
+        'ci_retention_days' => 30,
     ],
 
     // Static multi-domain front-site registry (merged with dynamic domains.sqlite into config/domains.cache.php)

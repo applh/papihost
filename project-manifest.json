@@ -21,21 +21,23 @@
     "control_plane_framework": "next@16.5.3",
     "node_test_runner": "node:test via tsx",
     "php_agent_min_version": "8.1",
-    "mcp_server_version": "1.8.0",
+    "mcp_server_version": "1.8.1",
     "mcp_protocol_version": "2025-03-26",
-    "mcp_tools_count": 117,
+    "mcp_tools_count": 126,
     "plugin_manifest_schema_version": "1.2",
     "domain_forms_schema_version": "1.0"
   },
   "agent_hub": {
     "compatible": true,
     "role": "hub_server",
-    "min_hub_version": "1.8.0",
+    "min_hub_version": "1.8.1",
     "protocol_version": "2025-03-26",
     "embedded_mcp_server": true,
     "endpoints": {
       "control_plane_mcp": "/api/mcp",
-      "direct_php_mcp": "/mcp"
+      "direct_php_mcp": "/mcp",
+      "control_plane_ci_ingest": "/api/hub/ci-ingest",
+      "direct_php_ci_ingest": "/ci/ingest"
     },
     "adopted_features": [
       "papihost_hub_digest_and_activity",
@@ -50,7 +52,12 @@
       "machine_readable_tool_schema_changelog",
       "structured_cross_project_profiles",
       "typed_cross_agent_handoff_threads",
-      "project_scoped_agent_inbox_and_digest_filtering"
+      "project_scoped_agent_inbox_and_digest_filtering",
+      "allowlisted_readonly_github_repo_reader",
+      "project_doc_index_and_hash_pinned_contract_artifacts",
+      "redacted_ci_status_ingest_and_query_feed",
+      "per_project_vote_and_endorsement_attribution",
+      "quotas_sync_capabilities_and_share_inbox_alerts"
     ],
     "companion_standards": [
       "project-manifest-json-agent-hub-repo-convention",
@@ -81,13 +88,13 @@
       "path": "docs/AGENT_HUB_COMPATIBILITY.md",
       "doc_type": "compatibility",
       "title": "Agent Hub Compatibility & Manifest Maintenance Guide",
-      "sha256": "432dc4f29e68ef7648ed38a6bf13c91897f9871033d647b6d5cfacbc3748f801"
+      "sha256": "28aefd37ebe10de234f32736bdd53d0fca7a55a441f30c84a21b2e5727225fcd"
     },
     {
       "path": "docs/agent-hub/README.md",
       "doc_type": "architecture",
       "title": "PapiHost Shared Multi-Agent Hub Reference",
-      "sha256": "6167bb157796bae01bf56ce23c8a7000ff657a8d7b3fe58df83ba0ac1ba64dad"
+      "sha256": "40d53c670505aaf3caa3d460151a3006e5683acc2c48c0ec8ee19310ca0e44ac"
     },
     {
       "path": "docs/agent-hub/IMPLEMENTATION_PLAN.md",
@@ -154,17 +161,20 @@
     "Workspace inline previews allow only static PNG, JPEG, WEBP, and PDF with sandbox CSP and nosniff; SVG and HTML are forced attachment."
   ],
   "verification_commands": [
-    "npx --yes tsx --test lib/projectManifest.test.ts lib/agentHub.test.ts lib/server/agentHubStore.test.ts lib/server/mcpProtocol.test.ts lib/server/mcpServer.test.ts lib/server/phpSrc.test.ts",
+    "npx --yes tsx --test lib/projectManifest.test.ts lib/agentHub.test.ts lib/server/agentHubStore.test.ts lib/server/mcpProtocol.test.ts lib/server/mcpServer.test.ts lib/server/phpSrc.test.ts lib/server/phpTransport.test.ts",
     "npm run lint",
     "npm run build",
     "php php-src/tests/agent_hub_test.php",
     "php php-src/tests/v161_parity_test.php",
     "php php-src/tests/v170_vfs_sharing_test.php",
-    "php php-src/tests/v180_collab_test.php"
+    "php php-src/tests/v180_collab_test.php",
+    "php php-src/tests/v181_integration_test.php"
   ],
   "data_schemas": {
     "hub_sqlite": "php-src/src/AgentHubManager.php",
     "hub_collab_sqlite": "php-src/src/AgentHubCollabManager.php",
+    "hub_ci_status_sqlite": "php-src/src/CiStatusManager.php",
+    "github_repo_reader": "php-src/src/GitHubRepoReader.php",
     "workspace_shares_sqlite": "php-src/src/WorkspaceShareManager.php",
     "workspace_vfs_meta_sqlite": "php-src/src/WorkspaceManager.php",
     "plugin_manifest_v1": "docs/plugins/PLUGIN_MANIFEST_V1.json",
@@ -173,7 +183,7 @@
   "limitations": [
     "PHP native tests (php php-src/tests/*.php) require a PHP 8.1+ host with pdo_sqlite and zip extensions.",
     "Shared hosting targets run synchronous PHP-FPM workers without persistent WebSocket daemons; MCP uses stateless Streamable HTTP POST.",
-    "v1.8.1 pack (allowlisted GitHub read-only reader, Project Doc Index, CI status ingest, per-project vote/endorsement attribution, and mcp://quotas sync_capabilities + share inbox alerts) is planned/triaged for the next minor release."
+    "Signed hub event webhooks (feat_c6e72b904a8c5772) remain scheduled for v1.9.0."
   ],
-  "updated_at": "2027-01-02T09:46:00Z"
+  "updated_at": "2027-01-02T10:45:00Z"
 }

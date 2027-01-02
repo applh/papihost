@@ -26,16 +26,27 @@ import {
 import {
   ackHubAgentInbox,
   createHubHandoff,
+  getHubCiStatus,
   getHubDigestCollabSummary,
   getHubHandoff,
+  getHubProjectDoc,
   getHubProjectProfile,
   listHubAgentInbox,
+  listHubCiStatuses,
   listHubHandoffs,
+  listHubProjectDocs,
   listHubProjectProfiles,
+  publishHubProjectDoc,
   registerHubProjectProfile,
   replyHubHandoff,
   updateHubHandoffStatus,
 } from './agentHubCollabStore';
+import {
+  getGitHubManifest,
+  getGitHubReadme,
+  listGitHubTree,
+  readGitHubFile,
+} from './githubRepoReader';
 import { runAgentSelfUpgrade, type AgentUpgradeStep } from './agentUpgrade';
 import { listPublicHosts, recordActivity } from './hosts';
 import {
@@ -3435,6 +3446,184 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  // --- v1.8.1 Allowlisted GitHub Reader, Project Doc Index & Redacted CI Status Feed ---
+  {
+    name: 'papihost_github_manifest',
+    description:
+      'Read a public GitHub repository project-manifest.json (with ETag caching, optional docs_index SHA-256 catalog, secret redaction, and untrusted_notice). Requires github_read capability when token policies restrict capabilities.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to execute remotely.' },
+        owner: { type: 'string', description: 'GitHub organization or username (1-39 chars).' },
+        repo: { type: 'string', description: 'Public GitHub repository name (1-100 chars).' },
+        ref: { type: 'string', description: 'Optional git branch, tag, or commit SHA.' },
+        manifest_path: { type: 'string', description: 'Optional relative manifest path (default "project-manifest.json").' },
+      },
+      required: ['owner', 'repo'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_github_repo_tree',
+    description:
+      'List files and directories in a public GitHub repository at an optional ref and path_prefix with bounded results and ETag caching.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to execute remotely.' },
+        owner: { type: 'string', description: 'GitHub organization or username.' },
+        repo: { type: 'string', description: 'Public GitHub repository name.' },
+        ref: { type: 'string', description: 'Optional git branch, tag, or commit SHA.' },
+        path_prefix: { type: 'string', description: 'Optional directory prefix filter (e.g. "docs/").' },
+        max_entries: { type: 'integer', description: 'Maximum tree entries to return (1-2000, default 250).' },
+      },
+      required: ['owner', 'repo'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_github_read_file',
+    description:
+      'Read a single file from a public GitHub repository with line slicing (start_line/max_lines), byte caps, optional SHA-256 pinning (expected_sha256 or verify_manifest_sha256), secret redaction, and untrusted_notice.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to execute remotely.' },
+        owner: { type: 'string', description: 'GitHub organization or username.' },
+        repo: { type: 'string', description: 'Public GitHub repository name.' },
+        path: { type: 'string', description: 'Repository-relative file path (no traversal segments).' },
+        ref: { type: 'string', description: 'Optional git branch, tag, or commit SHA.' },
+        start_line: { type: 'integer', description: '1-based starting line number (default 1).' },
+        max_lines: { type: 'integer', description: 'Maximum lines to return (1-1000, default 250).' },
+        max_bytes: { type: 'integer', description: 'Maximum response bytes (1024-262144, default 131072).' },
+        expected_sha256: { type: 'string', description: 'Optional expected 64-hex SHA-256 digest of the raw file bytes.' },
+        verify_manifest_sha256: {
+          type: 'boolean',
+          description: 'When true, verify the file SHA-256 against project-manifest.json docs_index if present.',
+        },
+      },
+      required: ['owner', 'repo', 'path'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_github_readme',
+    description:
+      'Fetch a public GitHub repository README (bounded, secret-redacted, ETag-cached, with untrusted_notice).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to execute remotely.' },
+        owner: { type: 'string', description: 'GitHub organization or username.' },
+        repo: { type: 'string', description: 'Public GitHub repository name.' },
+        ref: { type: 'string', description: 'Optional git branch, tag, or commit SHA.' },
+        max_bytes: { type: 'integer', description: 'Maximum response bytes (1024-262144, default 131072).' },
+      },
+      required: ['owner', 'repo'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_project_doc_publish',
+    description:
+      'Publish or update a hash-pinned project contract/architecture doc entry pointing to a live workspace VFS file (enforces secret scan, disallowed extensions, size cap, and SHA-256 pinning).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to execute remotely.' },
+        project_name: { type: 'string', description: 'Project name owning this document.' },
+        logical_path: { type: 'string', description: 'Canonical logical path within the project index.' },
+        vfs_path: { type: 'string', description: 'Live path in the owner member workspace VFS.' },
+        title: { type: 'string', description: 'Document title (3-160 chars).' },
+        doc_type: {
+          type: 'string',
+          enum: ['contract', 'architecture', 'runbook', 'adr', 'schema', 'spec', 'guide', 'other'],
+          description: 'Document category (default "contract").',
+        },
+        summary: { type: 'string', description: 'Optional concise summary (max 500 chars).' },
+        visibility: {
+          type: 'string',
+          enum: ['member_grant', 'project_only', 'hub_members'],
+          description: 'Access model (default "member_grant").',
+        },
+        owner_member_id: { type: 'string', description: 'Owner workspace member ID.' },
+        expected_sha256: { type: 'string', description: 'Optional expected 64-hex SHA-256 digest.' },
+        dry_run: { type: 'boolean', description: 'Validate without persisting.' },
+      },
+      required: ['project_name', 'logical_path', 'vfs_path', 'title'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_project_doc_list',
+    description: 'List hash-pinned project documents filtered by project_name, doc_type, or updated_since.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to execute remotely.' },
+        project_name: { type: 'string', description: 'Optional project name filter (case-insensitive).' },
+        doc_type: {
+          type: 'string',
+          enum: ['all', 'contract', 'architecture', 'runbook', 'adr', 'schema', 'spec', 'guide', 'other'],
+        },
+        updated_since: { type: 'string', description: 'Optional ISO-8601 UTC timestamp for incremental delta sync.' },
+        limit: { type: 'integer', description: 'Max documents to return (1-100, default 30).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_project_doc_get',
+    description:
+      'Retrieve a hash-pinned project document by doc_id or (project_name + logical_path), enforcing cross-member VFS share grants and verifying live SHA-256 integrity.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to execute remotely.' },
+        doc_id: { type: 'string', description: 'Project document ID (pdoc_...).' },
+        project_name: { type: 'string', description: 'Project name (used together with logical_path).' },
+        logical_path: { type: 'string', description: 'Logical document path (used together with project_name).' },
+        include_content: { type: 'boolean', description: 'Include live VFS content after SHA-256 verification (default true).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_ci_status_list',
+    description:
+      'List recent redacted CI build & test status summaries filtered by project, branch, status, workflow, or since timestamp.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to execute remotely.' },
+        project: { type: 'string', description: 'Optional project name filter (case-insensitive).' },
+        branch: { type: 'string', description: 'Optional git branch filter.' },
+        status: {
+          type: 'string',
+          enum: ['all', 'passed', 'failed', 'error', 'cancelled', 'running', 'skipped'],
+        },
+        workflow: { type: 'string', description: 'Optional workflow name filter.' },
+        since: { type: 'string', description: 'Optional ISO-8601 UTC lower bound on received_at.' },
+        limit: { type: 'integer', description: 'Max runs to return (1-100, default 25).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_ci_status_get',
+    description:
+      'Fetch a single redacted CI status run by run_id including test counts, failing test names, and redacted error tail.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to execute remotely.' },
+        run_id: { type: 'string', description: 'CI run ID (ci_...).' },
+      },
+      required: ['run_id'],
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
@@ -3511,6 +3700,15 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_handoff_update_status',
   'papihost_agent_inbox_list',
   'papihost_agent_inbox_ack',
+  'papihost_github_manifest',
+  'papihost_github_repo_tree',
+  'papihost_github_read_file',
+  'papihost_github_readme',
+  'papihost_project_doc_publish',
+  'papihost_project_doc_list',
+  'papihost_project_doc_get',
+  'papihost_ci_status_list',
+  'papihost_ci_status_get',
 ]);
 
 export function getPermittedToolsForScope(scope: McpTokenScope, policy?: McpTokenPolicy) {
@@ -3933,6 +4131,11 @@ async function executeTool(
         hubHandoffs: true,
         hubProjectInbox: true,
         toolSchemaChangelog: true,
+        githubPublicReader: true,
+        projectDocIndex: true,
+        ciStatusIngest: true,
+        perProjectAttribution: true,
+        syncCapabilitiesQuotas: true,
       },
       ...(scope.kind === 'admin' ? { registeredHostsCount: hosts.length } : {}),
     };
@@ -3952,12 +4155,14 @@ async function executeTool(
     name.startsWith('papihost_project_') ||
     name.startsWith('papihost_handoff_') ||
     name.startsWith('papihost_agent_inbox_') ||
+    name.startsWith('papihost_github_') ||
+    name.startsWith('papihost_ci_') ||
     name === 'papihost_schema_changelog'
   ) {
     const hubActor: HubActorContext =
       scope.kind === 'member'
-        ? { tier: 'member', actor, memberId: scope.memberId }
-        : { tier: 'root_admin', actor, memberId: null };
+        ? { tier: 'member', actor, memberId: scope.memberId, policy: policy ?? null }
+        : { tier: 'root_admin', actor, memberId: null, policy: policy ?? null };
 
     const targetHostId =
       typeof args.host_id === 'string' && args.host_id.trim().length > 0
@@ -4003,6 +4208,15 @@ async function executeTool(
         papihost_handoff_update_status: 'hub.handoffs.update_status',
         papihost_agent_inbox_list: 'hub.inbox.list',
         papihost_agent_inbox_ack: 'hub.inbox.ack',
+        papihost_github_manifest: 'hub.github.manifest',
+        papihost_github_repo_tree: 'hub.github.tree',
+        papihost_github_read_file: 'hub.github.read_file',
+        papihost_github_readme: 'hub.github.readme',
+        papihost_project_doc_publish: 'hub.project_docs.publish',
+        papihost_project_doc_list: 'hub.project_docs.list',
+        papihost_project_doc_get: 'hub.project_docs.get',
+        papihost_ci_status_list: 'hub.ci.list',
+        papihost_ci_status_get: 'hub.ci.get',
       };
       const remoteAction = remoteActionMap[name];
       if (!remoteAction) {
@@ -4482,6 +4696,96 @@ async function executeTool(
             },
             hubActor
           );
+          break;
+        case 'papihost_github_manifest':
+          data = await getGitHubManifest({
+            owner: typeof args.owner === 'string' ? args.owner : '',
+            repo: typeof args.repo === 'string' ? args.repo : '',
+            ref: typeof args.ref === 'string' ? args.ref : undefined,
+            manifest_path: typeof args.manifest_path === 'string' ? args.manifest_path : undefined,
+          });
+          break;
+        case 'papihost_github_repo_tree':
+          data = await listGitHubTree({
+            owner: typeof args.owner === 'string' ? args.owner : '',
+            repo: typeof args.repo === 'string' ? args.repo : '',
+            ref: typeof args.ref === 'string' ? args.ref : undefined,
+            path_prefix: typeof args.path_prefix === 'string' ? args.path_prefix : undefined,
+            max_entries: typeof args.max_entries === 'number' ? args.max_entries : undefined,
+          });
+          break;
+        case 'papihost_github_read_file':
+          data = await readGitHubFile({
+            owner: typeof args.owner === 'string' ? args.owner : '',
+            repo: typeof args.repo === 'string' ? args.repo : '',
+            path: typeof args.path === 'string' ? args.path : '',
+            ref: typeof args.ref === 'string' ? args.ref : undefined,
+            start_line: typeof args.start_line === 'number' ? args.start_line : undefined,
+            max_lines: typeof args.max_lines === 'number' ? args.max_lines : undefined,
+            max_bytes: typeof args.max_bytes === 'number' ? args.max_bytes : undefined,
+            expected_sha256: typeof args.expected_sha256 === 'string' ? args.expected_sha256 : undefined,
+            verify_manifest_sha256: Boolean(args.verify_manifest_sha256),
+          });
+          break;
+        case 'papihost_github_readme':
+          data = await getGitHubReadme({
+            owner: typeof args.owner === 'string' ? args.owner : '',
+            repo: typeof args.repo === 'string' ? args.repo : '',
+            ref: typeof args.ref === 'string' ? args.ref : undefined,
+            max_bytes: typeof args.max_bytes === 'number' ? args.max_bytes : undefined,
+          });
+          break;
+        case 'papihost_project_doc_publish':
+          data = publishHubProjectDoc(
+            {
+              project_name: typeof args.project_name === 'string' ? args.project_name : '',
+              logical_path: typeof args.logical_path === 'string' ? args.logical_path : '',
+              vfs_path: typeof args.vfs_path === 'string' ? args.vfs_path : '',
+              title: typeof args.title === 'string' ? args.title : '',
+              doc_type: typeof args.doc_type === 'string' ? args.doc_type : undefined,
+              summary: typeof args.summary === 'string' ? args.summary : undefined,
+              visibility: typeof args.visibility === 'string' ? args.visibility : undefined,
+              owner_member_id: typeof args.owner_member_id === 'string' ? args.owner_member_id : undefined,
+              expected_sha256: typeof args.expected_sha256 === 'string' ? args.expected_sha256 : undefined,
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_project_doc_list':
+          data = listHubProjectDocs(
+            {
+              project_name: typeof args.project_name === 'string' ? args.project_name : undefined,
+              doc_type: typeof args.doc_type === 'string' ? args.doc_type : undefined,
+              updated_since: typeof args.updated_since === 'string' ? args.updated_since : undefined,
+              limit: typeof args.limit === 'number' ? args.limit : undefined,
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_project_doc_get':
+          data = getHubProjectDoc(
+            {
+              doc_id: typeof args.doc_id === 'string' ? args.doc_id : undefined,
+              project_name: typeof args.project_name === 'string' ? args.project_name : undefined,
+              logical_path: typeof args.logical_path === 'string' ? args.logical_path : undefined,
+              include_content: typeof args.include_content === 'boolean' ? args.include_content : undefined,
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_ci_status_list':
+          data = listHubCiStatuses({
+            project: typeof args.project === 'string' ? args.project : undefined,
+            branch: typeof args.branch === 'string' ? args.branch : undefined,
+            status: typeof args.status === 'string' ? args.status : undefined,
+            workflow: typeof args.workflow === 'string' ? args.workflow : undefined,
+            since: typeof args.since === 'string' ? args.since : undefined,
+            limit: typeof args.limit === 'number' ? args.limit : undefined,
+          });
+          break;
+        case 'papihost_ci_status_get':
+          data = getHubCiStatus(typeof args.run_id === 'string' ? args.run_id : '');
           break;
         default:
           return toolError('VALIDATION_ERROR', `Unknown hub tool: ${name}`);
@@ -6270,8 +6574,8 @@ export async function handleMcpJsonRpc(
       const invokeAgent = options?.invokeAgent ?? callPhpAgent;
       const hubActor: HubActorContext =
         scope.kind === 'member'
-          ? { tier: 'member', actor, memberId: scope.memberId }
-          : { tier: 'root_admin', actor, memberId: null };
+          ? { tier: 'member', actor, memberId: scope.memberId, policy: options?.policy ?? null }
+          : { tier: 'root_admin', actor, memberId: null, policy: options?.policy ?? null };
 
       if (uri === 'papihost://standards/onboarding') {
         return {
@@ -6395,6 +6699,17 @@ export async function handleMcpJsonRpc(
       }
 
       if (uri === 'mcp://quotas' || uri === 'papihost://quotas') {
+        const syncCapabilities = {
+          storage_engine: 'zip_vfs',
+          delta_changes: true,
+          batch_stat: true,
+          batch_presign_upload: true,
+          batch_presign_download: true,
+          revocable_shares: true,
+          range_206: true,
+          expected_sha256_upload: true,
+          content_addressed_dedup: false,
+        };
         if (scope.kind !== 'member') {
           const defaultPayload = {
             scope: 'admin',
@@ -6413,6 +6728,7 @@ export async function handleMcpJsonRpc(
               active_file_count: null,
               disallowed_extensions: [...WORKSPACE_DISALLOWED_UPLOAD_EXTENSIONS],
             },
+            sync_capabilities: syncCapabilities,
             workspace: null,
             token_policy: options?.policy ?? null,
           };
@@ -6440,6 +6756,7 @@ export async function handleMcpJsonRpc(
           free_bytes: quota.free_bytes,
           active_file_count: quota.active_file_count,
           disallowed_extensions: quota.disallowed_extensions,
+          sync_capabilities: syncCapabilities,
           workspace: enriched,
           token_policy: options?.policy ?? null,
         };

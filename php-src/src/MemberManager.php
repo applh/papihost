@@ -503,8 +503,8 @@ final class MemberManager
         $this->assertWritable();
 
         $scope = strtolower(trim((string) ($input['scope'] ?? 'member')));
-        if (!in_array($scope, ['member', 'admin'], true)) {
-            throw new \InvalidArgumentException('Token scope must be "member" or "admin".');
+        if (!in_array($scope, ['member', 'admin', 'ci_ingest'], true)) {
+            throw new \InvalidArgumentException('Token scope must be "member", "admin", or "ci_ingest".');
         }
 
         $rawMemberId = trim((string) ($input['member_id'] ?? ''));
@@ -514,22 +514,28 @@ final class MemberManager
                 throw new \InvalidArgumentException('member_id is required for member-scoped MCP tokens.');
             }
             $member = $this->assertActiveMember($rawMemberId);
-        } elseif ($rawMemberId !== '') {
+        } elseif ($scope === 'admin' && $rawMemberId !== '') {
             $member = $this->assertActiveMember($rawMemberId);
             if (($member['effective_role'] ?? 'member') !== 'admin') {
                 throw new \InvalidArgumentException(
                     'Member "' . $member['id'] . '" does not currently have an active admin role. Grant admin role first.'
                 );
             }
+        } elseif ($scope === 'ci_ingest' && $rawMemberId !== '') {
+            $member = $this->assertActiveMember($rawMemberId);
         }
 
         $label = $this->sanitizeName((string) ($input['label'] ?? ''));
         if ($label === '') {
-            $label = $member !== null ? ($scope === 'admin' ? $member['name'] . ' (Admin MCP)' : $member['name'] . ' MCP') : 'Host Admin MCP';
+            if ($scope === 'ci_ingest') {
+                $label = $member !== null ? ($member['name'] . ' CI Ingest') : 'CI Status Ingest';
+            } else {
+                $label = $member !== null ? ($scope === 'admin' ? $member['name'] . ' (Admin MCP)' : $member['name'] . ' MCP') : 'Host Admin MCP';
+            }
         }
         $label = mb_substr($label, 0, 80, 'UTF-8');
 
-        $allowEmail = $scope === 'admin' ? true : (bool) ($input['allow_email'] ?? false);
+        $allowEmail = $scope === 'admin' ? true : ($scope === 'ci_ingest' ? false : (bool) ($input['allow_email'] ?? false));
 
         $expiresAt = $this->parseOptionalExpiration(
             $input['expires_at'] ?? null,
@@ -657,11 +663,83 @@ final class MemberManager
         }
         try {
             $pdo = $this->connect();
-            $stmt = $pdo->query('SELECT 1 FROM mcp_tokens WHERE revoked_at IS NULL LIMIT 1');
+            $stmt = $pdo->query("SELECT 1 FROM mcp_tokens WHERE revoked_at IS NULL AND scope != 'ci_ingest' LIMIT 1");
             return $stmt !== false && $stmt->fetchColumn() !== false;
         } catch (\Throwable) {
             return false;
         }
+    }
+
+    /**
+     * Checks whether any non-revoked SQLite CI ingest tokens exist on this host.
+     */
+    public function hasActiveCiIngestTokens(): bool
+    {
+        $dbPath = AgentConfig::dataDir($this->config) . DIRECTORY_SEPARATOR . 'members.sqlite';
+        if (!file_exists($dbPath) || !extension_loaded('pdo_sqlite')) {
+            return false;
+        }
+        try {
+            $pdo = $this->connect();
+            $stmt = $pdo->query("SELECT 1 FROM mcp_tokens WHERE revoked_at IS NULL AND scope = 'ci_ingest' LIMIT 1");
+            return $stmt !== false && $stmt->fetchColumn() !== false;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Verifies a dedicated non-MCP ci_ingest Bearer token using SHA-256 hash + hash_equals.
+     *
+     * @return array{found: bool, ok: bool, status: int, error?: string, actor?: string, token_id?: string}
+     */
+    public function authenticateCiIngestToken(string $rawToken): array
+    {
+        $dbPath = AgentConfig::dataDir($this->config) . DIRECTORY_SEPARATOR . 'members.sqlite';
+        if (!file_exists($dbPath) || !extension_loaded('pdo_sqlite')) {
+            return ['found' => false, 'ok' => false, 'status' => 401];
+        }
+
+        $pdo = $this->connect();
+        $incomingHash = hash('sha256', $rawToken);
+        $stmt = $pdo->prepare(
+            "SELECT id, member_id, label, token_hash, scope, expires_at, revoked_at
+             FROM mcp_tokens WHERE token_hash = ? AND scope = 'ci_ingest' LIMIT 1"
+        );
+        $stmt->execute([$incomingHash]);
+        $row = $stmt->fetch();
+
+        if (!is_array($row) || !hash_equals((string) $row['token_hash'], $incomingHash)) {
+            return ['found' => false, 'ok' => false, 'status' => 401];
+        }
+
+        if (is_string($row['revoked_at'] ?? null) && $row['revoked_at'] !== '') {
+            return ['found' => true, 'ok' => false, 'status' => 401, 'error' => 'CI ingest token has been revoked.'];
+        }
+
+        $now = time();
+        $tokenExpiresAt = is_string($row['expires_at'] ?? null) && $row['expires_at'] !== '' ? $row['expires_at'] : null;
+        if ($tokenExpiresAt !== null) {
+            $expTs = strtotime($tokenExpiresAt);
+            if ($expTs !== false && $now >= $expTs) {
+                return ['found' => true, 'ok' => false, 'status' => 401, 'error' => 'CI ingest token has expired.'];
+            }
+        }
+
+        try {
+            $upd = $pdo->prepare('UPDATE mcp_tokens SET last_used_at = ? WHERE id = ?');
+            $upd->execute([gmdate('c', $now), (string) $row['id']]);
+        } catch (\Throwable) {
+            // Non-fatal
+        }
+
+        return [
+            'found' => true,
+            'ok' => true,
+            'status' => 200,
+            'token_id' => (string) $row['id'],
+            'actor' => 'ci_ingest:' . ((string) ($row['label'] ?? $row['id'])),
+        ];
     }
 
     /**
@@ -726,6 +804,14 @@ final class MemberManager
         }
 
         $scopeKind = (string) ($row['scope'] ?? 'member');
+        if ($scopeKind === 'ci_ingest') {
+            return [
+                'found' => true,
+                'ok' => false,
+                'status' => 403,
+                'error' => 'CI ingest tokens are restricted strictly to /ci/ingest and cannot access /mcp.',
+            ];
+        }
         $memberId = is_string($row['member_id'] ?? null) && $row['member_id'] !== '' ? (string) $row['member_id'] : null;
         $allowEmail = ((int) ($row['allow_email'] ?? 0)) === 1;
         $roleExpiresAt = null;

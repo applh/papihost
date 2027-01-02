@@ -31,6 +31,8 @@ import {
 import { readJsonFile, writeJsonFileAtomic } from './jsonFileStore';
 import { DATA_DIR } from './security';
 
+import type { McpTokenPolicy } from './mcpProtocol';
+
 const DATA_FILE = 'agent_hub.json';
 
 interface HubStandardEndorsement {
@@ -39,6 +41,7 @@ interface HubStandardEndorsement {
   member_id: string;
   actor: string;
   kind: 'helpful' | 'adopted';
+  project_key?: string;
   project_name: string;
   note: string;
   created_at: string;
@@ -51,7 +54,7 @@ interface AgentHubStoreState {
   revisions: HubStandardRevision[];
   endorsements: HubStandardEndorsement[];
   features: HubFeatureRequestRecord[];
-  featureVotes: HubFeatureVote[];
+  featureVotes: Array<HubFeatureVote & { project_key?: string }>;
   featureComments: HubFeatureComment[];
 }
 
@@ -59,6 +62,25 @@ export interface HubActorContext {
   tier: 'member' | 'admin' | 'root_admin';
   actor: string;
   memberId?: string | null;
+  policy?: McpTokenPolicy | null;
+}
+
+function normalizeAttributionProject(
+  rawProject: string | undefined,
+  actorCtx: HubActorContext
+): { projectName: string; projectKey: string } {
+  const projectName = (rawProject ?? '').trim().slice(0, 80);
+  const projectKey = projectName.toLowerCase();
+  const allowed = actorCtx.policy?.allowed_projects;
+  if (Array.isArray(allowed) && allowed.length > 0) {
+    const allowedSet = new Set(allowed.map((p) => p.trim().toLowerCase()).filter(Boolean));
+    if (!projectKey || !allowedSet.has(projectKey)) {
+      throw new Error(
+        `Access denied by token policy: project "${projectName || '(empty)'}" is not in allowed_projects.`
+      );
+    }
+  }
+  return { projectName, projectKey };
 }
 
 function getDataDir(): string {
@@ -1106,9 +1128,31 @@ export function getHubStandard(
         .slice(0, 25)
     : undefined;
 
+  const stdEndorsements = state.endorsements.filter((e) => e.standard_id === found.id);
+  const projectsAdopted = stdEndorsements
+    .filter((e) => e.kind === 'adopted')
+    .map((e) => ({
+      project_name: e.project_name || '(unspecified)',
+      project_key: (e.project_key ?? e.project_name.trim().toLowerCase()) || '',
+      actor: e.actor,
+      note: e.note,
+      created_at: e.created_at,
+    }));
+  const projectsHelpful = stdEndorsements
+    .filter((e) => e.kind === 'helpful')
+    .map((e) => ({
+      project_name: e.project_name || '(unspecified)',
+      project_key: (e.project_key ?? e.project_name.trim().toLowerCase()) || '',
+      actor: e.actor,
+      note: e.note,
+      created_at: e.created_at,
+    }));
+
   return {
     standard: {
       ...found,
+      projects_adopted: projectsAdopted,
+      projects_helpful: projectsHelpful,
       untrusted_notice: buildUntrustedNotice(found.trust_level),
     },
     ...(revisions ? { revisions } : {}),
@@ -1834,7 +1878,7 @@ export function endorseHubStandard(
   if (kind !== 'adopted' && kind !== 'helpful') {
     throw new Error('kind must be "adopted" or "helpful".');
   }
-  const projectName = (input.project_name ?? '').trim().slice(0, 80);
+  const { projectName, projectKey } = normalizeAttributionProject(input.project_name, actorCtx);
   const note = (input.note ?? '').trim().slice(0, 400);
   assertNoSecrets({ project_name: projectName, note });
 
@@ -1845,15 +1889,20 @@ export function endorseHubStandard(
 
   const memberKey = actorCtx.memberId || `actor:${actorCtx.actor}`;
   if (input.dry_run) {
-    return { dry_run: true, slug: std.slug, kind, member_key: memberKey };
+    return { dry_run: true, slug: std.slug, kind, member_key: memberKey, project_key: projectKey };
   }
 
   const now = new Date().toISOString();
   const existing = state.endorsements.find(
-    (e) => e.standard_id === std.id && e.member_id === memberKey && e.kind === kind
+    (e) =>
+      e.standard_id === std.id &&
+      e.member_id === memberKey &&
+      e.kind === kind &&
+      (e.project_key ?? e.project_name.trim().toLowerCase()) === projectKey
   );
   let recorded: 'created' | 'updated' = 'created';
   if (existing) {
+    existing.project_key = projectKey;
     existing.project_name = projectName;
     existing.note = note;
     existing.created_at = now;
@@ -1865,6 +1914,7 @@ export function endorseHubStandard(
       member_id: memberKey,
       actor: actorCtx.actor,
       kind,
+      project_key: projectKey,
       project_name: projectName,
       note,
       created_at: now,
@@ -1878,6 +1928,8 @@ export function endorseHubStandard(
   return {
     slug: std.slug,
     kind,
+    project_name: projectName,
+    project_key: projectKey,
     recorded,
     helpful_count: std.helpful_count,
     adopted_count: std.adopted_count,
@@ -2588,10 +2640,18 @@ export function getHubFeature(idOrSlug: string) {
   if (!found) throw new Error(`Feature request "${idOrSlug}" not found.`);
   const votes = state.featureVotes.filter((v) => v.feature_id === found.id);
   const comments = state.featureComments.filter((c) => c.feature_id === found.id);
+  const votingProjects = votes.map((v) => ({
+    project_name: v.project_name || '(unspecified)',
+    project_key: (v.project_key ?? v.project_name.trim().toLowerCase()) || '',
+    actor: v.actor,
+    use_case_note: v.use_case_note,
+    created_at: v.created_at,
+  }));
   return {
     feature_request: {
       ...found,
       comments_count: comments.length,
+      voting_projects: votingProjects,
     },
     votes,
     comments,
@@ -2632,7 +2692,10 @@ export function createHubFeature(
   if (!['low', 'medium', 'high', 'blocker'].includes(priority)) {
     throw new Error('priority must be low, medium, high, or blocker.');
   }
-  const useCaseProject = (input.use_case_project ?? '').trim().slice(0, 80);
+  const { projectName: useCaseProject, projectKey: useCaseProjectKey } = normalizeAttributionProject(
+    input.use_case_project,
+    actorCtx
+  );
   const workaroundSlug = input.workaround_standard_slug?.trim()
     ? input.workaround_standard_slug.trim().toLowerCase()
     : null;
@@ -2699,6 +2762,7 @@ export function createHubFeature(
     feature_id: id,
     member_id: voterKey,
     actor: actorCtx.actor,
+    project_key: useCaseProjectKey,
     project_name: useCaseProject,
     use_case_note: 'Original requester',
     created_at: now,
@@ -2717,7 +2781,7 @@ export function voteHubFeature(
   },
   actorCtx: HubActorContext = { tier: 'root_admin', actor: 'root_admin' }
 ) {
-  const projectName = (input.project_name ?? '').trim().slice(0, 80);
+  const { projectName, projectKey } = normalizeAttributionProject(input.project_name, actorCtx);
   const useCaseNote = (input.use_case_note ?? '').trim().slice(0, 600);
   assertNoSecrets({ project_name: projectName, use_case_note: useCaseNote });
 
@@ -2728,15 +2792,19 @@ export function voteHubFeature(
 
   const voterKey = actorCtx.memberId || `actor:${actorCtx.actor}`;
   if (input.dry_run) {
-    return { dry_run: true, feature_id: feat.id, slug: feat.slug, voter: voterKey };
+    return { dry_run: true, feature_id: feat.id, slug: feat.slug, voter: voterKey, project_key: projectKey };
   }
 
   const now = new Date().toISOString();
   const existing = state.featureVotes.find(
-    (v) => v.feature_id === feat.id && v.member_id === voterKey
+    (v) =>
+      v.feature_id === feat.id &&
+      v.member_id === voterKey &&
+      (v.project_key ?? v.project_name.trim().toLowerCase()) === projectKey
   );
   let action: 'created' | 'updated' = 'created';
   if (existing) {
+    existing.project_key = projectKey;
     existing.project_name = projectName || existing.project_name;
     existing.use_case_note = useCaseNote || existing.use_case_note;
     existing.created_at = now;
@@ -2747,6 +2815,7 @@ export function voteHubFeature(
       feature_id: feat.id,
       member_id: voterKey,
       actor: actorCtx.actor,
+      project_key: projectKey,
       project_name: projectName,
       use_case_note: useCaseNote,
       created_at: now,
@@ -2759,6 +2828,8 @@ export function voteHubFeature(
   return {
     feature_id: feat.id,
     slug: feat.slug,
+    project_name: projectName,
+    project_key: projectKey,
     vote_action: action,
     votes_count: feat.votes_count,
   };

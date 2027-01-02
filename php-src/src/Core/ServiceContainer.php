@@ -7,12 +7,14 @@ use PapiHost\AgentHubCollabManager;
 use PapiHost\AgentHubManager;
 use PapiHost\Cache\CacheConfig;
 use PapiHost\Cache\CacheStore;
+use PapiHost\CiStatusManager;
 use PapiHost\DatabaseManager;
 use PapiHost\Deployer;
 use PapiHost\Domains\DomainManager;
 use PapiHost\Domains\ReverseProxyHandler;
 use PapiHost\FileManager;
 use PapiHost\Forms\FormManager;
+use PapiHost\GitHubRepoReader;
 use PapiHost\HeartbeatManager;
 use PapiHost\KvStoreManager;
 use PapiHost\MailService;
@@ -60,6 +62,8 @@ final class ServiceContainer
     private ?ScheduleManager $schedules = null;
     private ?AgentHubManager $hub = null;
     private ?AgentHubCollabManager $hubCollab = null;
+    private ?GitHubRepoReader $githubReader = null;
+    private ?CiStatusManager $ciStatus = null;
     private ?HeartbeatManager $heartbeat = null;
     private ?NotFoundMonitor $notFound = null;
 
@@ -207,6 +211,16 @@ final class ServiceContainer
     public function hubCollab(): AgentHubCollabManager
     {
         return $this->hubCollab ??= new AgentHubCollabManager($this->hub());
+    }
+
+    public function githubReader(): GitHubRepoReader
+    {
+        return $this->githubReader ??= new GitHubRepoReader($this->config);
+    }
+
+    public function ciStatus(): CiStatusManager
+    {
+        return $this->ciStatus ??= new CiStatusManager($this->hub(), $this->config);
     }
 
     public function heartbeat(): HeartbeatManager

@@ -422,7 +422,7 @@ test('generateConfigPhpContent and buildPhpSrcZip emit custom forms.email_aliase
   assert.ok(cfg.includes("'url' => 'https://hooks.slack.example/services/a/b/c',"));
 });
 
-test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 172-tool parity with php-src/src/McpServer.php', () => {
+test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 181-tool parity with php-src/src/McpServer.php', () => {
   const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
   assert.ok(mcpServerPhp);
   const validatorPhp = readPhpSrcFile('src/Core/BinaryUploadValidator.php');
@@ -458,9 +458,9 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 172-tool parity with php-sr
   const phpToolNames = [...corePhpTools, ...groupPhpTools];
   const docToolNames = PHP_MCP_TOOLS.map((t) => t.name);
 
-  assert.equal(phpToolNames.length, 172, `Expected 172 tools across McpServer.php + src/Actions/*ActionGroup.php, found ${phpToolNames.length}`);
-  assert.equal(new Set(phpToolNames).size, 172, 'Duplicate MCP tool definitions detected across McpServer.php and ActionGroups');
-  assert.equal(docToolNames.length, 172, `Expected 172 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
+  assert.equal(phpToolNames.length, 181, `Expected 181 tools across McpServer.php + src/Actions/*ActionGroup.php, found ${phpToolNames.length}`);
+  assert.equal(new Set(phpToolNames).size, 181, 'Duplicate MCP tool definitions detected across McpServer.php and ActionGroups');
+  assert.equal(docToolNames.length, 181, `Expected 181 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
 
   const docSet = new Set(docToolNames);
   const phpSet = new Set(phpToolNames);
@@ -495,8 +495,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 172-tool parity with php-sr
   );
   assert.equal(
     PHP_MCP_TOOLS.filter((t) => t.category === 'hub').length,
-    31,
-    'Expected 31 documented Shared Agent Hub tools'
+    40,
+    'Expected 40 documented Shared Agent Hub tools'
   );
 
   const wsPhp = readPhpSrcFile('src/WorkspaceManager.php');
@@ -952,13 +952,13 @@ test('PHP modular Actions\\ActionRegistry and domain ActionGroupInterface module
   );
   assert.ok(allRestActions.length >= 150, `Expected >= 150 total REST actions, found ${allRestActions.length}`);
 
-  // Exact RBAC and write-action parity with v1.8.0 ActionGroups
-  assert.equal(allWriteActions.length, 82, `Expected 82 total write actions, found ${allWriteActions.length}`);
-  assert.equal(new Set(allWriteActions).size, 82, 'Duplicate write actions detected');
+  // Exact RBAC and write-action parity with v1.8.1 ActionGroups
+  assert.equal(allWriteActions.length, 83, `Expected 83 total write actions, found ${allWriteActions.length}`);
+  assert.equal(new Set(allWriteActions).size, 83, 'Duplicate write actions detected');
   assert.equal(allRootAdmin.length, 55, `Expected 55 total root_admin-only tools, found ${allRootAdmin.length}`);
   assert.equal(new Set(allRootAdmin).size, 55, 'Duplicate root_admin-only tools detected');
-  assert.equal(allMemberAllowed.length, 77, `Expected 77 total member-allowed tools, found ${allMemberAllowed.length}`);
-  assert.equal(new Set(allMemberAllowed).size, 77, 'Duplicate member-allowed tools detected');
+  assert.equal(allMemberAllowed.length, 86, `Expected 86 total member-allowed tools, found ${allMemberAllowed.length}`);
+  assert.equal(new Set(allMemberAllowed).size, 86, 'Duplicate member-allowed tools detected');
 
   // Strict security invariant: no tool can ever be both root_admin-only and member-allowed
   const rootSet = new Set(allRootAdmin);
@@ -1141,7 +1141,7 @@ test('PHP v1.7.0 implements incremental VFS sync, batch stat/presign, server-sid
   assert.ok(fc.content.includes('verifyAndConsumeLinkShare('));
   assert.ok(fc.content.includes("share_id"));
 
-  assert.ok(mcpProto && mcpProto.content.includes("SERVER_VERSION = '1.8.0'"));
+  assert.ok(mcpProto && mcpProto.content.includes("SERVER_VERSION = '1.8.1'"));
   assert.ok(mcpSrv);
   assert.ok(mcpSrv.content.includes("'vfs_incremental_sync' =>"));
   assert.ok(mcpSrv.content.includes("'vfs_batch_ops' =>"));
@@ -1205,7 +1205,7 @@ test('PHP v1.8.0 implements cross-project profiles, typed handoffs, project-scop
   assert.ok(hubGroup.content.includes("'for_project'"));
 
   assert.ok(mcpProto);
-  assert.ok(mcpProto.content.includes("SERVER_VERSION = '1.8.0'"));
+  assert.ok(mcpProto.content.includes("SERVER_VERSION = '1.8.1'"));
   assert.ok(mcpProto.content.includes("LATEST_BREAKING_CHANGE_VERSION = '1.6.1'"));
   assert.ok(mcpProto.content.includes('public static function getSchemaChangelog('));
 
@@ -1228,5 +1228,99 @@ test('PHP v1.8.0 implements cross-project profiles, typed handoffs, project-scop
   const zip = await JSZip.loadAsync(zipBuf);
   assert.ok('papihost-php/src/AgentHubCollabManager.php' in zip.files);
 });
+
+test('PHP v1.8.1 implements SafeHttpClient, GitHubRepoReader, Project Doc Index, CI ingest, project_key attribution, sync_capabilities, share alerts, and member_id scoping fix', async () => {
+  const safeHttp = readPhpSrcFile('src/Core/SafeHttpClient.php');
+  const ghReader = readPhpSrcFile('src/GitHubRepoReader.php');
+  const ciMgr = readPhpSrcFile('src/CiStatusManager.php');
+  const hubMgr = readPhpSrcFile('src/AgentHubManager.php');
+  const collabMgr = readPhpSrcFile('src/AgentHubCollabManager.php');
+  const wsGroup = readPhpSrcFile('src/Actions/WorkspaceActionGroup.php');
+  const hubGroup = readPhpSrcFile('src/Actions/HubActionGroup.php');
+  const memberMgr = readPhpSrcFile('src/MemberManager.php');
+  const security = readPhpSrcFile('src/Security.php');
+  const fc = readPhpSrcFile('src/FrontController.php');
+  const mcpProto = readPhpSrcFile('src/McpProtocol.php');
+  const mcpSrv = readPhpSrcFile('src/McpServer.php');
+  const v181Test = readPhpSrcFile('tests/v181_integration_test.php');
+
+  for (const [label, file] of [
+    ['SafeHttpClient', safeHttp],
+    ['GitHubRepoReader', ghReader],
+    ['CiStatusManager', ciMgr],
+  ] as const) {
+    assert.ok(file, `Expected ${label} PHP file to exist`);
+    assert.ok(file.content.includes('declare(strict_types=1);'), `${label} must declare strict_types=1`);
+    assert.equal(file.content.includes('readonly class'), false, `${label} must stay PHP 8.1 compatible`);
+  }
+
+  assert.ok(safeHttp!.content.includes('ProxySecurityGuard::resolveAndValidateTarget('));
+  assert.ok(safeHttp!.content.includes("$resolved['pinned_ip']"));
+  assert.ok(safeHttp!.content.includes('HardenedHttpClient::send(['));
+  assert.ok(ghReader!.content.includes('api.github.com'));
+  assert.ok(ghReader!.content.includes('raw.githubusercontent.com'));
+  assert.ok(ghReader!.content.includes('If-None-Match'));
+  assert.ok(ghReader!.content.includes('untrusted_notice'));
+  assert.ok(ghReader!.content.includes('verify_manifest_sha256'));
+
+  assert.ok(ciMgr!.content.includes("'ci_runs'"));
+  assert.ok(ciMgr!.content.includes('sanitizeErrorTail('));
+  assert.ok(ciMgr!.content.includes('Post job cleanup.'));
+  assert.ok(ciMgr!.content.includes('##[error]'));
+  assert.ok(ciMgr!.content.includes('secret_scanning'));
+
+  assert.ok(memberMgr!.content.includes("'ci_ingest'"));
+  assert.ok(memberMgr!.content.includes('function authenticateCiIngestToken('));
+  assert.ok(security!.content.includes('function authenticateCiIngestRequest('));
+  assert.ok(fc!.content.includes("'/ci/ingest'"));
+  assert.ok(fc!.content.includes('prepareCiIngestResponse('));
+  assert.ok(fc!.content.includes('CiStatusManager::MAX_INGEST_BODY_BYTES'));
+  assert.ok(fc!.content.includes('413'));
+
+  assert.ok(hubMgr!.content.includes('project_key'));
+  assert.ok(hubMgr!.content.includes('allowed_projects'));
+  assert.ok(hubMgr!.content.includes('projects_adopted'));
+  assert.ok(hubMgr!.content.includes('voting_projects'));
+
+  assert.ok(collabMgr!.content.includes("'project_docs'"));
+  assert.ok(collabMgr!.content.includes('function publishProjectDoc('));
+  assert.ok(collabMgr!.content.includes('function listProjectDocs('));
+  assert.ok(collabMgr!.content.includes('function getProjectDoc('));
+  assert.ok(collabMgr!.content.includes('function emitShareAlert('));
+  assert.ok(wsGroup!.content.includes('emitShareAlert('));
+  assert.ok(wsGroup!.content.includes("'share_granted'"));
+  assert.ok(wsGroup!.content.includes("'share_revoked'"));
+
+  assert.ok(hubGroup!.content.includes("'hub.github.manifest'"));
+  assert.ok(hubGroup!.content.includes("'hub.project_docs.publish'"));
+  assert.ok(hubGroup!.content.includes("'hub.ci.list'"));
+  const actionRegistry = readPhpSrcFile('src/Actions/ActionRegistry.php');
+  assert.ok(actionRegistry!.content.includes("'papihost_github_' => HubActionGroup::class"));
+  assert.ok(actionRegistry!.content.includes("'papihost_ci_' => HubActionGroup::class"));
+
+  assert.ok(mcpProto!.content.includes("'github_read'"));
+  assert.ok(mcpProto!.content.includes("'allowed_projects'"));
+
+  assert.ok(mcpSrv!.content.includes("'sync_capabilities'"));
+  assert.ok(mcpSrv!.content.includes("toolName === 'papihost_get_member'"));
+  assert.ok(mcpSrv!.content.includes("'ci_ingest'"));
+
+  assert.ok(v181Test, 'Expected php-src/tests/v181_integration_test.php to exist');
+  assert.ok(v181Test.content.includes('declare(strict_types=1);'));
+  assert.ok(v181Test.content.includes("PHP_SAPI !== 'cli'"));
+
+  const upgradePaths = new Set(buildAgentUpgradeFiles().map((f) => f.path));
+  assert.ok(upgradePaths.has('src/Core/SafeHttpClient.php'));
+  assert.ok(upgradePaths.has('src/GitHubRepoReader.php'));
+  assert.ok(upgradePaths.has('src/CiStatusManager.php'));
+  assert.equal(upgradePaths.has('tests/v181_integration_test.php'), false);
+
+  const zipBuf = await buildPhpSrcZip();
+  const zip = await JSZip.loadAsync(zipBuf);
+  assert.ok('papihost-php/src/Core/SafeHttpClient.php' in zip.files);
+  assert.ok('papihost-php/src/GitHubRepoReader.php' in zip.files);
+  assert.ok('papihost-php/src/CiStatusManager.php' in zip.files);
+});
+
 
 

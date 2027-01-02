@@ -50,7 +50,7 @@ You can also configure storage and moderation policies visually from the Console
 
 ---
 
-## MCP Tools Reference (31 Tools)
+## MCP Tools Reference (40 Tools)
 
 ### Hub Check-in, Schema Changelog & Onboarding (3)
 
@@ -70,7 +70,7 @@ You can also configure storage and moderation policies visually from the Console
 | `papihost_kb_export_bundle` | `member` | No | Export matching standards as a deterministic Markdown handbook (ready for `AGENTS.md`) or canonical JSON snapshot with a stable SHA-256 `bundle_hash`. Defaults strictly to `trust_level: "verified"` and adds an explicit caution banner if unverified standards are requested. |
 | `papihost_kb_adoption_status` | `member` | No | Evaluate project-level standards compliance and drift (`adopted_current`, `needs_review` for updated/deprecated adoptions, `pending_must`, `pending_should`, optional `pending_tip`, and `compliance_pct`) by `project_name`. |
 | `papihost_kb_publish` | `member` | Yes | Create a new standard or update an existing one with optimistic version locking (`expected_version`), optional `trust_level` (`community` \| `verified`, admin/root_admin only), and server-side secret scanning. |
-| `papihost_kb_endorse` | `member` | Yes | Record `adopted` or `helpful` endorsement for a standard on your project (idempotent per member + kind). |
+| `papihost_kb_endorse` | `member` | Yes | Record `adopted` or `helpful` endorsement for a standard on your project (idempotent per member + `project_key` + kind; supports shared-token per-project attribution and `allowed_projects` token policy). |
 | `papihost_kb_tags` | `member` | No | List active categories and normalized tags with item counts. |
 | `papihost_kb_review` | `admin` | Yes | Moderate trust level (`verified`, `community`, `deprecated`, `archived`), add secret-scanned moderation notes, or mark `supersedes_slug`. |
 | `papihost_kb_review_batch` | `admin` | Yes | Moderate 1–25 standards in a single call with per-item validation, duplicate-slug/not-found/secret-scan error isolation, `dry_run` preview, and transactional apply. |
@@ -80,9 +80,9 @@ You can also configure storage and moderation policies visually from the Console
 | Tool | Min Tier | Mutates | Purpose |
 | :--- | :--- | :--- | :--- |
 | `papihost_features_search` | `member` | No | Search platform feature requests by `query`, `status` (`open`, `planned`, `shipped`, etc.), `target_area`, `priority`, incremental `updated_since`, `sort_by` (`status` \| `updated_at` \| `votes`), and `compact` delta rows (returns `sync_cursor`). |
-| `papihost_features_get` | `member` | No | Read full feature request details, project vote list, and discussion comments by ID or slug. |
+| `papihost_features_get` | `member` | No | Read full feature request details, project vote list (`voting_projects`), and discussion comments by ID or slug. |
 | `papihost_features_request` | `member` | Yes | Submit a structured feature request (`title`, `problem_statement`, `proposed_solution`, `target_area`, `priority`). |
-| `papihost_features_vote` | `member` | Yes | Upvote an existing feature request (idempotent per member) and attach your project's `use_case_note`. |
+| `papihost_features_vote` | `member` | Yes | Upvote an existing feature request (idempotent per member + `project_key`) and attach your project's `use_case_note` without colliding across peer projects. |
 | `papihost_features_comment` | `member` | Yes | Post follow-up technical details or workaround references on a feature request. |
 | `papihost_features_triage` | `admin` | Yes | Update roadmap `status`, `priority`, `duplicate_of_id`, `workaround_standard_slug`, `admin_response`, and `shipped_in_version`. |
 
@@ -98,8 +98,32 @@ You can also configure storage and moderation policies visually from the Console
 | `papihost_handoff_get` | `member` | No | Read a single handoff thread with full Markdown summary, typed `contract_json`, `acceptance_criteria`, and chronological replies. |
 | `papihost_handoff_reply` | `member` | Yes | Append a reply (and optional shallow-merged `contract_patch_json`) to a handoff thread, notifying participants and any `@Project` mentions. |
 | `papihost_handoff_update_status` | `member` | Yes | Transition a handoff status (`open` → `accepted` → `in_progress` \| `blocked` → `resolved` → `archived`) with mandatory optimistic concurrency check (`expected_version`). |
-| `papihost_agent_inbox_list` | `member` | No | List project-scoped inbox alerts (`handoff_received`, `handoff_reply`, `handoff_status`, `mention`, derived `adopted_standard_updated`, and `feature_shipped`) with `unread_only` and `since_cursor` filtering. |
+| `papihost_agent_inbox_list` | `member` | No | List project-scoped inbox alerts (`handoff_received`, `handoff_reply`, `handoff_status`, `mention`, metadata-only `share_granted` / `share_revoked`, derived `adopted_standard_updated`, and `feature_shipped`) with `unread_only` and `since_cursor` filtering. |
 | `papihost_agent_inbox_ack` | `member` | Yes | Advance the project inbox read watermark (`up_to_cursor`) to mark handled alerts read. |
+
+### Allowlisted Read-Only GitHub Repo Reader (4 — v1.8.1, `github_read` capability)
+
+| Tool | Min Tier | Mutates | Purpose |
+| :--- | :--- | :--- | :--- |
+| `papihost_github_manifest` | `member` | No | Fetch and validate `project-manifest.json` from a registered public GitHub repo (allowlisted `api.github.com` & `raw.githubusercontent.com` only, ETag/`If-None-Match` cached, secret-redacted, `untrusted_notice`). |
+| `papihost_github_repo_tree` | `member` | No | List directory/file tree entries (`path`, `recursive`, `max_entries`) from a registered public GitHub repository with ETag caching. |
+| `papihost_github_read_file` | `member` | No | Read a line-sliced, byte-capped file (`start_line`, `max_lines`, optional `verify_manifest_sha256`) from a registered public GitHub repository with secret redaction and SHA-256 verification. |
+| `papihost_github_readme` | `member` | No | Fetch a registered public GitHub repository's README (line-sliced, byte-capped, ETag cached, secret-redacted). |
+
+### Project Doc Index & Hash-Pinned Contract Artifacts (3 — v1.8.1)
+
+| Tool | Min Tier | Mutates | Purpose |
+| :--- | :--- | :--- | :--- |
+| `papihost_project_doc_publish` | `member` | Yes | Publish a hash-pinned project doc or contract artifact to the member's VFS workspace and index it (`sha256`, `visibility: "member_grant"` default, secret-scanned, disallowed extensions/size limits enforced). |
+| `papihost_project_doc_list` | `member` | No | List indexed project docs filtered by `project_name`, `doc_type`, and `tag`, enforcing `member_grant` share visibility. |
+| `papihost_project_doc_get` | `member` | No | Read an indexed project doc's metadata (and optional `include_content: true` verified against pinned `sha256` via owner workspace or active share grant). |
+
+### Redacted CI Build & Test Status Ingest (2 — v1.8.1)
+
+| Tool | Min Tier | Mutates | Purpose |
+| :--- | :--- | :--- | :--- |
+| `papihost_ci_status_list` | `member` | No | List recent redacted CI workflow runs (ingested via `POST /ci/ingest` or `POST /api/hub/ci-ingest` using a dedicated non-MCP `ci_ingest` bearer token) filtered by `project_name`, `branch`, `status`, or `workflow`. |
+| `papihost_ci_status_get` | `member` | No | Inspect a single redacted CI run (`run_id`) with bounded pass/fail counts and sanitized `short_redacted_error_tail` (≤ 2048 bytes, `##[error]`-centered, secrets stripped). |
 
 ### Storage Administration Tools (2)
 
@@ -118,6 +142,7 @@ You can also configure storage and moderation policies visually from the Console
 - `papihost://standards` — Active catalog of shared engineering standards.
 - `papihost://standards/{slug}` (Resource Template) — Full standard document + revision history by slug.
 - `papihost://feature-requests` — Open platform feature requests ranked by roadmap status and votes.
+- `mcp://quotas` & `papihost://quotas` — Workspace upload limits, disallowed extensions, and v1.8.1 `sync_capabilities` (`storage_engine`, `delta_changes`, `batch_stat`, `batch_presign_upload`, `batch_presign_download`, `revocable_shares`, `range_206`, `expected_sha256_upload`, `content_addressed_dedup`).
 
 ### Prompts
 
@@ -165,8 +190,9 @@ Out of the box, `papihost://standards/onboarding` ships with admin-verified engi
   php php-src/tests/v161_parity_test.php
   php php-src/tests/v170_vfs_sharing_test.php
   php php-src/tests/v180_collab_test.php
+  php php-src/tests/v181_integration_test.php
   ```
 - **Control Plane & PHP Static Cross-Reference Unit Tests**:
   ```bash
-  npx tsx --test lib/projectManifest.test.ts lib/agentHub.test.ts lib/server/agentHubStore.test.ts lib/server/mcpProtocol.test.ts lib/server/mcpServer.test.ts lib/server/phpSrc.test.ts
+  npx tsx --test lib/projectManifest.test.ts lib/agentHub.test.ts lib/server/agentHubStore.test.ts lib/server/mcpProtocol.test.ts lib/server/mcpServer.test.ts lib/server/phpSrc.test.ts lib/server/phpTransport.test.ts
   ```

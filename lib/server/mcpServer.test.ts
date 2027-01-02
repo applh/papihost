@@ -101,8 +101,8 @@ const MARIADB_WORKSPACE_TOOLS = [
   'papihost_workspace_mariadb_batch',
 ] as const;
 
-test('admin scope lists all 164 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 20 Agent Hub, 8 v1.7 VFS sync/batch/copy/share, 11 v1.8 collab/changelog tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
-  assert.equal(MCP_TOOLS.length, 164);
+test('admin scope lists all 173 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 29 Agent Hub, 8 v1.7 VFS sync/batch/copy/share, 11 v1.8 collab/changelog, 9 v1.8.1 tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
+  assert.equal(MCP_TOOLS.length, 173);
   assert.equal(MCP_PROMPTS.length, 10);
 
   const toolsRes = await handleMcpJsonRpc(
@@ -118,7 +118,7 @@ test('admin scope lists all 164 MCP tools (including 25 domain/form, 21 plugin, 
       outputSchema?: { type: string };
     }>;
   }).tools;
-  assert.equal(tools.length, 164);
+  assert.equal(tools.length, 173);
   assert.ok(tools.every((t) => Boolean(t.annotations) && t.outputSchema?.type === 'object'));
 
   const toolNames = new Set(tools.map((t) => t.name));
@@ -280,7 +280,7 @@ test('admin scope lists all 164 MCP tools (including 25 domain/form, 21 plugin, 
 
 test('member scope restricts tools, resources, and prompts strictly to member workspace & shared Agent Hub (blocks admin domain/form/plugin/MariaDB/hub-admin tools)', async () => {
   const noEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_NO_EMAIL).map((t) => t.name);
-  assert.equal(noEmailTools.length, 73);
+  assert.equal(noEmailTools.length, 82);
   assert.ok(
     noEmailTools.every(
       (name) =>
@@ -295,7 +295,9 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
         name.startsWith('papihost_features_') ||
         name.startsWith('papihost_project_') ||
         name.startsWith('papihost_handoff_') ||
-        name.startsWith('papihost_agent_inbox_')
+        name.startsWith('papihost_agent_inbox_') ||
+        name.startsWith('papihost_github_') ||
+        name.startsWith('papihost_ci_')
     )
   );
   assert.ok(noEmailTools.includes('papihost_workspace_vfs_write_batch'));
@@ -320,6 +322,15 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.ok(noEmailTools.includes('papihost_project_register'));
   assert.ok(noEmailTools.includes('papihost_handoff_create'));
   assert.ok(noEmailTools.includes('papihost_agent_inbox_list'));
+  assert.ok(noEmailTools.includes('papihost_github_manifest'));
+  assert.ok(noEmailTools.includes('papihost_github_repo_tree'));
+  assert.ok(noEmailTools.includes('papihost_github_read_file'));
+  assert.ok(noEmailTools.includes('papihost_github_readme'));
+  assert.ok(noEmailTools.includes('papihost_project_doc_publish'));
+  assert.ok(noEmailTools.includes('papihost_project_doc_list'));
+  assert.ok(noEmailTools.includes('papihost_project_doc_get'));
+  assert.ok(noEmailTools.includes('papihost_ci_status_list'));
+  assert.ok(noEmailTools.includes('papihost_ci_status_get'));
   assert.equal(noEmailTools.includes('papihost_kb_review'), false);
   assert.equal(noEmailTools.includes('papihost_kb_review_batch'), false);
   assert.equal(noEmailTools.includes('papihost_features_triage'), false);
@@ -331,7 +342,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.equal(noEmailTools.includes('papihost_create_member'), false);
 
   const withEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_WITH_EMAIL).map((t) => t.name);
-  assert.equal(withEmailTools.length, 75);
+  assert.equal(withEmailTools.length, 84);
   assert.ok(withEmailTools.includes('papihost_send_email'));
   assert.ok(withEmailTools.includes('papihost_email_status'));
 
@@ -1299,7 +1310,7 @@ test('MariaDB MCP tools route admin and workspace actions accurately and enforce
   assert.match(deniedRes.content[0].text, /Access denied/i);
 });
 
-test('MCP v1.8.0 supports whoami, server_status, camelCase aliases, scoped policies, resource templates, and mcp://health', async () => {
+test('MCP v1.8.1 supports whoami, server_status, camelCase aliases, scoped policies, resource templates, and mcp://health', async () => {
   const initRes = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 'v15-init', method: 'initialize', params: {} },
     'test-admin',
@@ -1308,7 +1319,7 @@ test('MCP v1.8.0 supports whoami, server_status, camelCase aliases, scoped polic
   assert.ok(initRes && !initRes.error);
   assert.equal(
     (initRes.result as { serverInfo: { version: string } }).serverInfo.version,
-    '1.8.0'
+    '1.8.1'
   );
 
   const whoamiRes = await handleMcpJsonRpc(
@@ -1328,7 +1339,7 @@ test('MCP v1.8.0 supports whoami, server_status, camelCase aliases, scoped polic
     structuredContent: { serverVersion: string; tier: string; policy: { read_only?: boolean } };
   };
   assert.equal(whoamiResult.isError, false);
-  assert.equal(whoamiResult.structuredContent.serverVersion, '1.8.0');
+  assert.equal(whoamiResult.structuredContent.serverVersion, '1.8.1');
   assert.equal(whoamiResult.structuredContent.tier, 'member');
   assert.equal(whoamiResult.structuredContent.policy.read_only, true);
 
@@ -1359,11 +1370,16 @@ test('MCP v1.8.0 supports whoami, server_status, camelCase aliases, scoped polic
         hubHandoffs: boolean;
         hubProjectInbox: boolean;
         toolSchemaChangelog: boolean;
+        githubPublicReader: boolean;
+        projectDocIndex: boolean;
+        ciStatusIngest: boolean;
+        perProjectAttribution: boolean;
+        syncCapabilitiesQuotas: boolean;
       };
     };
   };
   assert.equal(statusResult.structuredContent.ok, true);
-  assert.equal(statusResult.structuredContent.version, '1.8.0');
+  assert.equal(statusResult.structuredContent.version, '1.8.1');
   assert.equal(statusResult.structuredContent.latest_breaking_change_version, '1.6.1');
   assert.equal(statusResult.structuredContent.capabilities.kvStore, true);
   assert.equal(statusResult.structuredContent.capabilities.vfsIncrementalSync, true);
@@ -1374,6 +1390,11 @@ test('MCP v1.8.0 supports whoami, server_status, camelCase aliases, scoped polic
   assert.equal(statusResult.structuredContent.capabilities.hubHandoffs, true);
   assert.equal(statusResult.structuredContent.capabilities.hubProjectInbox, true);
   assert.equal(statusResult.structuredContent.capabilities.toolSchemaChangelog, true);
+  assert.equal(statusResult.structuredContent.capabilities.githubPublicReader, true);
+  assert.equal(statusResult.structuredContent.capabilities.projectDocIndex, true);
+  assert.equal(statusResult.structuredContent.capabilities.ciStatusIngest, true);
+  assert.equal(statusResult.structuredContent.capabilities.perProjectAttribution, true);
+  assert.equal(statusResult.structuredContent.capabilities.syncCapabilitiesQuotas, true);
 
   // camelCase + shorthand alias normalization forwarded to PHP action
   const forwarded: Array<{ action: string; payload: Record<string, unknown> }> = [];
@@ -1462,7 +1483,7 @@ test('MCP v1.8.0 supports whoami, server_status, camelCase aliases, scoped polic
     version: string;
     latest_breaking_change_version: string;
   };
-  assert.equal(parsedHealth.version, '1.8.0');
+  assert.equal(parsedHealth.version, '1.8.1');
   assert.equal(parsedHealth.latest_breaking_change_version, '1.6.1');
 });
 
@@ -2660,6 +2681,309 @@ test('v1.8.0 end-to-end cross-project profiles, handoff threads, @mentions, proj
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('v1.8.1 end-to-end quotas sync_capabilities, allowlisted GitHubRepoReader, POST /api/hub/ci-ingest fail-closed/401/413/201, and MCP tools', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const crypto = await import('node:crypto');
+  const { NextRequest } = await import('next/server');
+  const { POST: ciIngestPost } = await import('../../app/api/hub/ci-ingest/route');
+  const {
+    clearGitHubReaderCache,
+    getGitHubManifest,
+    listGitHubTree,
+    readGitHubFile,
+    getGitHubReadme,
+  } = await import('./githubRepoReader');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papihost-v181-mcp-'));
+  const prevDir = process.env.PAPIHOST_DATA_DIR;
+  const prevCiToken = process.env.PAPIHOST_CI_INGEST_TOKEN;
+  process.env.PAPIHOST_DATA_DIR = tmpDir;
+  clearGitHubReaderCache();
+
+  try {
+    // 1. mcp://quotas & papihost://quotas include sync_capabilities
+    for (const uri of ['mcp://quotas', 'papihost://quotas']) {
+      const res = await handleMcpJsonRpc(
+        { jsonrpc: '2.0', id: `v181-q-${uri}`, method: 'resources/read', params: { uri } },
+        'test-admin',
+        ADMIN_SCOPE
+      );
+      assert.ok(res && !res.error);
+      const parsed = JSON.parse(
+        (res.result as { contents: Array<{ text: string }> }).contents[0].text
+      ) as { sync_capabilities?: Record<string, unknown> };
+      assert.ok(parsed.sync_capabilities, `${uri} must expose sync_capabilities`);
+      assert.equal(parsed.sync_capabilities.storage_engine, 'zip_vfs');
+      assert.equal(parsed.sync_capabilities.delta_changes, true);
+      assert.equal(parsed.sync_capabilities.batch_stat, true);
+      assert.equal(parsed.sync_capabilities.batch_presign_upload, true);
+      assert.equal(parsed.sync_capabilities.batch_presign_download, true);
+      assert.equal(parsed.sync_capabilities.revocable_shares, true);
+      assert.equal(parsed.sync_capabilities.range_206, true);
+      assert.equal(parsed.sync_capabilities.expected_sha256_upload, true);
+      assert.equal(parsed.sync_capabilities.content_addressed_dedup, false);
+    }
+
+    // 2. Allowlisted GitHubRepoReader: ETag caching, 304 revalidation, verify_manifest_sha256, secret redaction, non-GitHub redirect rejection
+    const docContent = 'Line 1\nLine 2 secret=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890\nLine 3\n';
+    const docSha = crypto.createHash('sha256').update(docContent, 'utf8').digest('hex');
+    const manifestJson = JSON.stringify({
+      project_name: 'demo',
+      docs_index: [{ path: 'docs/guide.md', sha256: docSha }],
+    });
+    let fetchCount = 0;
+    const mockFetch = async (url: string, init?: { headers?: Record<string, string> }) => {
+      fetchCount += 1;
+      if (url.endsWith('/project-manifest.json')) {
+        if (init?.headers?.['If-None-Match'] === '"etag-m1"') {
+          return {
+            status: 304,
+            headers: { get: () => '"etag-m1"' },
+            arrayBuffer: async () => new ArrayBuffer(0),
+          };
+        }
+        const b = Buffer.from(manifestJson, 'utf8');
+        return {
+          status: 200,
+          headers: { get: (k: string) => (k.toLowerCase() === 'etag' ? '"etag-m1"' : null) },
+          arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength),
+        };
+      }
+      if (url.endsWith('/docs/guide.md')) {
+        const b = Buffer.from(docContent, 'utf8');
+        return {
+          status: 200,
+          headers: { get: (k: string) => (k.toLowerCase() === 'etag' ? '"etag-f1"' : null) },
+          arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength),
+        };
+      }
+      if (url.includes('/git/trees/')) {
+        const treeBody = JSON.stringify({
+          sha: 'tree123',
+          tree: [
+            { path: 'docs/guide.md', type: 'blob', size: 64, sha: 'a1' },
+            { path: 'src/index.ts', type: 'blob', size: 120, sha: 'b2' },
+          ],
+        });
+        const b = Buffer.from(treeBody, 'utf8');
+        return {
+          status: 200,
+          headers: { get: () => '"etag-t1"' },
+          arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength),
+        };
+      }
+      if (url.includes('/readme')) {
+        const readmeBody = JSON.stringify({
+          name: 'README.md',
+          encoding: 'base64',
+          content: Buffer.from('# Demo Repo\nSafe readme', 'utf8').toString('base64'),
+        });
+        const b = Buffer.from(readmeBody, 'utf8');
+        return {
+          status: 200,
+          headers: { get: () => '"etag-r1"' },
+          arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength),
+        };
+      }
+      return { status: 404, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0) };
+    };
+
+    const m1 = await getGitHubManifest({ owner: 'applh', repo: 'papihost', ref: 'main' }, { fetchImpl: mockFetch, ttlSec: 60 });
+    assert.equal(m1.cache_status, 'miss');
+    assert.ok(m1.untrusted_notice);
+    const m2 = await getGitHubManifest({ owner: 'applh', repo: 'papihost', ref: 'main' }, { fetchImpl: mockFetch, ttlSec: 60 });
+    assert.equal(m2.cache_status, 'hit');
+    assert.equal(fetchCount, 1);
+
+    const tree = await listGitHubTree(
+      { owner: 'applh', repo: 'papihost', ref: 'main', path_prefix: 'docs/' },
+      { fetchImpl: mockFetch }
+    );
+    assert.equal(tree.count, 1);
+
+    const fileRes = await readGitHubFile(
+      { owner: 'applh', repo: 'papihost', ref: 'main', path: 'docs/guide.md', start_line: 2, max_lines: 2, verify_manifest_sha256: true },
+      { fetchImpl: mockFetch }
+    );
+    assert.equal(fileRes.manifest_sha256_verified, true);
+    assert.equal(fileRes.returned_lines, 2);
+    assert.equal(String(fileRes.content).includes('ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890'), false);
+    assert.ok(String(fileRes.content).includes('[REDACTED'));
+
+    const readmeRes = await getGitHubReadme({ owner: 'applh', repo: 'papihost', ref: 'main' }, { fetchImpl: mockFetch });
+    assert.ok(String(readmeRes.content).includes('# Demo Repo'));
+
+    // Reject redirect to non-allowlisted host
+    clearGitHubReaderCache();
+    await assert.rejects(
+      () =>
+        getGitHubManifest(
+          { owner: 'applh', repo: 'papihost', ref: 'main' },
+          {
+            fetchImpl: async () => ({
+              status: 302,
+              headers: { get: (k) => (k.toLowerCase() === 'location' ? 'https://evil.example/steal' : null) },
+              arrayBuffer: async () => new ArrayBuffer(0),
+            }),
+          }
+        ),
+      /Forbidden outbound host/i
+    );
+
+    // 3. POST /api/hub/ci-ingest: fail-closed 503 -> 401 -> 413 -> 201 -> MCP query
+    delete process.env.PAPIHOST_CI_INGEST_TOKEN;
+    const res503 = await ciIngestPost(
+      new NextRequest('http://localhost:3000/api/hub/ci-ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: 'MOBANT', status: 'passed' }),
+      })
+    );
+    assert.equal(res503.status, 503);
+
+    process.env.PAPIHOST_CI_INGEST_TOKEN = 'ph_ci_test_ingest_secret_value_0123456789';
+    const res401 = await ciIngestPost(
+      new NextRequest('http://localhost:3000/api/hub/ci-ingest', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer wrong_token_value',
+        },
+        body: JSON.stringify({ project: 'MOBANT', status: 'passed' }),
+      })
+    );
+    assert.equal(res401.status, 401);
+
+    const hugeBody = JSON.stringify({ project: 'MOBANT', status: 'failed', short_redacted_error_tail: 'x'.repeat(20_000) });
+    const res413 = await ciIngestPost(
+      new NextRequest('http://localhost:3000/api/hub/ci-ingest', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ph_ci_test_ingest_secret_value_0123456789',
+        },
+        body: hugeBody,
+      })
+    );
+    assert.equal(res413.status, 413);
+
+    const res201 = await ciIngestPost(
+      new NextRequest('http://localhost:3000/api/hub/ci-ingest', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ph_ci_test_ingest_secret_value_0123456789',
+        },
+        body: JSON.stringify({
+          project: 'MOBANT',
+          branch: 'main',
+          commit_sha: '123456abcdef',
+          workflow: 'ci',
+          status: 'passed',
+          tests_total: 42,
+          tests_passed: 42,
+          tests_failed: 0,
+        }),
+      })
+    );
+    assert.equal(res201.status, 201);
+    const createdCi = (await res201.json()) as { ok: boolean; run: { id: string } };
+    assert.equal(createdCi.ok, true);
+
+    // Query ingested CI run via MCP tools
+    const ciListRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v181-ci-list',
+        method: 'tools/call',
+        params: { name: 'papihost_ci_status_list', arguments: { project: 'MOBANT' } },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+    const ciListSc = (ciListRes?.result as { isError: boolean; structuredContent: { count: number } });
+    assert.equal(ciListSc.isError, false);
+    assert.equal(ciListSc.structuredContent.count, 1);
+
+    const ciGetRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v181-ci-get',
+        method: 'tools/call',
+        params: { name: 'papihost_ci_status_get', arguments: { run_id: createdCi.run.id } },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+    const ciGetSc = (ciGetRes?.result as { isError: boolean; structuredContent: { run: { id: string; tests_passed: number } } });
+    assert.equal(ciGetSc.isError, false);
+    assert.equal(ciGetSc.structuredContent.run.id, createdCi.run.id);
+    assert.equal(ciGetSc.structuredContent.run.tests_passed, 42);
+
+    // 4. MCP Project Doc publish/list/get roundtrip
+    const expectedDocSha = crypto.createHash('sha256').update('# Contract v1.8.1\nReady.\n', 'utf8').digest('hex');
+    const pubDocRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v181-doc-pub',
+        method: 'tools/call',
+        params: {
+          name: 'papihost_project_doc_publish',
+          arguments: {
+            project_name: 'papihost-core',
+            doc_type: 'contract',
+            logical_path: 'contracts/v181.md',
+            vfs_path: 'docs/v181.md',
+            title: 'PapiHost v1.8.1 Contract',
+            visibility: 'hub_members',
+            expected_sha256: expectedDocSha,
+          },
+        },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+    const pubDocSc = (pubDocRes?.result as { isError: boolean; structuredContent: { published: boolean; doc: { id: string; sha256: string } } });
+    assert.equal(pubDocSc.isError, false);
+    assert.equal(pubDocSc.structuredContent.published, true);
+    assert.equal(pubDocSc.structuredContent.doc.sha256, expectedDocSha);
+
+    const listDocRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v181-doc-list',
+        method: 'tools/call',
+        params: { name: 'papihost_project_doc_list', arguments: { project_name: 'papihost-core' } },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+    assert.equal((listDocRes?.result as { isError: boolean; structuredContent: { count: number } }).structuredContent.count, 1);
+
+    const getDocRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v181-doc-get',
+        method: 'tools/call',
+        params: { name: 'papihost_project_doc_get', arguments: { doc_id: pubDocSc.structuredContent.doc.id, include_content: false } },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+    assert.equal((getDocRes?.result as { isError: boolean }).isError, false);
+  } finally {
+    clearGitHubReaderCache();
+    if (prevDir === undefined) delete process.env.PAPIHOST_DATA_DIR;
+    else process.env.PAPIHOST_DATA_DIR = prevDir;
+    if (prevCiToken === undefined) delete process.env.PAPIHOST_CI_INGEST_TOKEN;
+    else process.env.PAPIHOST_CI_INGEST_TOKEN = prevCiToken;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

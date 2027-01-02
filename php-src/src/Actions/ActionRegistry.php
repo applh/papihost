@@ -35,6 +35,8 @@ final class ActionRegistry
         'papihost_handoff_' => HubActionGroup::class,
         'papihost_agent_inbox_' => HubActionGroup::class,
         'papihost_schema_' => HubActionGroup::class,
+        'papihost_github_' => HubActionGroup::class,
+        'papihost_ci_' => HubActionGroup::class,
         'papihost_mariadb_' => MariaDbActionGroup::class,
         'papihost_workspace_' => WorkspaceActionGroup::class,
     ];
