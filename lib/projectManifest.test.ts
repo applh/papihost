@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -25,7 +26,7 @@ interface ProjectManifest {
     embedded_mcp_server: boolean;
   };
   entrypoints: Record<string, string | string[]>;
-  docs_index: Array<{ path: string; doc_type: string; title: string }>;
+  docs_index: Array<{ path: string; doc_type: string; title: string; sha256: string }>;
   data_schemas: Record<string, string>;
   security_invariants: string[];
   verification_commands: string[];
@@ -60,9 +61,18 @@ test('project-manifest.json is valid, references committed files, and aligns wit
   assert.ok(manifest.docs_index.length >= 5, 'docs_index should catalog core project docs');
   for (const entry of manifest.docs_index) {
     assert.ok(entry.path && entry.doc_type && entry.title);
-    assert.ok(
-      fs.existsSync(path.join(ROOT, entry.path)),
-      `docs_index path must exist: ${entry.path}`
+    const fullPath = path.join(ROOT, entry.path);
+    assert.ok(fs.existsSync(fullPath), `docs_index path must exist: ${entry.path}`);
+    assert.match(
+      entry.sha256,
+      /^[a-f0-9]{64}$/,
+      `docs_index.sha256 must be a 64-hex SHA-256 digest: ${entry.path}`
+    );
+    const actualSha256 = crypto.createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex');
+    assert.equal(
+      entry.sha256,
+      actualSha256,
+      `docs_index.sha256 must match live file contents: ${entry.path}`
     );
   }
 

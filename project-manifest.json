@@ -80,57 +80,68 @@
     {
       "path": "docs/AGENT_HUB_COMPATIBILITY.md",
       "doc_type": "compatibility",
-      "title": "Agent Hub Compatibility & Manifest Maintenance Guide"
+      "title": "Agent Hub Compatibility & Manifest Maintenance Guide",
+      "sha256": "432dc4f29e68ef7648ed38a6bf13c91897f9871033d647b6d5cfacbc3748f801"
     },
     {
       "path": "docs/agent-hub/README.md",
       "doc_type": "architecture",
-      "title": "PapiHost Shared Multi-Agent Hub Reference"
+      "title": "PapiHost Shared Multi-Agent Hub Reference",
+      "sha256": "6167bb157796bae01bf56ce23c8a7000ff657a8d7b3fe58df83ba0ac1ba64dad"
     },
     {
       "path": "docs/agent-hub/IMPLEMENTATION_PLAN.md",
       "doc_type": "plan",
-      "title": "Agent Hub Implementation Plan & Schema Blueprint"
+      "title": "Agent Hub Implementation Plan & Schema Blueprint",
+      "sha256": "c2a25da627f5f9de88f11e7d60827b036f75a1057e0cd8c20d8d21879fb67ee8"
     },
     {
       "path": "php-src/README.md",
       "doc_type": "guide",
-      "title": "PapiHost PHP Shared Hosting Agent Guide"
+      "title": "PapiHost PHP Shared Hosting Agent Guide",
+      "sha256": "06d82dc65cf86b402802ee16aa5d498b62ff48c91cd36dd0f0be4858eea7aa0d"
     },
     {
       "path": "docs/plugins/README.md",
       "doc_type": "guide",
-      "title": "PapiHost Plugin Architecture & Manifest Guide"
+      "title": "PapiHost Plugin Architecture & Manifest Guide",
+      "sha256": "544d6d07866853c4fdd71da26dc2a4dacfe6347c255ab5f082abd1d0e0f83684"
     },
     {
       "path": "docs/plugins/PLUGIN_MANIFEST_V1.json",
       "doc_type": "schema",
-      "title": "Plugin Manifest JSON Schema"
+      "title": "Plugin Manifest JSON Schema",
+      "sha256": "1889823d3aa73d813157c4a98859124f801ec12dc4226dc6c250e26866d25325"
     },
     {
       "path": "docs/domain-forms/README.md",
       "doc_type": "guide",
-      "title": "Schema-Driven Domain Forms Guide"
+      "title": "Schema-Driven Domain Forms Guide",
+      "sha256": "37c7af2b9df09e179eed57448c0d6026dba9fab29c8640513ae3361d40f6a872"
     },
     {
       "path": "docs/domain-forms/SCHEMA_V1.json",
       "doc_type": "schema",
-      "title": "Domain Forms JSON Schema v1"
+      "title": "Domain Forms JSON Schema v1",
+      "sha256": "bb1275a855abbae3096b6b9f54a0a41154f82096c94468dce5ecee553d9e398c"
     },
     {
       "path": "docs/mariadb/README.md",
       "doc_type": "guide",
-      "title": "Encrypted MariaDB Registry & Scoped Grants"
+      "title": "Encrypted MariaDB Registry & Scoped Grants",
+      "sha256": "0914520c40038f9832de911706f1bb47f8d46646efbdab0ee6c488955c6f6f90"
     },
     {
       "path": "docs/php-cache/README.md",
       "doc_type": "guide",
-      "title": "Hybrid SQLite BLOB & Sharded Disk HTTP Cache"
+      "title": "Hybrid SQLite BLOB & Sharded Disk HTTP Cache",
+      "sha256": "b99f216a0c26039b062036b6d73c7bf69afb67e216bebf112737d4487350c04a"
     },
     {
       "path": "docs/multi-domain/README.md",
       "doc_type": "guide",
-      "title": "Multi-Domain Shared Hosting Routing & Isolation"
+      "title": "Multi-Domain Shared Hosting Routing & Isolation",
+      "sha256": "64c9d6377f8e81157b904ca0e334ce27c5350432afc92bd9c77a6d3d69ce0eb5"
     }
   ],
   "security_invariants": [
@@ -162,7 +173,7 @@
   "limitations": [
     "PHP native tests (php php-src/tests/*.php) require a PHP 8.1+ host with pdo_sqlite and zip extensions.",
     "Shared hosting targets run synchronous PHP-FPM workers without persistent WebSocket daemons; MCP uses stateless Streamable HTTP POST.",
-    "v1.8.1 external integration pack (allowlisted GitHub read-only reader, Project Doc Index, and CI/Test status ingest) is triaged for the next minor release."
+    "v1.8.1 pack (allowlisted GitHub read-only reader, Project Doc Index, CI status ingest, per-project vote/endorsement attribution, and mcp://quotas sync_capabilities + share inbox alerts) is planned/triaged for the next minor release."
   ],
-  "updated_at": "2027-01-01T15:00:00Z"
+  "updated_at": "2027-01-02T09:46:00Z"
 }
