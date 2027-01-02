@@ -101,8 +101,8 @@ const MARIADB_WORKSPACE_TOOLS = [
   'papihost_workspace_mariadb_batch',
 ] as const;
 
-test('admin scope lists all 153 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 20 Agent Hub, 8 v1.7 VFS sync/batch/copy/share tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
-  assert.equal(MCP_TOOLS.length, 153);
+test('admin scope lists all 164 MCP tools (including 25 domain/form, 21 plugin, 14 MariaDB, 24 v1.4, 20 Agent Hub, 8 v1.7 VFS sync/batch/copy/share, 11 v1.8 collab/changelog tools), 10 prompts, and plugin/host/hub/mcp resources', async () => {
+  assert.equal(MCP_TOOLS.length, 164);
   assert.equal(MCP_PROMPTS.length, 10);
 
   const toolsRes = await handleMcpJsonRpc(
@@ -118,7 +118,7 @@ test('admin scope lists all 153 MCP tools (including 25 domain/form, 21 plugin, 
       outputSchema?: { type: string };
     }>;
   }).tools;
-  assert.equal(tools.length, 153);
+  assert.equal(tools.length, 164);
   assert.ok(tools.every((t) => Boolean(t.annotations) && t.outputSchema?.type === 'object'));
 
   const toolNames = new Set(tools.map((t) => t.name));
@@ -280,7 +280,7 @@ test('admin scope lists all 153 MCP tools (including 25 domain/form, 21 plugin, 
 
 test('member scope restricts tools, resources, and prompts strictly to member workspace & shared Agent Hub (blocks admin domain/form/plugin/MariaDB/hub-admin tools)', async () => {
   const noEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_NO_EMAIL).map((t) => t.name);
-  assert.equal(noEmailTools.length, 62);
+  assert.equal(noEmailTools.length, 73);
   assert.ok(
     noEmailTools.every(
       (name) =>
@@ -289,9 +289,13 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
         name === 'papihost_server_status' ||
         name === 'papihost_hub_digest' ||
         name === 'papihost_hub_activity' ||
+        name === 'papihost_schema_changelog' ||
         name.startsWith('papihost_workspace_') ||
         name.startsWith('papihost_kb_') ||
-        name.startsWith('papihost_features_')
+        name.startsWith('papihost_features_') ||
+        name.startsWith('papihost_project_') ||
+        name.startsWith('papihost_handoff_') ||
+        name.startsWith('papihost_agent_inbox_')
     )
   );
   assert.ok(noEmailTools.includes('papihost_workspace_vfs_write_batch'));
@@ -312,6 +316,10 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.ok(noEmailTools.includes('papihost_workspace_schedule_replay'));
   assert.ok(noEmailTools.includes('papihost_kb_search'));
   assert.ok(noEmailTools.includes('papihost_features_request'));
+  assert.ok(noEmailTools.includes('papihost_schema_changelog'));
+  assert.ok(noEmailTools.includes('papihost_project_register'));
+  assert.ok(noEmailTools.includes('papihost_handoff_create'));
+  assert.ok(noEmailTools.includes('papihost_agent_inbox_list'));
   assert.equal(noEmailTools.includes('papihost_kb_review'), false);
   assert.equal(noEmailTools.includes('papihost_kb_review_batch'), false);
   assert.equal(noEmailTools.includes('papihost_features_triage'), false);
@@ -323,7 +331,7 @@ test('member scope restricts tools, resources, and prompts strictly to member wo
   assert.equal(noEmailTools.includes('papihost_create_member'), false);
 
   const withEmailTools = getPermittedToolsForScope(MEMBER_SCOPE_WITH_EMAIL).map((t) => t.name);
-  assert.equal(withEmailTools.length, 64);
+  assert.equal(withEmailTools.length, 75);
   assert.ok(withEmailTools.includes('papihost_send_email'));
   assert.ok(withEmailTools.includes('papihost_email_status'));
 
@@ -1291,7 +1299,7 @@ test('MariaDB MCP tools route admin and workspace actions accurately and enforce
   assert.match(deniedRes.content[0].text, /Access denied/i);
 });
 
-test('MCP v1.7.0 supports whoami, server_status, camelCase aliases, scoped policies, resource templates, and mcp://health', async () => {
+test('MCP v1.8.0 supports whoami, server_status, camelCase aliases, scoped policies, resource templates, and mcp://health', async () => {
   const initRes = await handleMcpJsonRpc(
     { jsonrpc: '2.0', id: 'v15-init', method: 'initialize', params: {} },
     'test-admin',
@@ -1300,7 +1308,7 @@ test('MCP v1.7.0 supports whoami, server_status, camelCase aliases, scoped polic
   assert.ok(initRes && !initRes.error);
   assert.equal(
     (initRes.result as { serverInfo: { version: string } }).serverInfo.version,
-    '1.7.0'
+    '1.8.0'
   );
 
   const whoamiRes = await handleMcpJsonRpc(
@@ -1320,7 +1328,7 @@ test('MCP v1.7.0 supports whoami, server_status, camelCase aliases, scoped polic
     structuredContent: { serverVersion: string; tier: string; policy: { read_only?: boolean } };
   };
   assert.equal(whoamiResult.isError, false);
-  assert.equal(whoamiResult.structuredContent.serverVersion, '1.7.0');
+  assert.equal(whoamiResult.structuredContent.serverVersion, '1.8.0');
   assert.equal(whoamiResult.structuredContent.tier, 'member');
   assert.equal(whoamiResult.structuredContent.policy.read_only, true);
 
@@ -1340,22 +1348,32 @@ test('MCP v1.7.0 supports whoami, server_status, camelCase aliases, scoped polic
     structuredContent: {
       ok: boolean;
       version: string;
+      latest_breaking_change_version: string;
       capabilities: {
         kvStore: boolean;
         vfsIncrementalSync: boolean;
         vfsBatchOps: boolean;
         vfsRevocableShares: boolean;
         vfsSafeInlinePreview: boolean;
+        hubProjectProfiles: boolean;
+        hubHandoffs: boolean;
+        hubProjectInbox: boolean;
+        toolSchemaChangelog: boolean;
       };
     };
   };
   assert.equal(statusResult.structuredContent.ok, true);
-  assert.equal(statusResult.structuredContent.version, '1.7.0');
+  assert.equal(statusResult.structuredContent.version, '1.8.0');
+  assert.equal(statusResult.structuredContent.latest_breaking_change_version, '1.6.1');
   assert.equal(statusResult.structuredContent.capabilities.kvStore, true);
   assert.equal(statusResult.structuredContent.capabilities.vfsIncrementalSync, true);
   assert.equal(statusResult.structuredContent.capabilities.vfsBatchOps, true);
   assert.equal(statusResult.structuredContent.capabilities.vfsRevocableShares, true);
   assert.equal(statusResult.structuredContent.capabilities.vfsSafeInlinePreview, true);
+  assert.equal(statusResult.structuredContent.capabilities.hubProjectProfiles, true);
+  assert.equal(statusResult.structuredContent.capabilities.hubHandoffs, true);
+  assert.equal(statusResult.structuredContent.capabilities.hubProjectInbox, true);
+  assert.equal(statusResult.structuredContent.capabilities.toolSchemaChangelog, true);
 
   // camelCase + shorthand alias normalization forwarded to PHP action
   const forwarded: Array<{ action: string; payload: Record<string, unknown> }> = [];
@@ -1440,7 +1458,12 @@ test('MCP v1.7.0 supports whoami, server_status, camelCase aliases, scoped polic
   const healthText = (
     healthResource.result as { contents: Array<{ text: string }> }
   ).contents[0].text;
-  assert.equal((JSON.parse(healthText) as { version: string }).version, '1.7.0');
+  const parsedHealth = JSON.parse(healthText) as {
+    version: string;
+    latest_breaking_change_version: string;
+  };
+  assert.equal(parsedHealth.version, '1.8.0');
+  assert.equal(parsedHealth.latest_breaking_change_version, '1.6.1');
 });
 
 test('Agent Hub MCP tools, onboarding resource, and prompts enforce member/admin boundaries', async () => {
@@ -2314,6 +2337,327 @@ test('v1.7.0 routes all 8 new VFS sync/batch/copy/share tools and forwards dispo
       { invokeAgent, policy: { read_only: true } }
     );
     assert.equal((roRes?.result as { isError?: boolean }).isError, true, `${blocked.name} must be blocked under read_only`);
+  }
+});
+
+test('v1.8.0 end-to-end cross-project profiles, handoff threads, @mentions, project-scoped inbox, enriched digest, and schema changelog', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papihost-v180-mcp-'));
+  const prevDir = process.env.PAPIHOST_DATA_DIR;
+  process.env.PAPIHOST_DATA_DIR = tmpDir;
+
+  try {
+    // 1. Register 3 project profiles
+    const regCore = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-reg-core',
+        method: 'tools/call',
+        params: {
+          name: 'papihost_project_register',
+          arguments: {
+            project_name: 'papihost-core',
+            summary: 'Central multi-agent hosting platform and PHP MCP server.',
+            stack: ['Next.js 16', 'PHP 8.1', 'SQLite'],
+            tags: ['mcp', 'php8'],
+            repo_url: 'https://github.com/applh/papihost',
+            runtime_versions: { mcp: '1.8.0', php: '8.1' },
+            exposed_contracts: ['MCP /mcp', 'Agent Hub v1.8.0'],
+            current_phase: 'v1.8.0',
+          },
+        },
+      },
+      'root_admin',
+      ADMIN_SCOPE
+    );
+    const regCoreSc = (regCore?.result as { isError: boolean; structuredContent: { saved: boolean; project: { version: number } } });
+    assert.equal(regCoreSc.isError, false);
+    assert.equal(regCoreSc.structuredContent.saved, true);
+    assert.equal(regCoreSc.structuredContent.project.version, 1);
+
+    await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-reg-mobant',
+        method: 'tools/call',
+        params: {
+          name: 'papihost_project_register',
+          arguments: {
+            project_name: 'MOBANT',
+            summary: 'Mobile client syncing VFS changes against PapiHost.',
+            stack: ['React Native', 'TypeScript'],
+            tags: ['mobile', 'vfs'],
+          },
+        },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+
+    await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-reg-servant',
+        method: 'tools/call',
+        params: {
+          name: 'papihost_project_register',
+          arguments: {
+            project_name: 'SERVANT',
+            summary: 'Background worker orchestrating shared projects.',
+            stack: ['Node.js', 'TypeScript'],
+            tags: ['worker'],
+          },
+        },
+      },
+      'mcp-member:mem_bob',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+
+    // Peer reading papihost-core gets untrusted_notice
+    const peerGet = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-get-core',
+        method: 'tools/call',
+        params: { name: 'papihost_project_get', arguments: { project_name: 'PAPIHOST-CORE' } },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+    const peerGetSc = (peerGet?.result as {
+      isError: boolean;
+      structuredContent: { project: { project_name: string; untrusted_notice?: string } };
+    });
+    assert.equal(peerGetSc.isError, false);
+    assert.equal(peerGetSc.structuredContent.project.project_name, 'papihost-core');
+    assert.ok(peerGetSc.structuredContent.project.untrusted_notice);
+
+    // Optimistic locking conflict returns CONFLICT
+    const staleReg = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-reg-conflict',
+        method: 'tools/call',
+        params: {
+          name: 'papihost_project_register',
+          arguments: {
+            project_name: 'papihost-core',
+            summary: 'Stale concurrent update attempt.',
+            expected_version: 99,
+          },
+        },
+      },
+      'root_admin',
+      ADMIN_SCOPE
+    );
+    assert.equal((staleReg?.result as { isError: boolean }).isError, true);
+    assert.equal((staleReg?.result as { structuredContent: { code: string } }).structuredContent.code, 'CONFLICT');
+
+    // 2. Create handoff mentioning @SERVANT
+    const createHnd = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-hnd-create',
+        method: 'tools/call',
+        params: {
+          name: 'papihost_handoff_create',
+          arguments: {
+            from_project: 'papihost-core',
+            to_projects: ['MOBANT'],
+            title: 'Adopt v1.8.0 handoff & inbox contract',
+            summary_markdown: 'Switch check-ins to papihost_hub_digest with for_project. FYI @SERVANT.',
+            contract_json: { digest_param: 'for_project', min_version: '1.8.0' },
+            acceptance_criteria: ['Uses for_project', 'Acks inbox watermark'],
+          },
+        },
+      },
+      'root_admin',
+      ADMIN_SCOPE
+    );
+    const hndSc = (createHnd?.result as {
+      isError: boolean;
+      structuredContent: { created: boolean; handoff: { id: string } };
+    });
+    assert.equal(hndSc.isError, false);
+    const handoffId = hndSc.structuredContent.handoff.id;
+    assert.ok(handoffId.startsWith('hnd_'));
+
+    // Reply with contract_patch_json shallow merge
+    const replyHnd = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-hnd-reply',
+        method: 'tools/call',
+        params: {
+          name: 'papihost_handoff_reply',
+          arguments: {
+            handoff_id: handoffId,
+            from_project: 'MOBANT',
+            message_markdown: 'Scheduled for sprint 12.',
+            contract_patch_json: { mobant_eta: 'sprint-12' },
+          },
+        },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+    assert.equal((replyHnd?.result as { isError: boolean }).isError, false);
+    assert.equal((replyHnd?.result as { structuredContent: { version: number } }).structuredContent.version, 2);
+
+    const getHnd = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-hnd-get',
+        method: 'tools/call',
+        params: { name: 'papihost_handoff_get', arguments: { handoff_id: handoffId } },
+      },
+      'root_admin',
+      ADMIN_SCOPE
+    );
+    const fullHnd = (getHnd?.result as {
+      structuredContent: { handoff: { contract_json: Record<string, string>; replies: unknown[] } };
+    }).structuredContent.handoff;
+    assert.equal(fullHnd.contract_json.digest_param, 'for_project');
+    assert.equal(fullHnd.contract_json.mobant_eta, 'sprint-12');
+    assert.equal(fullHnd.replies.length, 1);
+
+    // Status update with stale expected_version fails, valid succeeds
+    const badStatus = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-hnd-bad-status',
+        method: 'tools/call',
+        params: {
+          name: 'papihost_handoff_update_status',
+          arguments: { handoff_id: handoffId, status: 'accepted', expected_version: 1 },
+        },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+    assert.equal((badStatus?.result as { structuredContent: { code: string } }).structuredContent.code, 'CONFLICT');
+
+    const okStatus = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-hnd-ok-status',
+        method: 'tools/call',
+        params: {
+          name: 'papihost_handoff_update_status',
+          arguments: { handoff_id: handoffId, status: 'accepted', expected_version: 2, note: 'Accepted by MOBANT' },
+        },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+    assert.equal((okStatus?.result as { isError: boolean }).isError, false);
+    assert.equal((okStatus?.result as { structuredContent: { status: string; version: number } }).structuredContent.status, 'accepted');
+    assert.equal((okStatus?.result as { structuredContent: { status: string; version: number } }).structuredContent.version, 3);
+
+    // 3. SERVANT inbox received @SERVANT mention & ack clears unread
+    const servantInbox = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-inbox-servant',
+        method: 'tools/call',
+        params: { name: 'papihost_agent_inbox_list', arguments: { project_name: 'SERVANT', unread_only: true } },
+      },
+      'mcp-member:mem_bob',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+    const servantSc = (servantInbox?.result as {
+      structuredContent: { unread_count: number; alerts: Array<{ alert_type: string }> };
+    }).structuredContent;
+    assert.ok(servantSc.unread_count >= 1);
+    assert.equal(servantSc.alerts[0].alert_type, 'mention');
+
+    await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-inbox-ack',
+        method: 'tools/call',
+        params: {
+          name: 'papihost_agent_inbox_ack',
+          arguments: { project_name: 'SERVANT', up_to_cursor: '2099-01-01T00:00:00Z' },
+        },
+      },
+      'mcp-member:mem_bob',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+
+    const servantAfterAck = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-inbox-servant-after',
+        method: 'tools/call',
+        params: { name: 'papihost_agent_inbox_list', arguments: { project_name: 'SERVANT', unread_only: true } },
+      },
+      'mcp-member:mem_bob',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+    assert.equal(
+      (servantAfterAck?.result as { structuredContent: { unread_count: number } }).structuredContent.unread_count,
+      0
+    );
+
+    // 4. Enriched papihost_hub_digest with for_project + schema changelog parity
+    const digestRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-digest-mobant',
+        method: 'tools/call',
+        params: { name: 'papihost_hub_digest', arguments: { for_project: 'MOBANT', limit: 10 } },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+    const digestSc = (digestRes?.result as {
+      isError: boolean;
+      structuredContent: {
+        counts: { projects_total: number; handoffs_open: number };
+        for_project: string;
+        project_inbox: { unread_count: number };
+        tools_schema_hash: string;
+        latest_breaking_change_version: string;
+      };
+    });
+    assert.equal(digestSc.isError, false);
+    assert.equal(digestSc.structuredContent.counts.projects_total, 3);
+    assert.equal(digestSc.structuredContent.counts.handoffs_open, 1);
+    assert.equal(digestSc.structuredContent.for_project, 'MOBANT');
+    assert.ok(digestSc.structuredContent.project_inbox.unread_count >= 1);
+    assert.equal(digestSc.structuredContent.latest_breaking_change_version, '1.6.1');
+
+    const changelogRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'v180-changelog',
+        method: 'tools/call',
+        params: {
+          name: 'papihost_schema_changelog',
+          arguments: { since_hash: digestSc.structuredContent.tools_schema_hash },
+        },
+      },
+      'mcp-member:mem_alice',
+      MEMBER_SCOPE_NO_EMAIL
+    );
+    const changelogSc = (changelogRes?.result as {
+      isError: boolean;
+      structuredContent: { up_to_date: boolean; count: number; latest_breaking_change_version: string };
+    });
+    assert.equal(changelogSc.isError, false);
+    assert.equal(changelogSc.structuredContent.up_to_date, true);
+    assert.equal(changelogSc.structuredContent.count, 0);
+    assert.equal(changelogSc.structuredContent.latest_breaking_change_version, '1.6.1');
+  } finally {
+    if (prevDir === undefined) {
+      delete process.env.PAPIHOST_DATA_DIR;
+    } else {
+      process.env.PAPIHOST_DATA_DIR = prevDir;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 

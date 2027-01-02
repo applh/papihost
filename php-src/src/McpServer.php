@@ -510,6 +510,7 @@ final class McpServer
                     'read_only' => $security->isReadOnly() || !empty($policy['read_only']),
                     'tools_count' => count($permittedTools),
                     'tools_schema_hash' => McpProtocol::computeToolsSchemaHash($permittedTools),
+                    'latest_breaking_change_version' => McpProtocol::LATEST_BREAKING_CHANGE_VERSION,
                     'features' => [
                         'structured_content' => true,
                         'dry_run' => true,
@@ -527,6 +528,10 @@ final class McpServer
                         'vfs_batch_ops' => class_exists(\ZipArchive::class),
                         'vfs_revocable_shares' => extension_loaded('pdo_sqlite'),
                         'vfs_safe_inline_preview' => true,
+                        'hub_project_profiles' => true,
+                        'hub_handoffs' => true,
+                        'hub_project_inbox' => true,
+                        'tool_schema_changelog' => true,
                     ],
                     'action_groups' => $this->actionRegistry()->groupSummary(),
                 ]),
@@ -692,10 +697,15 @@ final class McpServer
                         'member_id' => isset($scope['member_id']) && is_string($scope['member_id']) ? strtolower(trim($scope['member_id'])) : null,
                     ];
                 }
+                if ($action === 'hub.schema.changelog') {
+                    $payload['_tools_count'] = count($permittedTools);
+                    $payload['_tools_schema_hash'] = McpProtocol::computeToolsSchemaHash($permittedTools);
+                }
                 $data = $app->dispatchAction($action, $payload, $security, $config);
                 if ($action === 'hub.digest' && is_array($data)) {
                     $data['tools_count'] = count($permittedTools);
                     $data['tools_schema_hash'] = McpProtocol::computeToolsSchemaHash($permittedTools);
+                    $data['latest_breaking_change_version'] = McpProtocol::LATEST_BREAKING_CHANGE_VERSION;
                 }
             }
             $security->writeAuditLog('mcp:' . $action, 'ok', ['actor' => $actor, 'tier' => $tier]);
@@ -862,6 +872,7 @@ final class McpServer
                     'member_id' => $memberId !== '' ? $memberId : null,
                     'tools_count' => count($permittedTools),
                     'tools_schema_hash' => McpProtocol::computeToolsSchemaHash($permittedTools),
+                    'latest_breaking_change_version' => McpProtocol::LATEST_BREAKING_CHANGE_VERSION,
                     'server_time_utc' => gmdate('c'),
                 ];
                 return $this->resourceJsonResponse($id, $uri, $data);
@@ -982,6 +993,7 @@ final class McpServer
                 $data = $app->dispatchAction('health', [], $security, $config);
                 $data['tools_count'] = count($permittedTools);
                 $data['tools_schema_hash'] = McpProtocol::computeToolsSchemaHash($permittedTools);
+                $data['latest_breaking_change_version'] = McpProtocol::LATEST_BREAKING_CHANGE_VERSION;
                 return $this->resourceJsonResponse($id, $uri, $data);
             }
 

@@ -2861,3 +2861,35 @@ export function triageHubFeature(
 
   return getHubFeature(feat.id);
 }
+
+export function listHubShippedFeaturesForProject(projectName: string): Array<{
+  id: string;
+  slug: string;
+  title: string;
+  shipped_in_version: string | null;
+  updated_at: string;
+}> {
+  const key = projectName.trim().toLowerCase();
+  if (!key) return [];
+  const state = loadState();
+  const votedFeatureIds = new Set<string>(
+    state.featureVotes
+      .filter((v) => v.project_name.trim().toLowerCase() === key)
+      .map((v) => v.feature_id)
+  );
+  return state.features
+    .filter(
+      (f) =>
+        f.status === 'shipped' &&
+        (f.use_case_project.trim().toLowerCase() === key || votedFeatureIds.has(f.id))
+    )
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    .slice(0, 20)
+    .map((f) => ({
+      id: f.id,
+      slug: f.slug,
+      title: f.title,
+      shipped_in_version: f.shipped_in_version,
+      updated_at: f.updated_at,
+    }));
+}

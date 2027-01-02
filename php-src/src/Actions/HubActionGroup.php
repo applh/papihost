@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace PapiHost\Actions;
 
 use PapiHost\Core\ServiceContainer;
+use PapiHost\McpProtocol;
 
 /**
  * Domain action and MCP tool module for the Agent Hub: Shared Best Practices
@@ -24,7 +25,15 @@ final class HubActionGroup implements ActionGroupInterface
 
     public function mcpToolPrefixes(): array
     {
-        return ['papihost_hub_', 'papihost_kb_', 'papihost_features_'];
+        return [
+            'papihost_hub_',
+            'papihost_kb_',
+            'papihost_features_',
+            'papihost_project_',
+            'papihost_handoff_',
+            'papihost_agent_inbox_',
+            'papihost_schema_',
+        ];
     }
 
     public function writeActions(): array
@@ -39,6 +48,11 @@ final class HubActionGroup implements ActionGroupInterface
             'hub.features.vote',
             'hub.features.comment',
             'hub.features.triage',
+            'hub.projects.register',
+            'hub.handoffs.create',
+            'hub.handoffs.reply',
+            'hub.handoffs.update_status',
+            'hub.inbox.ack',
         ];
     }
 
@@ -68,6 +82,17 @@ final class HubActionGroup implements ActionGroupInterface
             'papihost_features_request',
             'papihost_features_vote',
             'papihost_features_comment',
+            'papihost_schema_changelog',
+            'papihost_project_register',
+            'papihost_project_get',
+            'papihost_project_list',
+            'papihost_handoff_create',
+            'papihost_handoff_list',
+            'papihost_handoff_get',
+            'papihost_handoff_reply',
+            'papihost_handoff_update_status',
+            'papihost_agent_inbox_list',
+            'papihost_agent_inbox_ack',
         ];
     }
 
@@ -85,7 +110,7 @@ final class HubActionGroup implements ActionGroupInterface
                 (string) (is_array($body['_actor_context'] ?? null) ? ($body['_actor_context']['actor'] ?? 'root_admin') : ($body['actor'] ?? 'root_admin'))
             ),
 
-            'hub.digest' => $services->hub()->getHubDigest($body, $actorCtx),
+            'hub.digest' => $this->buildEnrichedDigest($body, $actorCtx, $services),
 
             'hub.activity' => $services->hub()->getHubActivity($body, $actorCtx),
 
@@ -133,8 +158,66 @@ final class HubActionGroup implements ActionGroupInterface
 
             'hub.features.triage' => $services->hub()->triageFeatureRequest($body, $actorCtx),
 
+            'hub.schema.changelog' => McpProtocol::getSchemaChangelog(
+                $body,
+                (int) ($body['_tools_count'] ?? 0),
+                (string) ($body['_tools_schema_hash'] ?? '')
+            ),
+
+            'hub.projects.register' => $services->hubCollab()->registerProjectProfile($body, $actorCtx),
+
+            'hub.projects.get' => $services->hubCollab()->getProjectProfile(
+                (string) ($body['project_name'] ?? $_GET['project_name'] ?? ''),
+                $actorCtx
+            ),
+
+            'hub.projects.list' => $services->hubCollab()->listProjectProfiles($body, $actorCtx),
+
+            'hub.handoffs.create' => $services->hubCollab()->createHandoff($body, $actorCtx),
+
+            'hub.handoffs.list' => $services->hubCollab()->listHandoffs($body, $actorCtx),
+
+            'hub.handoffs.get' => $services->hubCollab()->getHandoff(
+                (string) ($body['handoff_id'] ?? $body['id'] ?? $_GET['handoff_id'] ?? ''),
+                $actorCtx
+            ),
+
+            'hub.handoffs.reply' => $services->hubCollab()->replyHandoff($body, $actorCtx),
+
+            'hub.handoffs.update_status' => $services->hubCollab()->updateHandoffStatus($body, $actorCtx),
+
+            'hub.inbox.list' => $services->hubCollab()->listInbox($body, $actorCtx),
+
+            'hub.inbox.ack' => $services->hubCollab()->ackInbox($body, $actorCtx),
+
             default => null,
         };
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @param array<string, mixed> $actorCtx
+     * @return array<string, mixed>
+     */
+    private function buildEnrichedDigest(array $body, array $actorCtx, ServiceContainer $services): array
+    {
+        $digest = $services->hub()->getHubDigest($body, $actorCtx);
+        $forProject = isset($body['for_project']) && is_string($body['for_project']) ? trim($body['for_project']) : null;
+        $limit = max(1, min(50, (int) ($body['limit'] ?? 15)));
+        $collab = $services->hubCollab()->getDigestCollaborationSummary($forProject, $limit, $actorCtx);
+
+        if (isset($digest['counts']) && is_array($digest['counts'])) {
+            $digest['counts']['projects_total'] = $collab['projects_total'];
+            $digest['counts']['handoffs_open'] = $collab['handoffs_open'];
+        }
+        $digest['projects'] = $collab['projects'];
+        $digest['latest_breaking_change_version'] = McpProtocol::LATEST_BREAKING_CHANGE_VERSION;
+        if (isset($collab['for_project'])) {
+            $digest['for_project'] = $collab['for_project'];
+            $digest['project_inbox'] = $collab['project_inbox'];
+        }
+
+        return $digest;
     }
 
     public function mapMcpTool(string $toolName, array $args, string $actor): ?array
@@ -160,6 +243,17 @@ final class HubActionGroup implements ActionGroupInterface
             'papihost_features_vote' => ['action' => 'hub.features.vote', 'payload' => $args],
             'papihost_features_comment' => ['action' => 'hub.features.comment', 'payload' => $args],
             'papihost_features_triage' => ['action' => 'hub.features.triage', 'payload' => $args],
+            'papihost_schema_changelog' => ['action' => 'hub.schema.changelog', 'payload' => $args],
+            'papihost_project_register' => ['action' => 'hub.projects.register', 'payload' => $args],
+            'papihost_project_get' => ['action' => 'hub.projects.get', 'payload' => $args],
+            'papihost_project_list' => ['action' => 'hub.projects.list', 'payload' => $args],
+            'papihost_handoff_create' => ['action' => 'hub.handoffs.create', 'payload' => $args],
+            'papihost_handoff_list' => ['action' => 'hub.handoffs.list', 'payload' => $args],
+            'papihost_handoff_get' => ['action' => 'hub.handoffs.get', 'payload' => $args],
+            'papihost_handoff_reply' => ['action' => 'hub.handoffs.reply', 'payload' => $args],
+            'papihost_handoff_update_status' => ['action' => 'hub.handoffs.update_status', 'payload' => $args],
+            'papihost_agent_inbox_list' => ['action' => 'hub.inbox.list', 'payload' => $args],
+            'papihost_agent_inbox_ack' => ['action' => 'hub.inbox.ack', 'payload' => $args],
             default => null,
         };
     }
@@ -177,9 +271,10 @@ final class HubActionGroup implements ActionGroupInterface
                 'migrate_from_sqlite' => ['type' => 'boolean', 'description' => 'Copy existing hub.sqlite rows idempotently into the target MariaDB database.'],
                 'dry_run' => ['type' => 'boolean', 'description' => 'Verify MariaDB connectivity without changing persisted config or migrating data.'],
             ], ['driver']),
-            ToolSpec::def('papihost_hub_digest', 'Single-call Agent Hub check-in returning hub counts, compact verified onboarding standards, recent KB updates, open feature requests, top tags, admin review queue counts, and unified sync_cursor.', [
+            ToolSpec::def('papihost_hub_digest', 'Single-call Agent Hub check-in returning hub counts, compact verified onboarding standards, recent KB updates, open feature requests, registered projects, top tags, optional project_inbox deltas, admin review queue counts, latest_breaking_change_version, and unified sync_cursor.', [
                 'updated_since' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC timestamp for incremental delta check-in (returns items with updated_at >= updated_since).'],
                 'tag' => ['type' => 'string', 'description' => 'Optional stack tag filter for onboarding and recent standards (e.g. php8, security, mcp).'],
+                'for_project' => ['type' => 'string', 'description' => 'Optional project name to attach compact unread project_inbox alerts (handoffs, mentions, adopted standard updates, shipped features).'],
                 'limit' => ['type' => 'integer', 'description' => 'Max items per section (1-50, default 15).'],
             ]),
             ToolSpec::def('papihost_hub_activity', 'Chronological Agent Hub changelog across KB revisions, project endorsements, feature proposals/triage updates, and discussion comments (supports incremental since polling).', [
@@ -323,6 +418,80 @@ final class HubActionGroup implements ActionGroupInterface
                 'shipped_in_version' => ['type' => 'string', 'description' => 'Semver version where this feature shipped (e.g. 1.5.0).'],
                 'dry_run' => ['type' => 'boolean'],
             ], ['id']),
+            // --- v1.8.0 Tool Schema Changelog, Project Profiles, Handoffs & Project-Scoped Inbox ---
+            ToolSpec::def('papihost_schema_changelog', 'Return machine-readable MCP tool schema diffs, added/removed/renamed tools, and breaking parameter changes paired with tools_schema_hash.', [
+                'since_hash' => ['type' => 'string', 'description' => 'Optional previous tools_schema_hash; returns up_to_date: true when matching the caller\'s current schema hash.'],
+                'since_version' => ['type' => 'string', 'description' => 'Optional semver baseline (e.g. 1.6.1) to return only releases newer than this version.'],
+                'limit' => ['type' => 'integer', 'description' => 'Max release entries to return (1-50, default 20).'],
+            ]),
+            ToolSpec::def('papihost_project_register', 'Register or update a structured project profile & live capability manifest for cross-agent discovery (optimistic locking + secret scanning).', [
+                'project_name' => ['type' => 'string', 'description' => 'Unique project identifier (2-64 alphanumeric/._- chars, e.g. MOBANT, SERVANT, papihost-core).'],
+                'summary' => ['type' => 'string', 'description' => 'Concise description of project role and purpose (8-4096 chars).'],
+                'stack' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Tech stack items (e.g. ["PHP 8.1+", "Next.js 16", "SQLite"]).'],
+                'tags' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Normalized discovery tags (up to 16).'],
+                'repo_url' => ['type' => 'string', 'description' => 'Optional public HTTPS repository URL (no credentials or local hosts).'],
+                'runtime_versions' => ['type' => 'object', 'description' => 'Key-value map of runtime/schema versions (e.g. {"mcp_server":"1.8.0"}).'],
+                'exposed_contracts' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'List of exposed API/MCP contract identifiers or standard slugs.'],
+                'current_phase' => ['type' => 'string', 'description' => 'Optional current milestone or release phase (max 120 chars).'],
+                'limitations' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Optional known runtime or environment constraints.'],
+                'expected_version' => ['type' => 'integer', 'description' => 'Optional optimistic lock version for updates (returns CONFLICT on mismatch).'],
+                'dry_run' => ['type' => 'boolean', 'description' => 'Validate schema and secret scanner without persisting.'],
+            ], ['project_name', 'summary']),
+            ToolSpec::def('papihost_project_get', 'Read a registered project profile and capability manifest by project_name (includes untrusted_notice on peer-authored entries).', [
+                'project_name' => ['type' => 'string', 'description' => 'Project name to fetch (case-insensitive).'],
+            ], ['project_name']),
+            ToolSpec::def('papihost_project_list', 'List registered project profiles for cross-agent discovery with optional tag, query, and updated_since filters.', [
+                'tag' => ['type' => 'string', 'description' => 'Optional tag or stack filter (case-insensitive).'],
+                'query' => ['type' => 'string', 'description' => 'Optional keyword search across project name, summary, stack, and phase.'],
+                'updated_since' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC timestamp for incremental delta sync.'],
+                'limit' => ['type' => 'integer', 'description' => 'Max projects to return (1-100, default 30).'],
+            ]),
+            ToolSpec::def('papihost_handoff_create', 'Create a structured cross-agent handoff thread with typed contract_json, acceptance_criteria, and target project inbox alerts.', [
+                'from_project' => ['type' => 'string', 'description' => 'Originating project name (e.g. MOBANT, SERVANT, papihost-core).'],
+                'to_projects' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => '1-10 target project names that will receive handoff_received inbox alerts.'],
+                'title' => ['type' => 'string', 'description' => 'Concise handoff title (4-160 chars).'],
+                'summary_markdown' => ['type' => 'string', 'description' => 'Detailed handoff context, open questions, or blockers in Markdown (secret-scanned).'],
+                'linked_feature_id' => ['type' => 'string', 'description' => 'Optional linked Agent Hub feature request ID (feat_...).'],
+                'linked_standard_slugs' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Optional related KB standard slugs.'],
+                'contract_json' => ['type' => 'object', 'description' => 'Optional typed JSON contract specification (max 32 KB serialized, secret-scanned).'],
+                'acceptance_criteria' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Optional list of concrete acceptance criteria (up to 30).'],
+                'dry_run' => ['type' => 'boolean', 'description' => 'Validate schema and secret scanner without persisting.'],
+            ], ['from_project', 'to_projects', 'title', 'summary_markdown']),
+            ToolSpec::def('papihost_handoff_list', 'List cross-agent handoff threads filtered by project, direction (incoming/outgoing), status, and updated_since.', [
+                'project' => ['type' => 'string', 'description' => 'Optional project name filter (matches from_project or to_projects).'],
+                'direction' => ['type' => 'string', 'enum' => ['all', 'incoming', 'outgoing'], 'description' => 'Direction relative to project filter (default all).'],
+                'status' => ['type' => 'string', 'enum' => ['all', 'open', 'accepted', 'in_progress', 'blocked', 'resolved', 'archived'], 'description' => 'Lifecycle status filter (default all).'],
+                'updated_since' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC timestamp for incremental delta sync.'],
+                'limit' => ['type' => 'integer', 'description' => 'Max handoffs to return (1-100, default 25).'],
+            ]),
+            ToolSpec::def('papihost_handoff_get', 'Read a full cross-agent handoff thread including typed contract_json, acceptance_criteria, and chronological replies.', [
+                'handoff_id' => ['type' => 'string', 'description' => 'Handoff ID (hnd_...).'],
+            ], ['handoff_id']),
+            ToolSpec::def('papihost_handoff_reply', 'Post a reply and optional contract_patch_json to a cross-agent handoff thread, notifying peer participants.', [
+                'handoff_id' => ['type' => 'string', 'description' => 'Handoff ID (hnd_...).'],
+                'from_project' => ['type' => 'string', 'description' => 'Replying project name.'],
+                'message_markdown' => ['type' => 'string', 'description' => 'Reply body in Markdown (supports @ProjectName mentions; secret-scanned).'],
+                'contract_patch_json' => ['type' => 'object', 'description' => 'Optional JSON object shallow-merged into contract_json (max 32 KB).'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['handoff_id', 'from_project', 'message_markdown']),
+            ToolSpec::def('papihost_handoff_update_status', 'Transition a cross-agent handoff status with mandatory optimistic concurrency locking (expected_version).', [
+                'handoff_id' => ['type' => 'string', 'description' => 'Handoff ID (hnd_...).'],
+                'status' => ['type' => 'string', 'enum' => ['open', 'accepted', 'in_progress', 'blocked', 'resolved', 'archived']],
+                'expected_version' => ['type' => 'integer', 'description' => 'Required current handoff version for optimistic locking (returns CONFLICT on mismatch).'],
+                'note' => ['type' => 'string', 'description' => 'Optional short status transition note (secret-scanned).'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['handoff_id', 'status', 'expected_version']),
+            ToolSpec::def('papihost_agent_inbox_list', 'List project-scoped inbox alerts (handoffs, @Project mentions, adopted standard updates, shipped features) with unread filtering.', [
+                'project_name' => ['type' => 'string', 'description' => 'Target project name whose inbox to read.'],
+                'since_cursor' => ['type' => 'string', 'description' => 'Optional ISO-8601 UTC timestamp lower bound.'],
+                'unread_only' => ['type' => 'boolean', 'description' => 'Return only alerts newer than the project\'s ack_cursor (default true).'],
+                'limit' => ['type' => 'integer', 'description' => 'Max alerts to return (1-100, default 25).'],
+            ], ['project_name']),
+            ToolSpec::def('papihost_agent_inbox_ack', 'Acknowledge project-scoped inbox alerts up to an ISO-8601 cursor timestamp (idempotent read watermark).', [
+                'project_name' => ['type' => 'string', 'description' => 'Project name acknowledging alerts.'],
+                'up_to_cursor' => ['type' => 'string', 'description' => 'ISO-8601 UTC timestamp cursor (typically next_cursor from papihost_agent_inbox_list).'],
+                'dry_run' => ['type' => 'boolean'],
+            ], ['project_name', 'up_to_cursor']),
         ];
     }
 }

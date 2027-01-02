@@ -422,7 +422,7 @@ test('generateConfigPhpContent and buildPhpSrcZip emit custom forms.email_aliase
   assert.ok(cfg.includes("'url' => 'https://hooks.slack.example/services/a/b/c',"));
 });
 
-test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 161-tool parity with php-src/src/McpServer.php', () => {
+test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 172-tool parity with php-src/src/McpServer.php', () => {
   const mcpServerPhp = readPhpSrcFile('src/McpServer.php');
   assert.ok(mcpServerPhp);
   const validatorPhp = readPhpSrcFile('src/Core/BinaryUploadValidator.php');
@@ -458,9 +458,9 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 161-tool parity with php-sr
   const phpToolNames = [...corePhpTools, ...groupPhpTools];
   const docToolNames = PHP_MCP_TOOLS.map((t) => t.name);
 
-  assert.equal(phpToolNames.length, 161, `Expected 161 tools across McpServer.php + src/Actions/*ActionGroup.php, found ${phpToolNames.length}`);
-  assert.equal(new Set(phpToolNames).size, 161, 'Duplicate MCP tool definitions detected across McpServer.php and ActionGroups');
-  assert.equal(docToolNames.length, 161, `Expected 161 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
+  assert.equal(phpToolNames.length, 172, `Expected 172 tools across McpServer.php + src/Actions/*ActionGroup.php, found ${phpToolNames.length}`);
+  assert.equal(new Set(phpToolNames).size, 172, 'Duplicate MCP tool definitions detected across McpServer.php and ActionGroups');
+  assert.equal(docToolNames.length, 172, `Expected 172 tools in PHP_MCP_TOOLS, found ${docToolNames.length}`);
 
   const docSet = new Set(docToolNames);
   const phpSet = new Set(phpToolNames);
@@ -495,8 +495,8 @@ test('PHP_MCP_TOOLS in mcpDocsData.ts achieves exact 161-tool parity with php-sr
   );
   assert.equal(
     PHP_MCP_TOOLS.filter((t) => t.category === 'hub').length,
-    20,
-    'Expected 20 documented Shared Agent Hub tools'
+    31,
+    'Expected 31 documented Shared Agent Hub tools'
   );
 
   const wsPhp = readPhpSrcFile('src/WorkspaceManager.php');
@@ -952,13 +952,13 @@ test('PHP modular Actions\\ActionRegistry and domain ActionGroupInterface module
   );
   assert.ok(allRestActions.length >= 150, `Expected >= 150 total REST actions, found ${allRestActions.length}`);
 
-  // Exact RBAC and write-action parity with v1.7.0 ActionGroups
-  assert.equal(allWriteActions.length, 77, `Expected 77 total write actions, found ${allWriteActions.length}`);
-  assert.equal(new Set(allWriteActions).size, 77, 'Duplicate write actions detected');
+  // Exact RBAC and write-action parity with v1.8.0 ActionGroups
+  assert.equal(allWriteActions.length, 82, `Expected 82 total write actions, found ${allWriteActions.length}`);
+  assert.equal(new Set(allWriteActions).size, 82, 'Duplicate write actions detected');
   assert.equal(allRootAdmin.length, 55, `Expected 55 total root_admin-only tools, found ${allRootAdmin.length}`);
   assert.equal(new Set(allRootAdmin).size, 55, 'Duplicate root_admin-only tools detected');
-  assert.equal(allMemberAllowed.length, 66, `Expected 66 total member-allowed tools, found ${allMemberAllowed.length}`);
-  assert.equal(new Set(allMemberAllowed).size, 66, 'Duplicate member-allowed tools detected');
+  assert.equal(allMemberAllowed.length, 77, `Expected 77 total member-allowed tools, found ${allMemberAllowed.length}`);
+  assert.equal(new Set(allMemberAllowed).size, 77, 'Duplicate member-allowed tools detected');
 
   // Strict security invariant: no tool can ever be both root_admin-only and member-allowed
   const rootSet = new Set(allRootAdmin);
@@ -1141,7 +1141,7 @@ test('PHP v1.7.0 implements incremental VFS sync, batch stat/presign, server-sid
   assert.ok(fc.content.includes('verifyAndConsumeLinkShare('));
   assert.ok(fc.content.includes("share_id"));
 
-  assert.ok(mcpProto && mcpProto.content.includes("SERVER_VERSION = '1.7.0'"));
+  assert.ok(mcpProto && mcpProto.content.includes("SERVER_VERSION = '1.8.0'"));
   assert.ok(mcpSrv);
   assert.ok(mcpSrv.content.includes("'vfs_incremental_sync' =>"));
   assert.ok(mcpSrv.content.includes("'vfs_batch_ops' =>"));
@@ -1161,6 +1161,72 @@ test('PHP v1.7.0 implements incremental VFS sync, batch stat/presign, server-sid
   const zipBuf = await buildPhpSrcZip();
   const zip = await JSZip.loadAsync(zipBuf);
   assert.ok('papihost-php/src/WorkspaceShareManager.php' in zip.files);
+});
+
+test('PHP v1.8.0 implements cross-project profiles, typed handoffs, project-scoped inbox, and machine-readable schema changelog', async () => {
+  const collabMgr = readPhpSrcFile('src/AgentHubCollabManager.php');
+  const hubMgr = readPhpSrcFile('src/AgentHubManager.php');
+  const hubGroup = readPhpSrcFile('src/Actions/HubActionGroup.php');
+  const registry = readPhpSrcFile('src/Actions/ActionRegistry.php');
+  const container = readPhpSrcFile('src/Core/ServiceContainer.php');
+  const mcpProto = readPhpSrcFile('src/McpProtocol.php');
+  const mcpSrv = readPhpSrcFile('src/McpServer.php');
+  const v180Test = readPhpSrcFile('tests/v180_collab_test.php');
+
+  assert.ok(collabMgr, 'Expected php-src/src/AgentHubCollabManager.php to exist');
+  assert.ok(collabMgr.content.includes('declare(strict_types=1);'));
+  assert.ok(collabMgr.content.includes('function registerProjectProfile('));
+  assert.ok(collabMgr.content.includes('function getProjectProfile('));
+  assert.ok(collabMgr.content.includes('function listProjectProfiles('));
+  assert.ok(collabMgr.content.includes('function createHandoff('));
+  assert.ok(collabMgr.content.includes('function listHandoffs('));
+  assert.ok(collabMgr.content.includes('function getHandoff('));
+  assert.ok(collabMgr.content.includes('function replyHandoff('));
+  assert.ok(collabMgr.content.includes('function updateHandoffStatus('));
+  assert.ok(collabMgr.content.includes('function listInbox('));
+  assert.ok(collabMgr.content.includes('function ackInbox('));
+  assert.ok(collabMgr.content.includes('function getDigestCollaborationSummary('));
+  assert.ok(collabMgr.content.includes('f.use_case_project'));
+  assert.ok(collabMgr.content.includes('v.project_name'));
+
+  assert.ok(hubMgr && hubMgr.content.includes('public function openHubConnection('));
+  assert.ok(hubMgr.content.includes('public function assertCleanText('));
+  assert.ok(hubMgr.content.includes('public function normalizeIsoTimestamp('));
+
+  assert.ok(container && container.content.includes('function hubCollab(): AgentHubCollabManager'));
+
+  assert.ok(registry);
+  for (const prefix of ['papihost_project_', 'papihost_handoff_', 'papihost_agent_inbox_', 'papihost_schema_']) {
+    assert.ok(registry.content.includes(`'${prefix}' => HubActionGroup::class`), `ActionRegistry missing ${prefix}`);
+  }
+
+  assert.ok(hubGroup && hubGroup.content.includes('private function buildEnrichedDigest('));
+  assert.ok(hubGroup.content.includes("'hub.schema.changelog'"));
+  assert.ok(hubGroup.content.includes("'for_project'"));
+
+  assert.ok(mcpProto);
+  assert.ok(mcpProto.content.includes("SERVER_VERSION = '1.8.0'"));
+  assert.ok(mcpProto.content.includes("LATEST_BREAKING_CHANGE_VERSION = '1.6.1'"));
+  assert.ok(mcpProto.content.includes('public static function getSchemaChangelog('));
+
+  assert.ok(mcpSrv);
+  assert.ok(mcpSrv.content.includes("'latest_breaking_change_version' => McpProtocol::LATEST_BREAKING_CHANGE_VERSION"));
+  assert.ok(mcpSrv.content.includes("'hub_project_profiles' => true"));
+  assert.ok(mcpSrv.content.includes("'hub_handoffs' => true"));
+  assert.ok(mcpSrv.content.includes("'hub_project_inbox' => true"));
+  assert.ok(mcpSrv.content.includes("'tool_schema_changelog' => true"));
+
+  assert.ok(v180Test, 'Expected php-src/tests/v180_collab_test.php to exist');
+  assert.ok(v180Test.content.includes('declare(strict_types=1);'));
+  assert.ok(v180Test.content.includes("PHP_SAPI !== 'cli'"));
+
+  const upgradePaths = new Set(buildAgentUpgradeFiles().map((f) => f.path));
+  assert.ok(upgradePaths.has('src/AgentHubCollabManager.php'));
+  assert.equal(upgradePaths.has('tests/v180_collab_test.php'), false);
+
+  const zipBuf = await buildPhpSrcZip();
+  const zip = await JSZip.loadAsync(zipBuf);
+  assert.ok('papihost-php/src/AgentHubCollabManager.php' in zip.files);
 });
 
 

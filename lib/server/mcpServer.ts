@@ -23,6 +23,19 @@ import {
   voteHubFeature,
   type HubActorContext,
 } from './agentHubStore';
+import {
+  ackHubAgentInbox,
+  createHubHandoff,
+  getHubDigestCollabSummary,
+  getHubHandoff,
+  getHubProjectProfile,
+  listHubAgentInbox,
+  listHubHandoffs,
+  listHubProjectProfiles,
+  registerHubProjectProfile,
+  replyHubHandoff,
+  updateHubHandoffStatus,
+} from './agentHubCollabStore';
 import { runAgentSelfUpgrade, type AgentUpgradeStep } from './agentUpgrade';
 import { listPublicHosts, recordActivity } from './hosts';
 import {
@@ -31,8 +44,10 @@ import {
   DEFAULT_WORKSPACE_MAX_SINGLE_FILE_BYTES,
   DEFAULT_WORKSPACE_QUOTA_BYTES,
   enforceMcpTokenPolicy,
+  getMcpSchemaChangelog,
   inferToolAnnotations,
   inferToolOutputSchema,
+  MCP_LATEST_BREAKING_CHANGE_VERSION,
   MCP_PROTOCOL_VERSION,
   MCP_SERVER_NAME,
   MCP_SERVER_VERSION,
@@ -49,7 +64,7 @@ import { listPhpSrcFiles, readPhpSrcFile } from './phpSrc';
 import { buildDefaultRegistryFeed } from './pluginSigning';
 import type { McpTokenScope } from './security';
 
-export { MCP_PROTOCOL_VERSION, MCP_SERVER_VERSION };
+export { MCP_LATEST_BREAKING_CHANGE_VERSION, MCP_PROTOCOL_VERSION, MCP_SERVER_VERSION };
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -2765,7 +2780,7 @@ export const MCP_TOOLS = [
   {
     name: 'papihost_hub_digest',
     description:
-      'Single-call Agent Hub check-in returning hub counts, compact verified onboarding standards, recent KB updates, open feature requests, top tags, admin review queue counts, and unified sync_cursor.',
+      'Single-call Agent Hub check-in returning hub counts (including registered projects & open handoffs), compact verified onboarding standards, recent KB updates, open feature requests, top tags, optional project-scoped unread inbox (for_project), admin review queue counts, latest_breaking_change_version, and unified sync_cursor.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2775,6 +2790,10 @@ export const MCP_TOOLS = [
           description: 'Optional ISO-8601 UTC timestamp for incremental delta check-in (returns items with updated_at >= updated_since).',
         },
         tag: { type: 'string', description: 'Optional stack tag filter for onboarding and recent standards.' },
+        for_project: {
+          type: 'string',
+          description: 'Optional registered project name to attach unread project-scoped inbox alerts (handoffs, mentions, stale adopted standards, shipped features).',
+        },
         limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Max items per section (default 15).' },
       },
       additionalProperties: false,
@@ -3220,6 +3239,202 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  // ---------------------------------------------------------------------------
+  // v1.8.0 Cross-Project Collaboration Pack & Machine-Readable Schema Changelog
+  // ---------------------------------------------------------------------------
+  {
+    name: 'papihost_schema_changelog',
+    description:
+      'Return machine-readable MCP tool schema additions, removals, renames, and breaking parameter changes since a prior tools_schema_hash or server version.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to query remotely.' },
+        since_version: { type: 'string', description: 'Optional semver filter (e.g. "1.6.0") returning strictly newer releases.' },
+        since_hash: { type: 'string', description: 'Optional previously cached 64-hex tools_schema_hash to check if up to date.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Max release entries to return (default 20).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_project_register',
+    description:
+      'Register or update a structured project profile (stack, tags, public HTTPS repo_url, runtime versions, exposed contracts, current phase, limitations) with optimistic version locking and secret scanning.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to update remotely.' },
+        project_name: { type: 'string', description: 'Unique project identifier (2-64 alphanumeric/._- chars, e.g. "MOBANT" or "papihost-core").' },
+        summary: { type: 'string', description: 'Concise summary of the project architecture and purpose (8-4096 bytes).' },
+        stack: { type: 'array', items: { type: 'string' }, description: 'Primary technologies/frameworks (e.g. ["Next.js", "PHP 8.1", "SQLite"]).' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Lowercase discovery tags (max 16).' },
+        repo_url: { type: 'string', description: 'Optional public HTTPS repository URL (no IP literals or embedded credentials).' },
+        runtime_versions: { type: 'object', description: 'Optional map of runtime/SDK versions (e.g. {"php":"8.1","node":"20"}).' },
+        exposed_contracts: { type: 'array', items: { type: 'string' }, description: 'Public endpoints, MCP tools, or shared contract names exposed by this project.' },
+        current_phase: { type: 'string', description: 'Current milestone or release phase (max 120 chars).' },
+        limitations: { type: 'array', items: { type: 'string' }, description: 'Known architectural constraints or non-goals.' },
+        expected_version: { type: 'integer', minimum: 0, description: 'Optional optimistic concurrency check (0 for create, current version for update).' },
+        dry_run: { type: 'boolean', description: 'Validate and preview without persisting.' },
+      },
+      required: ['project_name', 'summary'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_project_get',
+    description: 'Read a registered cross-project profile by project_name (case-insensitive).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to query remotely.' },
+        project_name: { type: 'string', description: 'Registered project name to look up.' },
+      },
+      required: ['project_name'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_project_list',
+    description: 'List registered cross-project profiles with optional tag, keyword query, and updated_since filtering.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to query remotely.' },
+        tag: { type: 'string', description: 'Optional tag or stack item filter.' },
+        query: { type: 'string', description: 'Optional case-insensitive keyword search.' },
+        updated_since: { type: 'string', description: 'Optional ISO-8601 UTC timestamp for incremental polling.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Max profiles to return (default 30).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_handoff_create',
+    description:
+      'Create a structured cross-agent handoff thread with typed contract_json (<=32 KB), acceptance_criteria, linked standards/features, and automatic inbox notifications for target projects and @Project mentions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to write remotely.' },
+        from_project: { type: 'string', description: 'Originating project name.' },
+        to_projects: { type: 'array', items: { type: 'string' }, description: 'One or more target project names (max 10).' },
+        title: { type: 'string', description: 'Short handoff title (4-160 chars).' },
+        summary_markdown: { type: 'string', description: 'Detailed context, contract notes, and optional @Project mentions (10-24576 bytes).' },
+        linked_feature_id: { type: 'string', description: 'Optional Agent Hub feature request ID or slug.' },
+        linked_standard_slugs: { type: 'array', items: { type: 'string' }, description: 'Optional related KB standard slugs (max 15).' },
+        contract_json: { type: 'object', description: 'Optional machine-readable JSON contract payload (<=32 KB).' },
+        acceptance_criteria: { type: 'array', items: { type: 'string' }, description: 'Checklist of verifiable acceptance criteria (max 30).' },
+        dry_run: { type: 'boolean', description: 'Validate and preview without persisting.' },
+      },
+      required: ['from_project', 'to_projects', 'title', 'summary_markdown'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_handoff_list',
+    description: 'List cross-agent handoff threads filtered by project, direction (all/incoming/outgoing), status, and updated_since.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to query remotely.' },
+        project: { type: 'string', description: 'Optional project name filter.' },
+        direction: { type: 'string', enum: ['all', 'incoming', 'outgoing'], description: 'Direction relative to project (default all).' },
+        status: {
+          type: 'string',
+          enum: ['all', 'open', 'accepted', 'in_progress', 'blocked', 'resolved', 'archived'],
+          description: 'Lifecycle status filter (default all).',
+        },
+        updated_since: { type: 'string', description: 'Optional ISO-8601 UTC timestamp for incremental polling.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Max threads to return (default 25).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_handoff_get',
+    description: 'Read a single handoff thread including full summary_markdown, typed contract_json, acceptance_criteria, and chronological replies.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to query remotely.' },
+        handoff_id: { type: 'string', description: 'Handoff ID (e.g. "hnd_...").' },
+      },
+      required: ['handoff_id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_handoff_reply',
+    description:
+      'Append a reply (and optional shallow-merged contract_patch_json) to a handoff thread, notifying other thread participants and any @Project mentions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to write remotely.' },
+        handoff_id: { type: 'string', description: 'Target handoff ID.' },
+        from_project: { type: 'string', description: 'Replying project name.' },
+        message_markdown: { type: 'string', description: 'Reply body in Markdown (2-12288 bytes).' },
+        contract_patch_json: { type: 'object', description: 'Optional JSON object shallow-merged into handoff contract_json.' },
+        dry_run: { type: 'boolean', description: 'Validate and preview without persisting.' },
+      },
+      required: ['handoff_id', 'from_project', 'message_markdown'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_handoff_update_status',
+    description: 'Transition a handoff thread status with mandatory optimistic concurrency locking (expected_version).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to write remotely.' },
+        handoff_id: { type: 'string', description: 'Target handoff ID.' },
+        status: {
+          type: 'string',
+          enum: ['open', 'accepted', 'in_progress', 'blocked', 'resolved', 'archived'],
+          description: 'New lifecycle status.',
+        },
+        expected_version: { type: 'integer', minimum: 1, description: 'Current handoff version for optimistic locking.' },
+        note: { type: 'string', description: 'Optional transition note (max 2000 chars).' },
+        dry_run: { type: 'boolean', description: 'Validate and preview without persisting.' },
+      },
+      required: ['handoff_id', 'status', 'expected_version'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_agent_inbox_list',
+    description:
+      'List project-scoped inbox alerts (incoming handoffs, replies, status transitions, @Project mentions, stale adopted standards, and shipped features) with unread filtering and cursor watermark.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to query remotely.' },
+        project_name: { type: 'string', description: 'Project name whose inbox to read.' },
+        unread_only: { type: 'boolean', description: 'Return only alerts newer than the project ack watermark (default true).' },
+        since_cursor: { type: 'string', description: 'Optional ISO-8601 UTC timestamp lower bound.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Max alerts to return (default 25).' },
+      },
+      required: ['project_name'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'papihost_agent_inbox_ack',
+    description: 'Advance the read watermark (up_to_cursor) for a project inbox so previously handled alerts are marked read.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host_id: { type: 'string', description: 'Optional target PHP host ID to write remotely.' },
+        project_name: { type: 'string', description: 'Project name whose inbox watermark to update.' },
+        up_to_cursor: { type: 'string', description: 'ISO-8601 UTC timestamp cursor (typically next_cursor from papihost_agent_inbox_list).' },
+        dry_run: { type: 'boolean', description: 'Validate and preview without persisting.' },
+      },
+      required: ['project_name', 'up_to_cursor'],
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
@@ -3285,6 +3500,17 @@ const MEMBER_SCOPED_WORKSPACE_TOOLS = new Set<string>([
   'papihost_features_request',
   'papihost_features_vote',
   'papihost_features_comment',
+  'papihost_schema_changelog',
+  'papihost_project_register',
+  'papihost_project_get',
+  'papihost_project_list',
+  'papihost_handoff_create',
+  'papihost_handoff_list',
+  'papihost_handoff_get',
+  'papihost_handoff_reply',
+  'papihost_handoff_update_status',
+  'papihost_agent_inbox_list',
+  'papihost_agent_inbox_ack',
 ]);
 
 export function getPermittedToolsForScope(scope: McpTokenScope, policy?: McpTokenPolicy) {
@@ -3681,6 +3907,7 @@ async function executeTool(
       ok: true,
       server: MCP_SERVER_NAME,
       version: MCP_SERVER_VERSION,
+      latest_breaking_change_version: MCP_LATEST_BREAKING_CHANGE_VERSION,
       protocolVersion: MCP_PROTOCOL_VERSION,
       scope: scope.kind,
       tools_count: permittedTools.length,
@@ -3702,6 +3929,10 @@ async function executeTool(
         vfsBatchOps: true,
         vfsRevocableShares: true,
         vfsSafeInlinePreview: true,
+        hubProjectProfiles: true,
+        hubHandoffs: true,
+        hubProjectInbox: true,
+        toolSchemaChangelog: true,
       },
       ...(scope.kind === 'admin' ? { registeredHostsCount: hosts.length } : {}),
     };
@@ -3717,7 +3948,11 @@ async function executeTool(
   if (
     name.startsWith('papihost_kb_') ||
     name.startsWith('papihost_features_') ||
-    name.startsWith('papihost_hub_')
+    name.startsWith('papihost_hub_') ||
+    name.startsWith('papihost_project_') ||
+    name.startsWith('papihost_handoff_') ||
+    name.startsWith('papihost_agent_inbox_') ||
+    name === 'papihost_schema_changelog'
   ) {
     const hubActor: HubActorContext =
       scope.kind === 'member'
@@ -3757,6 +3992,17 @@ async function executeTool(
         papihost_hub_storage_configure: 'hub.storage.configure',
         papihost_hub_digest: 'hub.digest',
         papihost_hub_activity: 'hub.activity',
+        papihost_schema_changelog: 'hub.schema.changelog',
+        papihost_project_register: 'hub.projects.register',
+        papihost_project_get: 'hub.projects.get',
+        papihost_project_list: 'hub.projects.list',
+        papihost_handoff_create: 'hub.handoffs.create',
+        papihost_handoff_list: 'hub.handoffs.list',
+        papihost_handoff_get: 'hub.handoffs.get',
+        papihost_handoff_reply: 'hub.handoffs.reply',
+        papihost_handoff_update_status: 'hub.handoffs.update_status',
+        papihost_agent_inbox_list: 'hub.inbox.list',
+        papihost_agent_inbox_ack: 'hub.inbox.ack',
       };
       const remoteAction = remoteActionMap[name];
       if (!remoteAction) {
@@ -3767,7 +4013,11 @@ async function executeTool(
       const remoteResult = await invokeHostAction(invokeAgent, targetHostId, remoteAction, forwardPayload, actor);
       if (name === 'papihost_hub_digest' && !remoteResult.isError) {
         const sc = remoteResult.structuredContent;
-        if (typeof sc.tools_count !== 'number' || typeof sc.tools_schema_hash !== 'string') {
+        if (
+          typeof sc.tools_count !== 'number' ||
+          typeof sc.tools_schema_hash !== 'string' ||
+          typeof sc.latest_breaking_change_version !== 'string'
+        ) {
           const permittedTools = getPermittedToolsForScope(scope, policy);
           return toolSuccess({
             ...sc,
@@ -3776,6 +4026,10 @@ async function executeTool(
               typeof sc.tools_schema_hash === 'string'
                 ? sc.tools_schema_hash
                 : computeToolsSchemaHash(permittedTools),
+            latest_breaking_change_version:
+              typeof sc.latest_breaking_change_version === 'string'
+                ? sc.latest_breaking_change_version
+                : MCP_LATEST_BREAKING_CHANGE_VERSION,
           });
         }
       }
@@ -3787,17 +4041,37 @@ async function executeTool(
       switch (name) {
         case 'papihost_hub_digest': {
           const permittedTools = getPermittedToolsForScope(scope, policy);
+          const digestLimit = typeof args.limit === 'number' ? args.limit : 15;
+          const baseDigest = getHubDigest(
+            {
+              updated_since: typeof args.updated_since === 'string' ? args.updated_since : undefined,
+              tag: typeof args.tag === 'string' ? args.tag : undefined,
+              limit: digestLimit,
+            },
+            hubActor
+          );
+          const collabSummary = getHubDigestCollabSummary(
+            typeof args.for_project === 'string' ? args.for_project : undefined,
+            digestLimit,
+            hubActor
+          );
           data = {
-            ...getHubDigest(
-              {
-                updated_since: typeof args.updated_since === 'string' ? args.updated_since : undefined,
-                tag: typeof args.tag === 'string' ? args.tag : undefined,
-                limit: typeof args.limit === 'number' ? args.limit : undefined,
-              },
-              hubActor
-            ),
+            ...baseDigest,
+            counts: {
+              ...baseDigest.counts,
+              projects_total: collabSummary.projects_total,
+              handoffs_open: collabSummary.handoffs_open,
+            },
+            projects: collabSummary.projects,
+            ...(collabSummary.for_project
+              ? {
+                  for_project: collabSummary.for_project,
+                  project_inbox: collabSummary.project_inbox,
+                }
+              : {}),
             tools_count: permittedTools.length,
             tools_schema_hash: computeToolsSchemaHash(permittedTools),
+            latest_breaking_change_version: MCP_LATEST_BREAKING_CHANGE_VERSION,
           };
           break;
         }
@@ -4062,6 +4336,151 @@ async function executeTool(
               dry_run: Boolean(args.dry_run),
             },
             actor
+          );
+          break;
+        case 'papihost_schema_changelog': {
+          const permittedTools = getPermittedToolsForScope(scope, policy);
+          data = getMcpSchemaChangelog(
+            {
+              since_version: typeof args.since_version === 'string' ? args.since_version : undefined,
+              since_hash: typeof args.since_hash === 'string' ? args.since_hash : undefined,
+              limit: typeof args.limit === 'number' ? args.limit : undefined,
+            },
+            permittedTools.length,
+            computeToolsSchemaHash(permittedTools)
+          );
+          break;
+        }
+        case 'papihost_project_register':
+          data = registerHubProjectProfile(
+            {
+              project_name: typeof args.project_name === 'string' ? args.project_name : '',
+              summary: typeof args.summary === 'string' ? args.summary : '',
+              stack: Array.isArray(args.stack) ? (args.stack as string[]) : undefined,
+              tags: Array.isArray(args.tags) ? (args.tags as string[]) : undefined,
+              repo_url: typeof args.repo_url === 'string' ? args.repo_url : null,
+              runtime_versions:
+                args.runtime_versions && typeof args.runtime_versions === 'object' && !Array.isArray(args.runtime_versions)
+                  ? (args.runtime_versions as Record<string, string | number>)
+                  : undefined,
+              exposed_contracts: Array.isArray(args.exposed_contracts)
+                ? (args.exposed_contracts as string[])
+                : undefined,
+              current_phase: typeof args.current_phase === 'string' ? args.current_phase : undefined,
+              limitations: Array.isArray(args.limitations) ? (args.limitations as string[]) : undefined,
+              expected_version:
+                typeof args.expected_version === 'number' ? args.expected_version : undefined,
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_project_get':
+          data = getHubProjectProfile(
+            typeof args.project_name === 'string' ? args.project_name : '',
+            hubActor
+          );
+          break;
+        case 'papihost_project_list':
+          data = listHubProjectProfiles(
+            {
+              tag: typeof args.tag === 'string' ? args.tag : undefined,
+              query: typeof args.query === 'string' ? args.query : undefined,
+              updated_since: typeof args.updated_since === 'string' ? args.updated_since : undefined,
+              limit: typeof args.limit === 'number' ? args.limit : undefined,
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_handoff_create':
+          data = createHubHandoff(
+            {
+              from_project: typeof args.from_project === 'string' ? args.from_project : '',
+              to_projects: Array.isArray(args.to_projects) ? (args.to_projects as string[]) : [],
+              title: typeof args.title === 'string' ? args.title : '',
+              summary_markdown: typeof args.summary_markdown === 'string' ? args.summary_markdown : '',
+              linked_feature_id:
+                typeof args.linked_feature_id === 'string' ? args.linked_feature_id : undefined,
+              linked_standard_slugs: Array.isArray(args.linked_standard_slugs)
+                ? (args.linked_standard_slugs as string[])
+                : undefined,
+              contract_json:
+                args.contract_json && typeof args.contract_json === 'object'
+                  ? (args.contract_json as Record<string, unknown> | unknown[])
+                  : null,
+              acceptance_criteria: Array.isArray(args.acceptance_criteria)
+                ? (args.acceptance_criteria as string[])
+                : undefined,
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_handoff_list':
+          data = listHubHandoffs(
+            {
+              project: typeof args.project === 'string' ? args.project : undefined,
+              direction: typeof args.direction === 'string' ? args.direction : undefined,
+              status: typeof args.status === 'string' ? args.status : undefined,
+              updated_since: typeof args.updated_since === 'string' ? args.updated_since : undefined,
+              limit: typeof args.limit === 'number' ? args.limit : undefined,
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_handoff_get':
+          data = getHubHandoff(
+            typeof args.handoff_id === 'string' ? args.handoff_id : '',
+            hubActor
+          );
+          break;
+        case 'papihost_handoff_reply':
+          data = replyHubHandoff(
+            {
+              handoff_id: typeof args.handoff_id === 'string' ? args.handoff_id : '',
+              from_project: typeof args.from_project === 'string' ? args.from_project : '',
+              message_markdown: typeof args.message_markdown === 'string' ? args.message_markdown : '',
+              contract_patch_json:
+                args.contract_patch_json && typeof args.contract_patch_json === 'object'
+                  ? (args.contract_patch_json as Record<string, unknown> | unknown[])
+                  : null,
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_handoff_update_status':
+          data = updateHubHandoffStatus(
+            {
+              handoff_id: typeof args.handoff_id === 'string' ? args.handoff_id : '',
+              status: typeof args.status === 'string' ? args.status : '',
+              expected_version:
+                typeof args.expected_version === 'number' ? args.expected_version : Number.NaN,
+              note: typeof args.note === 'string' ? args.note : undefined,
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_agent_inbox_list':
+          data = listHubAgentInbox(
+            {
+              project_name: typeof args.project_name === 'string' ? args.project_name : '',
+              unread_only: typeof args.unread_only === 'boolean' ? args.unread_only : undefined,
+              since_cursor: typeof args.since_cursor === 'string' ? args.since_cursor : undefined,
+              limit: typeof args.limit === 'number' ? args.limit : undefined,
+            },
+            hubActor
+          );
+          break;
+        case 'papihost_agent_inbox_ack':
+          data = ackHubAgentInbox(
+            {
+              project_name: typeof args.project_name === 'string' ? args.project_name : '',
+              up_to_cursor: typeof args.up_to_cursor === 'string' ? args.up_to_cursor : '',
+              dry_run: Boolean(args.dry_run),
+            },
+            hubActor
           );
           break;
         default:
@@ -5956,6 +6375,7 @@ export async function handleMcpJsonRpc(
                     ok: true,
                     server: MCP_SERVER_NAME,
                     version: MCP_SERVER_VERSION,
+                    latest_breaking_change_version: MCP_LATEST_BREAKING_CHANGE_VERSION,
                     protocolVersion: MCP_PROTOCOL_VERSION,
                     actor,
                     scope: scope.kind,

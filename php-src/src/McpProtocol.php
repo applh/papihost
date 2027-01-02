@@ -12,7 +12,8 @@ final class McpProtocol
 {
     public const PROTOCOL_VERSION = '2025-03-26';
     public const SERVER_NAME = 'papihost-php-mcp';
-    public const SERVER_VERSION = '1.7.0';
+    public const SERVER_VERSION = '1.8.0';
+    public const LATEST_BREAKING_CHANGE_VERSION = '1.6.1';
 
     private function __construct()
     {
@@ -128,6 +129,25 @@ final class McpProtocol
         'ownerMemberId' => 'owner_member_id',
         'maxDownloads' => 'max_downloads',
         'shareId' => 'share_id',
+        'repoUrl' => 'repo_url',
+        'runtimeVersions' => 'runtime_versions',
+        'exposedContracts' => 'exposed_contracts',
+        'currentPhase' => 'current_phase',
+        'fromProject' => 'from_project',
+        'toProjects' => 'to_projects',
+        'linkedFeatureId' => 'linked_feature_id',
+        'linkedStandardSlugs' => 'linked_standard_slugs',
+        'contractJson' => 'contract_json',
+        'contractPatchJson' => 'contract_patch_json',
+        'summaryMarkdown' => 'summary_markdown',
+        'messageMarkdown' => 'message_markdown',
+        'acceptanceCriteria' => 'acceptance_criteria',
+        'handoffId' => 'handoff_id',
+        'forProject' => 'for_project',
+        'unreadOnly' => 'unread_only',
+        'upToCursor' => 'up_to_cursor',
+        'sinceHash' => 'since_hash',
+        'sinceVersion' => 'since_version',
     ];
 
     /**
@@ -415,6 +435,9 @@ final class McpProtocol
         if (array_key_exists('id', $rawArgs) && !array_key_exists('share_id', $normalized) && str_contains($toolName, '_share_')) {
             $normalized['share_id'] = $rawArgs['id'];
         }
+        if (array_key_exists('id', $rawArgs) && !array_key_exists('handoff_id', $normalized) && str_contains($toolName, '_handoff_')) {
+            $normalized['handoff_id'] = $rawArgs['id'];
+        }
         if (
             in_array($toolName, ['papihost_workspace_vfs_presign_download_batch', 'papihost_workspace_vfs_presign_upload_batch'], true) &&
             isset($normalized['entries']) &&
@@ -594,6 +617,9 @@ final class McpProtocol
         }
         if ($key === 'id' && str_contains($toolName, '_share_')) {
             return 'share_id';
+        }
+        if ($key === 'id' && str_contains($toolName, '_handoff_')) {
+            return 'handoff_id';
         }
         if ($key === 'items' && $toolName === 'papihost_workspace_vfs_write_batch') {
             return 'files';
@@ -871,13 +897,173 @@ final class McpProtocol
         if (str_contains($toolName, '_cron') || str_contains($toolName, '_heartbeat') || str_contains($toolName, '_notfound')) {
             return 'cron';
         }
-        if (str_contains($toolName, '_kb_') || str_contains($toolName, '_features_') || str_contains($toolName, '_hub_')) {
+        if (
+            str_contains($toolName, '_kb_') ||
+            str_contains($toolName, '_features_') ||
+            str_contains($toolName, '_hub_') ||
+            str_contains($toolName, '_project_') ||
+            str_contains($toolName, '_handoff_') ||
+            str_contains($toolName, '_agent_inbox_') ||
+            $toolName === 'papihost_schema_changelog'
+        ) {
             return 'hub';
         }
         if (str_contains($toolName, '_file') || str_contains($toolName, '_mkdir') || str_contains($toolName, '_logs')) {
             return 'files';
         }
         return null;
+    }
+
+    /**
+     * Machine-readable MCP tool schema diff and deprecation changelog (v1.8.0),
+     * paired with tools_schema_hash so clients can inspect exact additions, renames,
+     * and breaking parameter changes without diffing every tool schema.
+     *
+     * @param array<string, mixed> $filters
+     * @return array<string, mixed>
+     */
+    public static function getSchemaChangelog(
+        array $filters = [],
+        int $currentToolsCount = 0,
+        string $currentSchemaHash = ''
+    ): array {
+        $sinceVersion = ltrim(trim((string) ($filters['since_version'] ?? '')), 'v');
+        $sinceHash = strtolower(trim((string) ($filters['since_hash'] ?? '')));
+        $limit = max(1, min(50, (int) ($filters['limit'] ?? 20)));
+
+        $releases = [
+            [
+                'version' => '1.8.0',
+                'released_at' => '2027-01-01',
+                'breaking' => false,
+                'summary' => 'Cross-project multi-agent collaboration pack: structured project profiles, typed handoff threads, project-scoped digest/inbox, and machine-readable tool schema changelog.',
+                'added_tools' => [
+                    'papihost_schema_changelog',
+                    'papihost_project_register',
+                    'papihost_project_get',
+                    'papihost_project_list',
+                    'papihost_handoff_create',
+                    'papihost_handoff_list',
+                    'papihost_handoff_get',
+                    'papihost_handoff_reply',
+                    'papihost_handoff_update_status',
+                    'papihost_agent_inbox_list',
+                    'papihost_agent_inbox_ack',
+                ],
+                'removed_tools' => [],
+                'renamed_tools' => [],
+                'arg_changes' => [
+                    [
+                        'tool' => 'papihost_hub_digest',
+                        'added' => ['for_project'],
+                        'removed' => [],
+                        'renamed' => [],
+                        'breaking' => false,
+                    ],
+                ],
+            ],
+            [
+                'version' => '1.7.0',
+                'released_at' => '2027-01-01',
+                'breaking' => false,
+                'summary' => 'Incremental VFS change feeds (seq:<N> + tombstones), single-lock batch stat/presign, server-side VFS copy, revocable HMAC shares & cross-member prefix grants, and opt-in sandboxed inline preview.',
+                'added_tools' => [
+                    'papihost_workspace_vfs_changes',
+                    'papihost_workspace_vfs_stat_batch',
+                    'papihost_workspace_vfs_copy',
+                    'papihost_workspace_vfs_presign_download_batch',
+                    'papihost_workspace_vfs_presign_upload_batch',
+                    'papihost_workspace_share_create',
+                    'papihost_workspace_share_list',
+                    'papihost_workspace_share_revoke',
+                ],
+                'removed_tools' => [],
+                'renamed_tools' => [],
+                'arg_changes' => [
+                    [
+                        'tool' => 'papihost_workspace_vfs_presign_download',
+                        'added' => ['disposition', 'owner_member_id'],
+                        'removed' => [],
+                        'renamed' => [],
+                        'breaking' => false,
+                    ],
+                    [
+                        'tool' => 'papihost_workspace_vfs_read',
+                        'added' => ['owner_member_id'],
+                        'removed' => [],
+                        'renamed' => [],
+                        'breaking' => false,
+                    ],
+                    [
+                        'tool' => 'papihost_workspace_vfs_list',
+                        'added' => ['owner_member_id'],
+                        'removed' => [],
+                        'renamed' => [],
+                        'breaking' => false,
+                    ],
+                ],
+            ],
+            [
+                'version' => '1.6.1',
+                'released_at' => '2026-12-30',
+                'breaking' => true,
+                'summary' => 'Strict unknown-argument validation (-32602 VALIDATION_ERROR with additionalProperties: false), canonical SHA-256 tools_schema_hash, workspace upload limits in mcp://quotas, and tier-aware optional member_id.',
+                'added_tools' => [],
+                'removed_tools' => [],
+                'renamed_tools' => [],
+                'arg_changes' => [
+                    [
+                        'tool' => '*',
+                        'added' => [],
+                        'removed' => [],
+                        'renamed' => [],
+                        'breaking' => true,
+                        'note' => 'Unknown arguments not declared in inputSchema (or recognized camelCase aliases) now fail fast with JSON-RPC -32602 VALIDATION_ERROR.',
+                    ],
+                    [
+                        'tool' => 'papihost_plugins_validate',
+                        'added' => [],
+                        'removed' => [],
+                        'renamed' => [['from' => 'code', 'to' => 'php_code']],
+                        'breaking' => true,
+                    ],
+                    [
+                        'tool' => 'papihost_hub_digest',
+                        'added' => [],
+                        'removed' => ['project'],
+                        'renamed' => [],
+                        'breaking' => true,
+                    ],
+                ],
+            ],
+        ];
+
+        $entries = $releases;
+        if ($sinceVersion !== '') {
+            $entries = array_values(array_filter(
+                $entries,
+                static fn(array $r): bool => version_compare((string) $r['version'], $sinceVersion, '>')
+            ));
+        }
+
+        $hashMatchesCurrent = $sinceHash !== '' && $currentSchemaHash !== '' && hash_equals(strtolower($currentSchemaHash), $sinceHash);
+        if ($hashMatchesCurrent && $sinceVersion === '') {
+            $entries = [];
+        }
+
+        $entries = array_slice($entries, 0, $limit);
+
+        return [
+            'server_version' => self::SERVER_VERSION,
+            'latest_breaking_change_version' => self::LATEST_BREAKING_CHANGE_VERSION,
+            'current_tools_count' => $currentToolsCount,
+            'current_tools_schema_hash' => $currentSchemaHash !== '' ? $currentSchemaHash : null,
+            'since_version' => $sinceVersion !== '' ? $sinceVersion : null,
+            'since_hash' => $sinceHash !== '' ? $sinceHash : null,
+            'up_to_date' => $hashMatchesCurrent,
+            'count' => count($entries),
+            'entries' => $entries,
+        ];
     }
 
     /**

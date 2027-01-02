@@ -8,7 +8,9 @@ import {
   DEFAULT_WORKSPACE_MAX_SINGLE_FILE_BYTES,
   DEFAULT_WORKSPACE_QUOTA_BYTES,
   enforceMcpTokenPolicy,
+  getMcpSchemaChangelog,
   inferToolAnnotations,
+  MCP_LATEST_BREAKING_CHANGE_VERSION,
   MCP_PROTOCOL_VERSION,
   MCP_SERVER_VERSION,
   normalizeMcpArgs,
@@ -518,7 +520,8 @@ test('validateToolArguments enforces strict argument checking while preserving d
 });
 
 test('v1.7.0 MCP protocol enforces read_only, allowed_vfs_prefixes, vfs capability, aliases, and annotations for sync/batch/copy/share tools', () => {
-  assert.equal(MCP_SERVER_VERSION, '1.7.0');
+  assert.equal(MCP_SERVER_VERSION, '1.8.0');
+  assert.equal(MCP_LATEST_BREAKING_CHANGE_VERSION, '1.6.1');
 
   const roPolicy = { read_only: true };
   for (const roTool of [
@@ -654,6 +657,98 @@ test('v1.7.0 MCP protocol enforces read_only, allowed_vfs_prefixes, vfs capabili
   assert.equal(firstEntry.max_bytes, 204800);
   assert.equal(firstEntry.expected_sha256, 'a'.repeat(64));
   assert.equal(firstEntry.ttl_seconds, 86400);
+});
+
+test('v1.8.0 MCP protocol enforces hub capability, read_only guards, aliases, and machine-readable schema changelog', () => {
+  const roPolicy = { read_only: true };
+  for (const roTool of [
+    'papihost_schema_changelog',
+    'papihost_project_get',
+    'papihost_project_list',
+    'papihost_handoff_list',
+    'papihost_handoff_get',
+    'papihost_agent_inbox_list',
+  ]) {
+    assert.equal(enforceMcpTokenPolicy(roPolicy, roTool, {}).ok, true, `${roTool} must be allowed on read_only token`);
+    assert.equal(inferToolAnnotations(roTool).readOnlyHint, true, `${roTool} must advertise readOnlyHint=true`);
+  }
+
+  for (const mutTool of [
+    'papihost_project_register',
+    'papihost_handoff_create',
+    'papihost_handoff_reply',
+    'papihost_handoff_update_status',
+    'papihost_agent_inbox_ack',
+  ]) {
+    assert.equal(enforceMcpTokenPolicy(roPolicy, mutTool, {}).ok, false, `${mutTool} must be blocked on read_only token`);
+    assert.equal(
+      enforceMcpTokenPolicy(roPolicy, mutTool, { dry_run: true }).ok,
+      true,
+      `${mutTool} must allow dry_run on read_only token`
+    );
+  }
+
+  const hubOnlyPolicy = { capabilities: ['hub'] };
+  assert.equal(enforceMcpTokenPolicy(hubOnlyPolicy, 'papihost_project_list', {}).ok, true);
+  assert.equal(enforceMcpTokenPolicy(hubOnlyPolicy, 'papihost_handoff_list', {}).ok, true);
+  assert.equal(enforceMcpTokenPolicy(hubOnlyPolicy, 'papihost_agent_inbox_list', {}).ok, true);
+  assert.equal(enforceMcpTokenPolicy(hubOnlyPolicy, 'papihost_schema_changelog', {}).ok, true);
+
+  const nonHubPolicy = { capabilities: ['sqlite'] };
+  assert.equal(enforceMcpTokenPolicy(nonHubPolicy, 'papihost_project_list', {}).ok, false);
+  assert.equal(enforceMcpTokenPolicy(nonHubPolicy, 'papihost_handoff_create', {}).ok, false);
+  assert.equal(enforceMcpTokenPolicy(nonHubPolicy, 'papihost_agent_inbox_list', {}).ok, false);
+  assert.equal(enforceMcpTokenPolicy(nonHubPolicy, 'papihost_schema_changelog', {}).ok, false);
+
+  const handoffArgs = normalizeMcpArgs(
+    {
+      id: 'hnd_abc',
+      fromProject: 'papihost-core',
+      toProjects: ['MOBANT'],
+      summaryMarkdown: 'Adopt v1.8.0',
+      contractJson: { a: 1 },
+      acceptanceCriteria: ['Works'],
+    },
+    'papihost_handoff_create'
+  );
+  assert.equal(handoffArgs.handoff_id, 'hnd_abc');
+  assert.equal(handoffArgs.from_project, 'papihost-core');
+  assert.deepEqual(handoffArgs.to_projects, ['MOBANT']);
+  assert.equal(handoffArgs.summary_markdown, 'Adopt v1.8.0');
+  assert.deepEqual(handoffArgs.contract_json, { a: 1 });
+  assert.deepEqual(handoffArgs.acceptance_criteria, ['Works']);
+
+  const digestArgs = normalizeMcpArgs({ forProject: 'MOBANT' }, 'papihost_hub_digest');
+  assert.equal(digestArgs.for_project, 'MOBANT');
+
+  const fakeHash = 'b'.repeat(64);
+  const all = getMcpSchemaChangelog({}, 164, fakeHash) as {
+    server_version: string;
+    latest_breaking_change_version: string;
+    up_to_date: boolean;
+    count: number;
+    entries: Array<{ version: string; added_tools: string[] }>;
+  };
+  assert.equal(all.server_version, '1.8.0');
+  assert.equal(all.latest_breaking_change_version, '1.6.1');
+  assert.equal(all.up_to_date, false);
+  assert.equal(all.count, 3);
+  assert.equal(all.entries[0].version, '1.8.0');
+  assert.equal(all.entries[0].added_tools.length, 11);
+
+  const upToDate = getMcpSchemaChangelog({ since_hash: fakeHash }, 164, fakeHash) as {
+    up_to_date: boolean;
+    count: number;
+  };
+  assert.equal(upToDate.up_to_date, true);
+  assert.equal(upToDate.count, 0);
+
+  const since170 = getMcpSchemaChangelog({ since_version: '1.7.0' }, 164, fakeHash) as {
+    count: number;
+    entries: Array<{ version: string }>;
+  };
+  assert.equal(since170.count, 1);
+  assert.equal(since170.entries[0].version, '1.8.0');
 });
 
 

@@ -167,6 +167,17 @@ export const ALLOWED_PHP_ACTIONS = new Set([
   'hub.features.vote',
   'hub.features.comment',
   'hub.features.triage',
+  'hub.schema.changelog',
+  'hub.projects.register',
+  'hub.projects.get',
+  'hub.projects.list',
+  'hub.handoffs.create',
+  'hub.handoffs.list',
+  'hub.handoffs.get',
+  'hub.handoffs.reply',
+  'hub.handoffs.update_status',
+  'hub.inbox.list',
+  'hub.inbox.ack',
 ]);
 
 const WRITE_ACTIONS = new Set([
@@ -244,6 +255,11 @@ const WRITE_ACTIONS = new Set([
   'hub.features.vote',
   'hub.features.comment',
   'hub.features.triage',
+  'hub.projects.register',
+  'hub.handoffs.create',
+  'hub.handoffs.reply',
+  'hub.handoffs.update_status',
+  'hub.inbox.ack',
 ]);
 
 export interface PhpAgentResponse {

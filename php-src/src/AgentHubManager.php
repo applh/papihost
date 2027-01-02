@@ -2598,6 +2598,41 @@ final class AgentHubManager
         ];
     }
 
+    /**
+     * Opens and returns the active Hub PDO connection, driver name, and table prefix
+     * for modular Agent Hub collaborators (e.g. AgentHubCollabManager).
+     *
+     * @return array{pdo: PDO, driver: string, prefix: string}
+     */
+    public function openHubConnection(): array
+    {
+        $this->assertEnabled();
+        $pdo = $this->connect();
+        return [
+            'pdo' => $pdo,
+            'driver' => $this->activeDriver,
+            'prefix' => $this->activePrefix,
+        ];
+    }
+
+    /**
+     * Runs the canonical Hub secret scanner over field values for modular Hub collaborators.
+     *
+     * @param array<string, string> $fields
+     */
+    public function assertCleanText(array $fields): void
+    {
+        $this->assertNoSecrets($fields);
+    }
+
+    /**
+     * Validates and normalizes an optional ISO-8601 timestamp for modular Hub collaborators.
+     */
+    public function normalizeIsoTimestamp(mixed $raw): ?string
+    {
+        return $this->normalizeUpdatedSince($raw);
+    }
+
     private function connect(): PDO
     {
         if ($this->pdo instanceof PDO) {

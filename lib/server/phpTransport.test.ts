@@ -46,8 +46,8 @@ const SIGNED_API_ONLY_ACTIONS = new Set([
   'plugins.mcp.call',
 ]);
 
-test('ACTION_TO_PHP_MCP_TOOL maps all 149 regular actions (including 25 domains/forms, 19 plugins, 14 MariaDB, 20 Agent Hub, 22 v1.4 actions, heartbeat.stats, notfound.stats/compact, workspace.vfs.write_batch, workspace.vfs.presign_upload, and workspace.schedule.replay) and excludes signed-API-only actions', () => {
-  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 149);
+test('ACTION_TO_PHP_MCP_TOOL maps all 160 regular actions (including 25 domains/forms, 19 plugins, 14 MariaDB, 31 Agent Hub, 22 v1.4 actions, heartbeat.stats, notfound.stats/compact, workspace.vfs.write_batch, workspace.vfs.presign_upload, and workspace.schedule.replay) and excludes signed-API-only actions', () => {
+  assert.equal(Object.keys(ACTION_TO_PHP_MCP_TOOL).length, 160);
   assert.equal(getPhpMcpToolName('health'), 'papihost_host_health');
   assert.equal(getPhpMcpToolName('files.list'), 'papihost_list_files');
   assert.equal(getPhpMcpToolName('workspace.vfs.write_batch'), 'papihost_workspace_vfs_write_batch');
@@ -66,6 +66,12 @@ test('ACTION_TO_PHP_MCP_TOOL maps all 149 regular actions (including 25 domains/
   assert.equal(getPhpMcpToolName('hub.kb.search'), 'papihost_kb_search');
   assert.equal(getPhpMcpToolName('hub.kb.review_batch'), 'papihost_kb_review_batch');
   assert.equal(getPhpMcpToolName('hub.features.triage'), 'papihost_features_triage');
+  assert.equal(getPhpMcpToolName('hub.schema.changelog'), 'papihost_schema_changelog');
+  assert.equal(getPhpMcpToolName('hub.projects.register'), 'papihost_project_register');
+  assert.equal(getPhpMcpToolName('hub.handoffs.create'), 'papihost_handoff_create');
+  assert.equal(getPhpMcpToolName('hub.handoffs.update_status'), 'papihost_handoff_update_status');
+  assert.equal(getPhpMcpToolName('hub.inbox.list'), 'papihost_agent_inbox_list');
+  assert.equal(getPhpMcpToolName('hub.inbox.ack'), 'papihost_agent_inbox_ack');
   assert.equal(getPhpMcpToolName('agent.upgrade'), null);
   assert.equal(getPhpMcpToolName('agent.rollback'), null);
   assert.equal(getPhpMcpToolName('toString'), null);

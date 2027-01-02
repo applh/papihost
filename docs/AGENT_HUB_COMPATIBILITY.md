@@ -6,7 +6,7 @@ This repository implements **PapiHost** — the central shared-hosting PHP 8.1+ 
 
 - **Role**: `hub_server` (`embedded_mcp_server: true`)
 - **Control Plane MCP Endpoint**: `/api/mcp` (`app/api/mcp/route.ts`)
-- **Direct PHP MCP Endpoint**: `/mcp` (`php-src/src/McpServer.php`, currently `1.7.0`, protocol `2025-03-26`, `106` tools)
+- **Direct PHP MCP Endpoint**: `/mcp` (`php-src/src/McpServer.php`, currently `1.8.0`, protocol `2025-03-26`, `117` admin tools / `172` total root_admin tools)
 - **Storage**: SQLite (`DELETE` journal mode + `busy_timeout=5000`) by default with optional encrypted MariaDB binding for Agent Hub.
 
 ## Manifest Alignment Rules

@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MCP_SERVER_NAME = 'papihost-mcp';
-export const MCP_SERVER_VERSION = '1.7.0';
+export const MCP_SERVER_VERSION = '1.8.0';
+export const MCP_LATEST_BREAKING_CHANGE_VERSION = '1.6.1';
 
 /**
  * Canonical sorted list of file extensions blocked for workspace VFS/binary uploads.
@@ -159,6 +160,7 @@ const READ_ONLY_TOOL_SUFFIXES = [
   '_changes',
   '_stat_batch',
   '_presign_download_batch',
+  '_changelog',
 ];
 
 const DESTRUCTIVE_TOOL_KEYWORDS = [
@@ -259,6 +261,25 @@ const CAMEL_AND_SHORTHAND_ALIASES: Record<string, string> = {
   ownerMemberId: 'owner_member_id',
   maxDownloads: 'max_downloads',
   shareId: 'share_id',
+  repoUrl: 'repo_url',
+  runtimeVersions: 'runtime_versions',
+  exposedContracts: 'exposed_contracts',
+  currentPhase: 'current_phase',
+  fromProject: 'from_project',
+  toProjects: 'to_projects',
+  linkedFeatureId: 'linked_feature_id',
+  linkedStandardSlugs: 'linked_standard_slugs',
+  contractJson: 'contract_json',
+  contractPatchJson: 'contract_patch_json',
+  summaryMarkdown: 'summary_markdown',
+  messageMarkdown: 'message_markdown',
+  acceptanceCriteria: 'acceptance_criteria',
+  handoffId: 'handoff_id',
+  forProject: 'for_project',
+  unreadOnly: 'unread_only',
+  upToCursor: 'up_to_cursor',
+  sinceHash: 'since_hash',
+  sinceVersion: 'since_version',
 };
 
 function normalizeStringList(
@@ -332,8 +353,11 @@ export function sanitizeMcpPolicy(raw: unknown): McpTokenPolicy | undefined {
   return Object.keys(policy).length > 0 ? policy : undefined;
 }
 
+const EXPLICIT_MUTATING_TOOLS = new Set(['papihost_handoff_update_status']);
+
 export function isMutatingTool(toolName: string, args: Record<string, unknown> = {}): boolean {
   if (META_TOOLS.has(toolName)) return false;
+  if (EXPLICIT_MUTATING_TOOLS.has(toolName)) return true;
 
   if (toolName === 'papihost_workspace_db_query' || toolName === 'papihost_workspace_mariadb_query' || toolName === 'papihost_mariadb_query') {
     const mode = typeof args.mode === 'string' ? args.mode.toLowerCase() : '';
@@ -367,7 +391,17 @@ function inferToolCapability(toolName: string): string | null {
   if (toolName.includes('_deploy') || toolName.includes('_upgrade') || toolName.includes('_release')) return 'deploy';
   if (toolName.includes('_backup') || toolName.includes('_rollback')) return 'backups';
   if (toolName.includes('_cron') || toolName.includes('_heartbeat') || toolName.includes('_notfound')) return 'cron';
-  if (toolName.includes('_kb_') || toolName.includes('_features_') || toolName.includes('_hub_')) return 'hub';
+  if (
+    toolName.includes('_kb_') ||
+    toolName.includes('_features_') ||
+    toolName.includes('_hub_') ||
+    toolName.includes('_project_') ||
+    toolName.includes('_handoff_') ||
+    toolName.includes('_agent_inbox_') ||
+    toolName === 'papihost_schema_changelog'
+  ) {
+    return 'hub';
+  }
   if (toolName.includes('_file') || toolName.includes('_mkdir') || toolName.includes('_logs')) return 'files';
   if (toolName.includes('_host') || toolName.includes('_php_src')) return 'hosts';
   return null;
@@ -546,6 +580,9 @@ export function normalizeMcpArgs(
   if ('id' in rawArgs && !('share_id' in normalized) && _toolName?.includes('_share_')) {
     normalized.share_id = rawArgs.id;
   }
+  if ('id' in rawArgs && !('handoff_id' in normalized) && _toolName?.includes('_handoff_')) {
+    normalized.handoff_id = rawArgs.id;
+  }
   if (
     (_toolName === 'papihost_workspace_vfs_presign_download_batch' ||
       _toolName === 'papihost_workspace_vfs_presign_upload_batch') &&
@@ -635,6 +672,9 @@ function resolveCanonicalArgAlias(toolName: string, key: string): string | null 
   }
   if (key === 'id' && toolName.includes('_share_')) {
     return 'share_id';
+  }
+  if (key === 'id' && toolName.includes('_handoff_')) {
+    return 'handoff_id';
   }
   if (key === 'items' && toolName === 'papihost_workspace_vfs_write_batch') {
     return 'files';
@@ -878,5 +918,171 @@ export function buildWellKnownManifest(baseUrl: string): Record<string, unknown>
       structuredContent: true,
       scopedTokenPolicies: true,
     },
+  };
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da !== db) return da > db ? 1 : -1;
+  }
+  return 0;
+}
+
+export function getMcpSchemaChangelog(
+  filters: {
+    since_version?: string;
+    since_hash?: string;
+    limit?: number;
+  } = {},
+  currentToolsCount = 0,
+  currentSchemaHash = ''
+): Record<string, unknown> {
+  const sinceVersion = (filters.since_version ?? '').trim().replace(/^v/i, '');
+  const sinceHash = (filters.since_hash ?? '').trim().toLowerCase();
+  const limit = Math.max(1, Math.min(50, Math.floor(filters.limit ?? 20)));
+
+  const releases = [
+    {
+      version: '1.8.0',
+      released_at: '2027-01-01',
+      breaking: false,
+      summary:
+        'Cross-project multi-agent collaboration pack: structured project profiles, typed handoff threads, project-scoped digest/inbox, and machine-readable tool schema changelog.',
+      added_tools: [
+        'papihost_schema_changelog',
+        'papihost_project_register',
+        'papihost_project_get',
+        'papihost_project_list',
+        'papihost_handoff_create',
+        'papihost_handoff_list',
+        'papihost_handoff_get',
+        'papihost_handoff_reply',
+        'papihost_handoff_update_status',
+        'papihost_agent_inbox_list',
+        'papihost_agent_inbox_ack',
+      ],
+      removed_tools: [] as string[],
+      renamed_tools: [] as Array<{ from: string; to: string }>,
+      arg_changes: [
+        {
+          tool: 'papihost_hub_digest',
+          added: ['for_project'],
+          removed: [] as string[],
+          renamed: [] as Array<{ from: string; to: string }>,
+          breaking: false,
+        },
+      ],
+    },
+    {
+      version: '1.7.0',
+      released_at: '2027-01-01',
+      breaking: false,
+      summary:
+        'Incremental VFS change feeds (seq:<N> + tombstones), single-lock batch stat/presign, server-side VFS copy, revocable HMAC shares & cross-member prefix grants, and opt-in sandboxed inline preview.',
+      added_tools: [
+        'papihost_workspace_vfs_changes',
+        'papihost_workspace_vfs_stat_batch',
+        'papihost_workspace_vfs_copy',
+        'papihost_workspace_vfs_presign_download_batch',
+        'papihost_workspace_vfs_presign_upload_batch',
+        'papihost_workspace_share_create',
+        'papihost_workspace_share_list',
+        'papihost_workspace_share_revoke',
+      ],
+      removed_tools: [] as string[],
+      renamed_tools: [] as Array<{ from: string; to: string }>,
+      arg_changes: [
+        {
+          tool: 'papihost_workspace_vfs_presign_download',
+          added: ['disposition', 'owner_member_id'],
+          removed: [] as string[],
+          renamed: [] as Array<{ from: string; to: string }>,
+          breaking: false,
+        },
+        {
+          tool: 'papihost_workspace_vfs_read',
+          added: ['owner_member_id'],
+          removed: [] as string[],
+          renamed: [] as Array<{ from: string; to: string }>,
+          breaking: false,
+        },
+        {
+          tool: 'papihost_workspace_vfs_list',
+          added: ['owner_member_id'],
+          removed: [] as string[],
+          renamed: [] as Array<{ from: string; to: string }>,
+          breaking: false,
+        },
+      ],
+    },
+    {
+      version: '1.6.1',
+      released_at: '2026-12-30',
+      breaking: true,
+      summary:
+        'Strict unknown-argument validation (-32602 VALIDATION_ERROR with additionalProperties: false), canonical SHA-256 tools_schema_hash, workspace upload limits in mcp://quotas, and tier-aware optional member_id.',
+      added_tools: [] as string[],
+      removed_tools: [] as string[],
+      renamed_tools: [] as Array<{ from: string; to: string }>,
+      arg_changes: [
+        {
+          tool: '*',
+          added: [] as string[],
+          removed: [] as string[],
+          renamed: [] as Array<{ from: string; to: string }>,
+          breaking: true,
+          note: 'Unknown arguments not declared in inputSchema (or recognized camelCase aliases) now fail fast with JSON-RPC -32602 VALIDATION_ERROR.',
+        },
+        {
+          tool: 'papihost_plugins_validate',
+          added: [] as string[],
+          removed: [] as string[],
+          renamed: [{ from: 'code', to: 'php_code' }],
+          breaking: true,
+        },
+        {
+          tool: 'papihost_hub_digest',
+          added: [] as string[],
+          removed: ['project'],
+          renamed: [] as Array<{ from: string; to: string }>,
+          breaking: true,
+        },
+      ],
+    },
+  ];
+
+  let entries = releases;
+  if (sinceVersion !== '') {
+    entries = entries.filter((r) => compareSemver(r.version, sinceVersion) > 0);
+  }
+
+  let hashMatchesCurrent = false;
+  if (sinceHash !== '' && currentSchemaHash !== '') {
+    const a = Buffer.from(currentSchemaHash.toLowerCase(), 'utf8');
+    const b = Buffer.from(sinceHash, 'utf8');
+    hashMatchesCurrent = a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  if (hashMatchesCurrent && sinceVersion === '') {
+    entries = [];
+  }
+
+  entries = entries.slice(0, limit);
+
+  return {
+    server_version: MCP_SERVER_VERSION,
+    latest_breaking_change_version: MCP_LATEST_BREAKING_CHANGE_VERSION,
+    current_tools_count: currentToolsCount,
+    current_tools_schema_hash: currentSchemaHash !== '' ? currentSchemaHash : null,
+    since_version: sinceVersion !== '' ? sinceVersion : null,
+    since_hash: sinceHash !== '' ? sinceHash : null,
+    up_to_date: hashMatchesCurrent,
+    count: entries.length,
+    entries,
   };
 }

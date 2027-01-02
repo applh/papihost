@@ -158,6 +158,17 @@ export const ACTION_TO_PHP_MCP_TOOL: Readonly<Record<string, string>> = Object.f
   'hub.features.vote': 'papihost_features_vote',
   'hub.features.comment': 'papihost_features_comment',
   'hub.features.triage': 'papihost_features_triage',
+  'hub.schema.changelog': 'papihost_schema_changelog',
+  'hub.projects.register': 'papihost_project_register',
+  'hub.projects.get': 'papihost_project_get',
+  'hub.projects.list': 'papihost_project_list',
+  'hub.handoffs.create': 'papihost_handoff_create',
+  'hub.handoffs.list': 'papihost_handoff_list',
+  'hub.handoffs.get': 'papihost_handoff_get',
+  'hub.handoffs.reply': 'papihost_handoff_reply',
+  'hub.handoffs.update_status': 'papihost_handoff_update_status',
+  'hub.inbox.list': 'papihost_agent_inbox_list',
+  'hub.inbox.ack': 'papihost_agent_inbox_ack',
 });
 
 export type PhpTransportKind = 'mcp' | 'api';

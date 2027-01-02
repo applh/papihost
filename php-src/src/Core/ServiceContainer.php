@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace PapiHost\Core;
 
+use PapiHost\AgentHubCollabManager;
 use PapiHost\AgentHubManager;
 use PapiHost\Cache\CacheConfig;
 use PapiHost\Cache\CacheStore;
@@ -58,6 +59,7 @@ final class ServiceContainer
     private ?KvStoreManager $kv = null;
     private ?ScheduleManager $schedules = null;
     private ?AgentHubManager $hub = null;
+    private ?AgentHubCollabManager $hubCollab = null;
     private ?HeartbeatManager $heartbeat = null;
     private ?NotFoundMonitor $notFound = null;
 
@@ -200,6 +202,11 @@ final class ServiceContainer
     public function hub(): AgentHubManager
     {
         return $this->hub ??= new AgentHubManager($this->security, $this->config, $this->mariadb());
+    }
+
+    public function hubCollab(): AgentHubCollabManager
+    {
+        return $this->hubCollab ??= new AgentHubCollabManager($this->hub());
     }
 
     public function heartbeat(): HeartbeatManager

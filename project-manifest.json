@@ -4,7 +4,7 @@
   "display_title": "PapiHost Control Plane & Shared-Hosting PHP MCP Agent",
   "summary": "Central multi-agent hosting platform combining a Next.js Control Plane with a zero-dependency PHP 8.1+ shared-hosting agent, isolated member workspaces (SQLite, KV, ZIP VFS, revocable shares), plugin system, and the shared Agent Hub MCP server.",
   "repository_url": "https://github.com/applh/papihost",
-  "visibility": "private",
+  "visibility": "public",
   "project_kind": "hub_server_and_control_plane",
   "primary_language": "TypeScript / PHP 8.1+",
   "stack": [
@@ -21,16 +21,16 @@
     "control_plane_framework": "next@16.5.3",
     "node_test_runner": "node:test via tsx",
     "php_agent_min_version": "8.1",
-    "mcp_server_version": "1.7.0",
+    "mcp_server_version": "1.8.0",
     "mcp_protocol_version": "2025-03-26",
-    "mcp_tools_count": 106,
+    "mcp_tools_count": 117,
     "plugin_manifest_schema_version": "1.2",
     "domain_forms_schema_version": "1.0"
   },
   "agent_hub": {
     "compatible": true,
     "role": "hub_server",
-    "min_hub_version": "1.7.0",
+    "min_hub_version": "1.8.0",
     "protocol_version": "2025-03-26",
     "embedded_mcp_server": true,
     "endpoints": {
@@ -46,7 +46,11 @@
       "vfs_batch_stat_and_batch_presign",
       "vfs_server_side_copy_with_ttl_and_if_match",
       "vfs_revocable_hmac_shares_and_cross_member_prefix_grants",
-      "opt_in_sandboxed_inline_preview_allowlist"
+      "opt_in_sandboxed_inline_preview_allowlist",
+      "machine_readable_tool_schema_changelog",
+      "structured_cross_project_profiles",
+      "typed_cross_agent_handoff_threads",
+      "project_scoped_agent_inbox_and_digest_filtering"
     ],
     "companion_standards": [
       "project-manifest-json-agent-hub-repo-convention",
@@ -144,10 +148,12 @@
     "npm run build",
     "php php-src/tests/agent_hub_test.php",
     "php php-src/tests/v161_parity_test.php",
-    "php php-src/tests/v170_vfs_sharing_test.php"
+    "php php-src/tests/v170_vfs_sharing_test.php",
+    "php php-src/tests/v180_collab_test.php"
   ],
   "data_schemas": {
     "hub_sqlite": "php-src/src/AgentHubManager.php",
+    "hub_collab_sqlite": "php-src/src/AgentHubCollabManager.php",
     "workspace_shares_sqlite": "php-src/src/WorkspaceShareManager.php",
     "workspace_vfs_meta_sqlite": "php-src/src/WorkspaceManager.php",
     "plugin_manifest_v1": "docs/plugins/PLUGIN_MANIFEST_V1.json",
@@ -156,7 +162,7 @@
   "limitations": [
     "PHP native tests (php php-src/tests/*.php) require a PHP 8.1+ host with pdo_sqlite and zip extensions.",
     "Shared hosting targets run synchronous PHP-FPM workers without persistent WebSocket daemons; MCP uses stateless Streamable HTTP POST.",
-    "v1.8.0 cross-project discovery tools (project profiles, handoff threads, allowlisted GitHub reader, schema changelog) are planned and not yet shipped in v1.7.0."
+    "v1.8.1 external integration pack (allowlisted GitHub read-only reader, Project Doc Index, and CI/Test status ingest) is triaged for the next minor release."
   ],
-  "updated_at": "2027-01-01T14:25:00Z"
+  "updated_at": "2027-01-01T15:00:00Z"
 }
